@@ -12,7 +12,7 @@ Ask in plain words. Every number in the answer is computed by Path of Building i
   <a href="https://glama.ai/mcp/servers/Swih/pob-verdict"><img alt="PoB Verdict on Glama" src="https://glama.ai/mcp/servers/Swih/pob-verdict/badges/score.svg" height="20"></a>
 </p>
 
-PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude (Desktop or Code), or any other MCP client, your own Path of Building (PoE2): 23 tools to read a build, explain any number, rate your gear, compare items, rank uniques, affixes, anoints, runes and support gems, and respec the tree. In Claude Code it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
+PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude (Desktop or Code), or any other MCP client, your own Path of Building (PoE2): 27 tools to read a build, explain any number, say what each piece is worth, rate your gear, compare items, rank uniques, affixes, anoints, runes, jewel sockets and support gems, plan weapon set passives, and respec the tree. In Claude Code it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
 
 **Sure gains first.** *"Rate my gear. What is the one upgrade that pays most?"*
 
@@ -120,6 +120,10 @@ PoB Verdict is also listed in the official [MCP Registry](https://registry.model
 - *"Respec 8 points for more boss DPS without losing life or energy shield. Which points go, which come?"*
 - *"I'm about to level up 5 times: where do the new points go?"*
 - *"What should I look for on my next gloves? Build me a realistic ideal pair and tell me what it would give."*
+- *"What is each piece of my build worth? What could I drop?"*
+- *"My weapon set 2 has free passives: where should they go?"*
+- *"Which socket is best for this Time-Lost jewel?"*
+- *"Here is what poe.ninja shows for my class in this league (pasted): what do I lack, and is any of it worth it for my build?"*
 - *"Equip the winner and save the build as 'boss variant'."* It then shows up in Path of Building's build list.
 
 In Claude Code, the `min-max` skill loads by itself when you talk about your build. Other MCP clients get two prompts instead: **`decide_gear`** (choose between items) and **`audit_build`** (a guided review).
@@ -144,6 +148,10 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 | `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints. A weapon slot keeps your weapon type |
 | `pob_gear_score` | Rate each equipped rare out of 100 (every affix against the best tier of its group), say what each affix is worth to your build, and measure a better copy of the item: the surest upgrades, since nothing else in the build changes. Each slot comes with a trade search link for that better copy, weighted by what each affix is worth to you and keeping your resistance caps; you open it yourself |
 | `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it. Also every notable an amulet can be anointed with, and every rune or soul core for a socket |
+| `pob_jewel_sockets` | Try a jewel (pasted, or one you already have in a socket) in every socket of the tree: the allocated ones first, the others with the points they cost. Radius jewels are computed with the passives in their radius |
+| `pob_worth` | What each piece of the build is worth: every item, jewel, skill group, support, notable, keystone and config option you changed, taken out alone and measured in DPS and EHP. Also the pieces the objective is better without, and those PoB counts nothing for |
+| `pob_weapon_sets` | PoE2 weapon set passives: each set computed apart (stats, the skills it enables, what each of its passives is worth), and a plan for the free points of each set. `pob_apply` and `pob_what_if` take a `weapon_set` to allocate on one set |
+| `pob_meta` | Compare your build with build statistics **you** copy from poe.ninja (names and percentages): which popular uniques, supports, keystones and anoints you lack, each one measured in PoB for your build. PoB Verdict fetches nothing |
 | `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade; a lower tier by its id gives the minimum of a trade search |
 | `pob_compare_builds` | Compare your build with another: stats, gems and their levels, config, each item that differs (line by line), each notable and ascendancy node that differs, and what each is worth in your build, the other whole tree included |
 | `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill (and which skill of a multi-skill gem) or level. All or nothing: if one change fails, the build is left as it was |
@@ -159,7 +167,7 @@ PoB Verdict runs entirely on your PC. It makes only two kinds of network request
 - it downloads the build links **you** give it (pobb.in, pastebin.com, rentry.co);
 - it downloads two small files from Path of Building's public GitHub repository, once per PoB version.
 
-It never contacts pathofexile.com and never asks for or reads your session cookie. The trade search links of `pob_gear_score` are only built: you open them in your browser if you want. Set `POB_MCP_OFFLINE=1` to skip GitHub as well.
+It never contacts pathofexile.com or poe.ninja and never asks for or reads your session cookie. `pob_meta` only reads the text you paste; PoB Verdict is not affiliated with poe.ninja. The trade search links of `pob_gear_score` are only built: you open them in your browser if you want. Set `POB_MCP_OFFLINE=1` to skip GitHub as well.
 
 ## Configuration (optional)
 
@@ -176,11 +184,13 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 
 - Windows only, like Path of Building. Path of Exile 2 only.
 - Weapon swap: an item in a `Swap` slot only counts for skills on weapon set 2, as in PoB; the comparison tools say so. A two-handed weapon takes the off-hand out, as in PoB.
-- `pob_suggest_nodes` skips attribute nodes (Str/Dex/Int choice) as targets. `pob_optimize_tree` is a greedy search computed in PoB: it finds strong respecs, not a proven optimum, and it leaves weapon set passives alone.
+- `pob_suggest_nodes` skips attribute nodes (Str/Dex/Int choice) as targets. `pob_optimize_tree` is a greedy search computed in PoB: it finds strong respecs, not a proven optimum, and it leaves weapon set passives alone (`pob_weapon_sets` plans those, greedily too).
 - `pob_suggest_gems` assumes a free support socket when adding, and does not know which gems you own.
 - Uniques are tested with average rolls of their current version. `pob_rank_mods` adds one affix at a time to the item; `pob_craft_item` respects tiers, item level and the 3+3 limit, but not every special crafting rule.
 - No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs. The trade links default to the Standard league; give your league's name for another one.
 - Anoints are ranked from PoB's tree data: the 1.0 tree in PoB 0.25.0 has no anoint data yet, so `pob_rank_mods kind: "anoints"` says so until PoB adds it.
+- Charms: PoB counts an active charm as always on; in game it lasts a few seconds after its trigger. `pob_summary` says what each one adds. Bloodlines are not in PoB's data yet, so nothing can compute them.
+- `pob_meta` reads percentages per element, not combinations, and poe.ninja's "All skills" counts gems anywhere on the character, not in the main skill's group.
 - An item text is tested exactly as written. Unlike a paste in PoB, it does not take the anoint or runes of the item it replaces.
 - DPS depends on PoB's config (enemy, charges, buffs, custom modifiers). `pob_config changed_only` shows what the build assumes; every comparison tool accepts a `config` to test under the same conditions.
 
@@ -193,7 +203,7 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 ## How it works
 
 - `src/server.mjs` is the MCP server (stdio). It starts `src/engine-worker.mjs` in a separate process.
-- The worker loads your PoB's own `lua51.dll` (LuaJIT) through [koffi](https://koffi.dev), runs PoB's `HeadlessWrapper.lua`, then `src/lua/bridge.lua`.
+- The worker loads your PoB's own `lua51.dll` (LuaJIT) through [koffi](https://koffi.dev), runs PoB's `HeadlessWrapper.lua`, then the bridge (`src/lua/bridge/`, four files run as one chunk).
 - PoB's console output never reaches the MCP channel. A crash or a hang only restarts the worker, which reloads the current build.
 - Comparisons use PoB's own calculator, the one behind its item and passive tooltips. `pob_explain` reads the breakdowns of PoB's Calcs tab.
 - Results are compact JSON, also sent as MCP `structuredContent`. The server sends short instructions to the client, and every tool declares MCP annotations (read-only or not, network or not).

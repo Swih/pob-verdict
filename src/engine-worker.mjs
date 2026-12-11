@@ -68,7 +68,23 @@ run(`ConPrintf = function(fmt, ...) print(string.format(fmt, ...)) end`, "quiet"
 const prompt = run(`return (launch and launch.promptMsg) or ""`, "check");
 if (prompt) throw new Error("PoB failed to start: " + prompt);
 run(`dofile(...)`, "zlib_ffi", fwd(path.join(here, "lua", "zlib_ffi.lua")));
-run(`dofile(...)`, "bridge", fwd(path.join(here, "lua", "bridge.lua")));
+// The bridge is split in parts (the Anthropic directory refuses files over 256 KiB). They run as one chunk, in file
+// order, so they share their locals; error positions are given back per part.
+const bridgeDir = path.join(here, "lua", "bridge");
+const bridgeParts = [];
+let bridgeSrc = "";
+for (const f of fs.readdirSync(bridgeDir).filter((n) => n.endsWith(".lua")).sort()) {
+  const text = fs.readFileSync(path.join(bridgeDir, f), "utf8").replace(/\r\n/g, "\n");
+  bridgeParts.push({ f, start: bridgeSrc.split("\n").length });
+  bridgeSrc += text.endsWith("\n") ? text : text + "\n";
+}
+const bridgePos = (s) => typeof s === "string" ? s.replace(/\bbridge:(\d+)/g, (m, n) => {
+  const part = bridgeParts.findLast((p) => p.start <= +n);
+  return part ? `${part.f}:${+n - part.start + 1}` : m;
+}) : s;
+try {
+  run(`local f = assert(loadstring(..., "=bridge")) f()`, "bridge", bridgeSrc);
+} catch (e) { throw new Error(bridgePos(e.message)); }
 const version = run(`return launch and launch.versionNumber or "?"`, "version");
 
 send({ type: "ready", ms: Date.now() - t0, version });
@@ -79,6 +95,7 @@ process.on("message", (msg) => {
   try {
     const out = run(`return PobMcp_call(...)`, "call", msg.fn, JSON.stringify(msg.args ?? {}));
     reply = JSON.parse(out);
+    if (!reply.ok) { reply.error = bridgePos(reply.error); reply.traceback = bridgePos(reply.traceback); }
   } catch (e) {
     reply = { ok: false, error: String(e.message || e) };
   }

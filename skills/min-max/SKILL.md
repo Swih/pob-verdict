@@ -38,6 +38,10 @@ Lead with the gains you are sure of. A better copy of an equipped item changes n
 | Uniques | `pob_rank_uniques` for a slot | Also lists stronger uniques that break a constraint, and why. Weapon slots keep the current weapon type (`any_weapon_type` for all) |
 | A realistic target item | `pob_craft_item`, then `pob_compare_gear` | At most 3 prefixes and 3 suffixes, real tiers, average rolls. For trade minimums, craft the lowest acceptable tier by its id (or `roll: 0`) and check the gain still holds |
 | Items the player found | `pob_compare_gear` with `candidates` and `owned` | Finds which owned item fixes a broken constraint |
+| What the build stands on | `pob_worth` | Each item, jewel, skill group, support, notable, keystone and changed config option taken out alone (`worth_pct`, `ehp_worth_pct`). `costs` are pieces the objective is better without; `measured_nothing` may still give what PoB does not count: ask before calling anything useless. Worths overlap and do not add up |
+| Jewels | `pob_jewel_sockets` | A jewel (`item_text`, or `socket` to move one) in every socket: `allocated_sockets` cost nothing, `other_sockets` cost `points`. Radius jewels are measured with the passives in their radius (`near`) |
+| Weapon set passives | `pob_weapon_sets` | Each set's stats and set-only skills, what each set passive is worth, and a plan for the free points of each set (`plan.allocate`, apply with `pob_apply allocate` and `weapon_set`). Free set points cost no normal point |
+| What other players use | `pob_meta` with a `snapshot` the player pasted from poe.ninja and its `league` | Never fetch poe.ninja: ask the player to copy the page. Quote what PoB measures (`gain_pct`), never the share alone, and the `source` with its date. Read `warnings` (Standard, sample size, main skill share) |
 | Another build | `pob_compare_builds` | Explains a DPS gap: stats, skills, gem levels, and what each differing notable, ascendancy node, item and the other whole tree is worth in the player's build |
 
 ## 4. Verify the combination

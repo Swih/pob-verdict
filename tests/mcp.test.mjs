@@ -38,14 +38,14 @@ test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
-    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
-    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_what_if"]);
+    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_load_build", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
+    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
   // Definitions go with every request: keep them lean
   const defs = JSON.stringify(tools);
   assert.ok(!defs.includes("9007199254740991") && !defs.includes("$schema"), "no SDK filler in the tool definitions");
-  assert.ok(defs.length < 32_000, `tool definitions grew to ${defs.length} characters`);
+  assert.ok(defs.length < 34_000, `tool definitions grew to ${defs.length} characters`);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -638,6 +638,109 @@ test("anoints and runes are ranked on the equipped item; the best anoint matches
   assert.match((await call("pob_rank_mods", { slot: "Body Armour", kind: "runes", socket: 3 })).error ?? "", /2 rune sockets/);
   assert.match((await call("pob_rank_mods", { slot: "Body Armour", kind: "anoints" })).error ?? "", /cannot be anointed/);
   assert.deepEqual((await call("pob_summary")).key_stats, before, "ranking anoints and runes leaves the build as it was");
+});
+
+test("weapon set passives: counted as PoB does, each set computed, the plan for free points matches a real allocation", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "weapon sets" });
+  const used0 = (await call("pob_summary")).passive_points.used;
+  const ap = await call("pob_apply", { allocate: [22873], weapon_set: 1 });
+  assert.ok(ap.done.some((d) => /Elemental Penetration \(22873\).*weapon set 1/.test(d)), JSON.stringify(ap.done));
+  const sum = await call("pob_summary");
+  assert.equal(sum.passive_points.used, used0 + 2, "one point pays for a node on each set: 2 nodes on set 1 cost 2 points");
+  assert.ok(sum.checks.some((c) => /Weapon set 2 has 2 free passives/.test(c)), JSON.stringify(sum.checks).slice(0, 800));
+  const ws = await call("pob_weapon_sets", { time_budget_s: 40 });
+  const [s1, s2] = ws.sets;
+  assert.deepEqual([s1.passives_used, s1.free_passives, s2.passives_used, s2.free_passives], [2, 0, 0, 2], JSON.stringify(ws).slice(0, 600));
+  assert.ok(s1.nodes.find((n) => n.id === 7777).worth_pct > 0, "Breaking Point is worth something on set 1");
+  assert.ok(s1.stats.CombinedDPS > s2.stats.CombinedDPS, "set 1 has the weapon and the set 1 nodes");
+  assert.ok(s2.plan && s2.plan.gain_pct > 0 && s2.plan.allocate.length > 0, JSON.stringify(s2).slice(0, 600));
+  assert.deepEqual((await call("pob_summary")).key_stats, sum.key_stats, "the audit leaves the build as it was");
+  // The plan, allocated for real on set 2, gives what it said (with set 2 active)
+  await call("pob_apply", { allocate: s2.plan.allocate, weapon_set: 2 });
+  const ws2 = await call("pob_weapon_sets", { spend: false });
+  assert.deepEqual([ws2.sets[1].passives_used, ws2.sets[1].free_passives], [s2.plan.nodes.reduce((t, n) => t + n.cost, 0), 0]);
+  assert.ok(Math.abs(ws2.sets[1].stats.CombinedDPS - s2.plan.changes.CombinedDPS.after) < 0.05, `${ws2.sets[1].stats.CombinedDPS} vs ${s2.plan.changes.CombinedDPS.after}`);
+  assert.equal((await call("pob_summary")).passive_points.used, used0 + 2, "set 2 nodes up to set 1's count cost no point");
+  assert.match((await call("pob_apply", { allocate: [15969], weapon_set: 3 })).error ?? "", /weapon_set|less than or equal/);
+});
+
+test("a radius jewel is computed in every socket; rows match a real equip, moving an equipped one too", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "jewels" });
+  const jewel = "Rarity: MAGIC\nBlasting Time-Lost Sapphire\nTime-Lost Sapphire\nRadius: Medium\nSmall Passive Skills in Radius also grant 2% increased Spell Damage\nNotable Passive Skills in Radius also grant 3% increased Area of Effect";
+  const before = (await call("pob_summary")).key_stats;
+  const js = await call("pob_jewel_sockets", { item_text: jewel, objective: "CombinedDPS" });
+  assert.equal(js.radius, "Medium");
+  const best = js.allocated_sockets[0];
+  assert.ok(best && best.objective_gain_pct > 0 && best.allocated_in_radius > 0, JSON.stringify(js).slice(0, 600));
+  assert.ok((js.other_sockets ?? []).every((r) => r.points > 0 && !r.allocated));
+  // Same number as a real equip (PoB's radius cache must not drop a node on the first calc)
+  const wi = await call("pob_what_if", { scenarios: [{ equip: { slot: `Jewel ${best.socket}`, item_text: jewel } }] });
+  assert.equal(wi.results[0].changes.CombinedDPS.pct, best.objective_gain_pct);
+  assert.deepEqual((await call("pob_summary")).key_stats, before, "ranking sockets leaves the build as it was");
+  await call("pob_apply", { equip: { slot: `Jewel ${best.socket}`, item_text: jewel } });
+  const mv = await call("pob_jewel_sockets", { socket: best.socket, objective: "CombinedDPS" });
+  const cur = mv.allocated_sockets.find((r) => r.current);
+  assert.ok(cur && cur.socket === best.socket && cur.objective_gain_pct === 0, JSON.stringify(mv.allocated_sockets).slice(0, 400));
+  assert.match((await call("pob_jewel_sockets", { item_text: "Rarity: RARE\nTest Ring\nRuby Ring\n+30 to maximum Life" })).error ?? "", /not a jewel/);
+  await call("pob_undo");
+});
+
+test("worth: each piece taken out alone, numbers match a real removal, the build stays intact", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "worth" });
+  const before = (await call("pob_summary")).key_stats;
+  const w = await call("pob_worth", { objective: "CombinedDPS", limit: 40 });
+  assert.ok(w.evaluated > 10 && w.worth_most.length > 0, JSON.stringify(w).slice(0, 600));
+  assert.ok(w.worth_most.every((r, i, t) => i === 0 || t[i - 1].worth_pct >= r.worth_pct), "sorted by worth");
+  // A notable's worth is what removing it costs (it has no dependents, or they are counted apart)
+  const node = w.worth_most.find((r) => r.kind === "passive" && /^node \d+$/.test(r.where));
+  if (node) {
+    const id = Number(node.where.slice(5));
+    const wi = await call("pob_what_if", { scenarios: [{ deallocate: [id] }] });
+    const ch = wi.results[0].changes?.CombinedDPS;
+    if (wi.results[0].passive_points === undefined) assert.ok(ch && Math.abs(-ch.pct - node.worth_pct) < 0.05, `${JSON.stringify(ch)} vs ${node.worth_pct}`);
+  }
+  // A support's worth is what the group loses without it (pob_suggest_gems measures supports in place the same way)
+  const sg = await call("pob_suggest_gems", { metric: "CombinedDPS", limit: 1 });
+  assert.ok(sg.current_supports.length > 0);
+  for (const c of sg.current_supports) {
+    const row = w.worth_most.find((r) => r.kind === "support" && r.name === c.name);
+    if (row) assert.ok(Math.abs(row.worth_pct - c.worth_pct) < 0.05, `${c.name}: ${row.worth_pct} vs ${c.worth_pct}`);
+    else assert.ok(c.worth_pct === 0 && (w.measured_nothing ?? []).includes(`support: ${c.name}`) || (w.defence ?? []).some((r) => r.name === c.name), `${c.name} missing`);
+  }
+  assert.deepEqual((await call("pob_summary")).key_stats, before, "measuring every piece leaves the build as it was");
+});
+
+test("meta: a pasted snapshot is matched to PoB's data and the build; what it lacks is measured like a real change", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "meta" });
+  const before = (await call("pob_summary")).key_stats;
+  // Invented numbers in the page's layout (names on one line or with the percentage on the next)
+  const snapshot = "1 234 characters\nItems\nRare Helmet\n81%\nLavianga's Spirits 52%\nAll skills\nMagnified Area II 64%\nFire Penetration I 40%\nPassives\nMind Over Matter\n35%\nWeapon configuration\nStaff 40%\nNot A Real Thing 33%";
+  const m = await call("pob_meta", { snapshot, league: "Standard", objective: "CombinedDPS" });
+  assert.match(m.source, /poe\.ninja, Standard, copied by the player \(1234 characters\)/);
+  const row = (n) => [...m.you_lack, ...m.you_have, ...(m.other ?? [])].find((r) => r.name === n);
+  assert.equal(row("Fire Penetration I").kind, "support");
+  assert.ok(m.you_have.some((r) => r.name === "Fire Penetration I"), "the build has Fire Penetration I");
+  const sup = m.you_lack.find((r) => r.name === "Magnified Area II");
+  assert.ok(sup && typeof sup.gain_pct === "number", JSON.stringify(m.you_lack).slice(0, 600));
+  const wi = await call("pob_what_if", { scenarios: [{ gems: [{ group: 1, add: "Magnified Area II" }] }] });
+  assert.equal(wi.results[0].changes?.CombinedDPS?.pct ?? 0, sup.gain_pct, "a support measured as if added to the main skill");
+  const uni = m.you_lack.find((r) => r.name === "Lavianga's Spirits");
+  assert.ok(uni && uni.slot && typeof uni.gain_pct === "number");
+  const mom = m.you_lack.find((r) => r.name === "Mind Over Matter");
+  assert.ok(mom && mom.kind === "keystone" && mom.points > 0);
+  assert.equal(row("Staff").kind, "weapon");
+  assert.ok(row("Rare Helmet").kind === "rarity");
+  assert.ok((m.unknown ?? []).length === 0 || !m.unknown.includes("Staff"));
+  assert.deepEqual((await call("pob_summary")).key_stats, before, "the comparison leaves the build as it was");
+  assert.match((await call("pob_meta", { snapshot: "nothing useful here", league: "Standard" })).error ?? "", /No 'name {2}percentage' pairs/);
+});
+
+test("charms: an equipped charm PoB does not count is named", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 60, name: "charms" });
+  await call("pob_apply", { equip: [{ slot: "Belt", item_text: "Rarity: RARE\nTest Belt\nHeavy Belt\nImplicits: 2\n25% increased Stun Threshold\nHas 2 Charm Slots" }, { slot: "Charm 1", item_text: "Rarity: NORMAL\nThawing Charm" }] });
+  const sum = await call("pob_summary");
+  assert.ok(sum.checks.some((c) => /Not switched on in PoB, so not counted: Charm 1: Thawing Charm/.test(c)), JSON.stringify(sum.checks).slice(0, 600));
+  await call("pob_undo"); await call("pob_undo");
 });
 
 test("item lines PoB cannot read are reported", async () => {
