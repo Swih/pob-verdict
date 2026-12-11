@@ -175,11 +175,17 @@ local function itemSlot(item, slot)
 	return slot
 end
 
+-- Stats of the main skill alone. When it deals a small part of Full DPS (a "Load" or a buff), they move against
+-- the real damage and mislead: 'changes' leaves them out (the summary says so)
+local MAIN_SKILL_STATS = { CombinedDPS = true, TotalDPS = true, TotalDot = true, AverageHit = true, Speed = true, CritChance = true,
+	CritMultiplier = true, IgniteDPS = true, BleedDPS = true, PoisonDPS = true }
+local function smallMainSkill(o) return (tonumber(o.FullDPS) or 0) > 0 and (tonumber(o.CombinedDPS) or 0) < 0.25 * o.FullDPS end
 local function deltas(before, after)
 	local d = {}
+	local skipMain = smallMainSkill(before) and smallMainSkill(after)
 	for _, k in ipairs(KEY_STATS) do
 		local a, b = num(before[k]) or 0, num(after[k]) or 0
-		if a ~= b then
+		if a ~= b and not (skipMain and MAIN_SKILL_STATS[k]) then
 			-- Resistances and chances are already percentages: their diff is in points, a % of them would mislead
 			local points = k:find("Resist$") or k:find("Chance$")
 			d[k] = { before = a, after = b, diff = num(b - a), pct = (a ~= 0 and not points) and num((b - a) / math.abs(a) * 100) or nil }
@@ -329,6 +335,13 @@ end
 -- The config options a node's conditional modifiers depend on, and whether the config meets them now.
 -- Some conditions are set by another option (a boss counts as Unique and RareOrUnique): read what the config's modifiers set.
 local varIndex
+-- A condition as PoB's last calculation set it (a mark the build applies, the weapon it wields)
+local function liveCondition(enemy, var)
+	local env = build.calcsTab and build.calcsTab.mainEnv
+	local actor = env and (enemy and env.enemy or env.player)
+	local c = actor and actor.modDB and actor.modDB.conditions
+	return type(c) == "table" and c[var] == true
+end
 local function configFlags()
 	local ct, set = build.configTab, { player = {}, enemy = {} }
 	for _, pair in ipairs({ { ct.modList, set.player }, { ct.enemyModList, set.enemy } }) do
@@ -370,12 +383,12 @@ modConditions = function(mods)
 				local opts, on, names = {}, {}, {}
 				for _, v in ipairs(tag.varList or { tag.var }) do
 					local vd = varIndex[prefix .. v]
-					local isOn = (vd and configValue(vd) == true) or (enemy and flags.enemy[v]) or (not enemy and flags.player[v]) or false
-					if vd or isOn then
-						names[#names + 1] = (enemy and "enemy " or "") .. v
-						if vd then opts[#opts + 1] = vd.var end
-						if isOn then on[#on + 1] = vd and vd.var or ((enemy and "enemy " or "") .. v) end
-					end
+					local isOn = (vd and configValue(vd) == true) or (enemy and flags.enemy[v]) or (not enemy and flags.player[v])
+						or (not vd and liveCondition(enemy, v)) or false
+					-- Without a config option the state comes from the build itself (a mark, a weapon, a buff)
+					names[#names + 1] = (enemy and "enemy " or "") .. v
+					if vd then opts[#opts + 1] = vd.var end
+					if isOn then on[#on + 1] = vd and vd.var or ((enemy and "enemy " or "") .. v) end
 				end
 				local key = table.concat(names, ",") .. tostring(tag.neg)
 				if #names > 0 and not seen[key] then
@@ -383,7 +396,7 @@ modConditions = function(mods)
 					-- needs true: the condition (or one of the list) must hold; false: it (all of them) must not
 					local need = not tag.neg
 					out[#out + 1] = { option = #opts == 1 and #names == 1 and opts[1] or nil, any_of = #names > 1 and opts or nil,
-						condition = #opts == 0 and names[1] or nil, needs = need, on = #names > 1 and #on > 0 and on or nil, met = (#on > 0) == need }
+						condition = #opts == 0 and names[1] or nil, not_in_config = #opts == 0 or nil, needs = need, on = #names > 1 and #on > 0 and on or nil, met = (#on > 0) == need }
 				end
 			elseif type(tag) == "table" and tag.type == "MultiplierThreshold" and tag.var and not tag.actor then
 				-- e.g. "within 2m": the enemy distance option against a threshold (10 units = 1 metre)
@@ -859,7 +872,7 @@ function M.summary()
 		table.sort(fullSkills, function(x, y) return (x.share_pct or 0) > (y.share_pct or 0) end)
 		local main = mainSkillInfo()
 		if main and (o.CombinedDPS or 0) < 0.25 * o.FullDPS and fullSkills[1] then
-			checks[#checks + 1] = string.format("The main skill (%s, %.0f DPS) is a small part of Full DPS (%.0f; %s deals %.0f%%). key_stats, 'changes' and pob_explain describe the main skill: explain the skill that deals the damage with pob_explain group and active_skill, use FullDPS as the objective, or make that skill the main one (pob_apply main_skill and main_active_skill: Full DPS does not change) so every key stat describes it.",
+			checks[#checks + 1] = string.format("The main skill (%s, %.0f DPS) is a small part of Full DPS (%.0f; %s deals %.0f%%). key_stats and pob_explain describe the main skill, so 'changes' in the other tools leaves out its damage, speed and crit stats (FullDPS shows the real effect): explain the skill that deals the damage with pob_explain group and active_skill, use FullDPS as the objective, or make that skill the main one (pob_apply main_skill and main_active_skill: Full DPS does not change) so every key stat describes it.",
 				tostring(main.skill), o.CombinedDPS or 0, o.FullDPS, tostring(fullSkills[1].name), fullSkills[1].share_pct or 0)
 		end
 	end
@@ -1346,7 +1359,7 @@ suggestNodes = function(a)
 		metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out, ascendancy = ascInfo,
 		note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
 			(a.include_ascendancy and "Ascendancy nodes use their own points: they are ranked apart in 'ascendancy'. " or "") ..
-			"The gain is for the whole path: 'via' names the other nodes on it that carry stats, 'target_gain' is what the named node adds by itself. 'conditional' marks stat text with a condition (crit recently, enemy ignited…); 'conditions' names the config option behind it, whether it must be on or off (needs) or a threshold (needs_at_most: enemyDistance in units, 10 = 1 metre), and whether the config meets it now (met: false means PoB does not count that stat; assumed: met only through PoB's default value, which the player never set: ask, a ranged build rarely fights within 2 m). " ..
+			"The gain is for the whole path: 'via' names the other nodes on it that carry stats, 'target_gain' is what the named node adds by itself. 'conditional' marks stat text with a condition (crit recently, enemy ignited…); 'conditions' names the config option behind it, whether it must be on or off (needs) or a threshold (needs_at_most: enemyDistance in units, 10 = 1 metre), and whether the config meets it now (met: false means PoB does not count that stat; assumed: met only through PoB's default value, which the player never set: ask, a ranged build rarely fights within 2 m). not_in_config: no option sets it, the build's own state does (a mark it applies, the weapon it wields); met says whether PoB counts it now. " ..
 			"gain_without_enemy_conditions is the gain once the enemy states of the config (enemy.conditions) are off: a big gap means the gain rests on them. " ..
 			"Attribute nodes (Str/Dex/Int choice) are skipped as targets; their value along a path is counted as 0.",
 	}
