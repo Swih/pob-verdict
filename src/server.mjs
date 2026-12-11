@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 const server = new McpServer({ name: "pob-verdict", version: VERSION });
@@ -30,7 +30,8 @@ const tool = (name, config, fn) => server.registerTool(name, config, async (args
 const RO = { readOnlyHint: true, openWorldHint: false };
 
 const equipItem = z.object({
-  item_text: z.string().max(10_000).describe("Item as copied in game with Ctrl+C, or PoB item text"),
+  item_text: z.string().max(10_000).optional().describe("Item as copied in game with Ctrl+C, or PoB item text"),
+  unique: z.string().max(100).optional().describe("Or a unique item by name, from PoB's list (average rolls)"),
   slot: z.string().optional().describe("Slot name, e.g. 'Weapon 1', 'Body Armour', 'Ring 2'. Default: the item's natural slot"),
 });
 const gearOption = equipItem.extend({ label: z.string().optional().describe("Short name, e.g. 'axe from the stash'") });
@@ -198,6 +199,73 @@ tool("pob_suggest_nodes", {
   annotations: RO,
 }, async (a) => engine.call("suggest_nodes", a, { timeoutMs: 120_000 }));
 
+const gearGoal = {
+  objective: z.string().optional().describe("PoB output to maximise: FullDPS (default when the build has it), CombinedDPS, TotalEHP, Life, EnergyShield…"),
+  enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Evaluate against this enemy; default: the build's own config"),
+  config: configMap.optional().describe("Other config used for every option"),
+  time_budget_s: z.number().min(1).max(110).optional(),
+};
+
+tool("pob_find_items", {
+  title: "Search Path of Building's item data",
+  description: "Searches PoB's own item data: unique items (default) or base types. Filter by text (name or any mod line), by slot (only items that fit it) and by level requirement. Returns mods with their roll ranges.",
+  inputSchema: {
+    kind: z.enum(["unique", "base"]).optional(),
+    query: z.string().optional().describe("Case-insensitive text in the name, base or mods, e.g. 'Atziri', 'critical', 'energy shield'"),
+    slot: z.string().optional().describe("Only items that fit this slot, e.g. 'Weapon 1', 'Body Armour', 'Ring 1'"),
+    max_level: z.number().int().min(1).max(100).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("find_items", a));
+
+tool("pob_rank_uniques", {
+  title: "Best uniques for a slot",
+  description: "Tries every unique item that fits a slot in place of the current one and ranks them for this build, under the same constraints as pob_compare_gear (resistance caps, spirit, minimums) and the same enemy/config. Also lists stronger uniques that break a constraint, and why. Each one is computed in PoB. Nothing is changed.",
+  inputSchema: {
+    slot: z.string().describe("Slot to fill, e.g. 'Body Armour', 'Weapon 1', 'Ring 2', 'Amulet'"),
+    ...gearGoal,
+    constraints: z.object({
+      res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
+      chaos_cap: z.boolean().optional(),
+      keep_spirit: z.boolean().optional().describe("Unreserved Spirit must stay >= 0 (default true)"),
+      min: z.record(z.string(), z.number()).optional().describe("Minimums on PoB outputs, e.g. {\"Life\": 3000}"),
+    }).optional(),
+    max_level: z.number().int().min(1).max(100).optional().describe("Highest level requirement (default: the character's level)"),
+    query: z.string().optional().describe("Only uniques whose name or mods contain this text"),
+    limit: z.number().int().min(1).max(30).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("rank_uniques", a, { timeoutMs: 120_000 }));
+
+tool("pob_rank_mods", {
+  title: "What each affix is worth",
+  description: "For a slot, takes every prefix and suffix that can roll on the base (best tier at the item level), adds each one on its own to the current item (or to an empty base) and ranks them by measured gain for this build. Answers 'what should I look for on my next ring?'. Nothing is changed.",
+  inputSchema: {
+    slot: z.string().describe("Slot, e.g. 'Ring 1', 'Gloves', 'Weapon 1'"),
+    base: z.string().optional().describe("Base type (default: the base of the item in that slot)"),
+    on: z.enum(["current", "empty"]).optional().describe("Add each affix to the current item (default) or to an empty base"),
+    item_level: z.number().int().min(1).max(100).optional().describe("Default 82"),
+    roll: z.number().min(0).max(1).optional().describe("Roll within the tier: 0 lowest, 0.5 average (default), 1 highest"),
+    ...gearGoal,
+    limit: z.number().int().min(1).max(60).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("rank_mods", a, { timeoutMs: 120_000 }));
+
+tool("pob_craft_item", {
+  title: "Make a realistic rare item",
+  description: "Builds a rare item from a base type and up to 3 prefixes and 3 suffixes that PoB's data says can roll on it (best tier at the item level, one per mod group). Returns item text to test with pob_compare_gear, pob_what_if or pob_apply, e.g. to see what an ideal upgrade would give.",
+  inputSchema: {
+    base: z.string().describe("Base type, e.g. 'Sapphire Ring' (search with pob_find_items kind 'base')"),
+    mods: z.array(z.string()).min(1).max(6).describe("Affix ids from pob_rank_mods, or text like 'to maximum Life', 'Cold Resistance'"),
+    item_level: z.number().int().min(1).max(100).optional().describe("Default 82"),
+    roll: z.number().min(0).max(1).optional().describe("0 lowest, 0.5 average (default), 1 highest"),
+    name: z.string().max(60).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("craft_item", a));
+
 tool("pob_config", {
   title: "Combat configuration",
   description: "Reads or changes Path of Building's Configuration tab: charges, buffs, enemy type and state (shocked, cursed…), on full life, etc. DPS depends heavily on it. Without 'set', lists options (only those relevant to this build, unless include_hidden) with their current value. With 'set', changes them and returns the stat changes. To test config without changing the build, use pob_what_if config.",
@@ -272,6 +340,7 @@ server.registerPrompt("audit_build", {
 2. Defences first: resistances vs cap, max hits per element, EHP, spirit left. Point out the single biggest weakness.
 3. Config: pob_config changed_only to see what the DPS assumes (charges, buffs, enemy state). Flag anything the player may not have in real fights.
 4. Damage: pob_get_skills, then pob_suggest_gems on the main skill (add and replace the weakest support), and pob_suggest_nodes for CombinedDPS and for Life or EnergyShield.
+   Gear: for the weakest slots, pob_rank_uniques and pob_rank_mods (what to look for), and pob_craft_item + pob_compare_gear to size a realistic upgrade.
 5. Check every recommendation with pob_what_if before stating a number. Never invent numbers.
 6. End with the 3 best changes ranked by impact, each with its measured gain, and ask before applying anything with pob_apply.`,
     },

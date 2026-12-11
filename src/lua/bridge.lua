@@ -60,6 +60,39 @@ local function parseItem(text)
 	return item
 end
 
+-- PoB 0.24 builds objects with new("Item"):Item(...), older versions with new("Item", ...).
+local function newItem(raw, rarity, highQuality)
+	local cls = common and common.classes and common.classes.Item
+	if cls and type(rawget(cls, "Item")) == "function" then return new("Item"):Item(raw, rarity, highQuality) end
+	return new("Item", raw, rarity, highQuality)
+end
+
+-- Base types by display name. PoB after 0.24 keys data.itemBases by game id (several bases can share a name)
+-- and offers data.getItemBase(name) for the default one; earlier versions key it by name.
+local function baseByName(name)
+	if type(data.getItemBase) == "function" then return data.getItemBase(name) end
+	return data.itemBases[name]
+end
+local baseIndexCache
+local function baseIndex()
+	if baseIndexCache then return baseIndexCache end
+	local out = {}
+	for key, b in pairs(data.itemBases) do
+		local name = b.name or key
+		if out[name] == nil then out[name] = baseByName(name) or b end
+	end
+	baseIndexCache = out
+	return out
+end
+
+-- An item given as text, or a unique by name from PoB's own list (set up further down).
+local uniqueItem
+local function itemFrom(e)
+	if e.unique and e.unique ~= "" then return uniqueItem(e.unique) end
+	if not e.item_text or e.item_text == "" then error("Give item_text or unique", 0) end
+	return parseItem(e.item_text)
+end
+
 local function itemSlot(item, slot)
 	slot = slot or item:GetPrimarySlot()
 	if not build.itemsTab.slots[slot] then error("Unknown slot '" .. tostring(slot) .. "'", 0) end
@@ -111,7 +144,7 @@ local function override(sc)
 		end
 	end
 	if sc.equip then
-		local item = parseItem(sc.equip.item_text)
+		local item = itemFrom(sc.equip)
 		o.repSlotName = itemSlot(item, sc.equip.slot)
 		o.repItem = item
 	end
@@ -294,6 +327,11 @@ function M.selfcheck()
 		need(type(calcLib) == "table" and type(calcLib.canGrantedEffectSupportActiveSkill) == "function", "calcLib.canGrantedEffectSupportActiveSkill")
 		need(build.data and build.data.gems, "build.data.gems")
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
+		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
+		need(type(itemLib) == "table" and type(itemLib.applyRange) == "function", "itemLib.applyRange")
+		local anyBase = type(data) == "table" and data.itemBases and next(baseIndex())
+		local okItem, item = pcall(newItem, "Rarity: RARE\nCheck\n" .. tostring(anyBase), "RARE")
+		need(okItem and item and item.base and type(item.BuildRaw) == "function" and type(item.GetModSpawnWeight) == "function" and item.affixes, "Item constructor / affixes")
 		if build.calcsTab and build.calcsTab.GetMiscCalculator then
 			local calcFunc = build.calcsTab:GetMiscCalculator()
 			need(type(calcFunc) == "function" and pcall(calcFunc, {}), "misc calculator call")
@@ -460,9 +498,9 @@ function M.apply(a)
 	end
 	if a.level then build.characterLevel = math.max(1, math.min(100, a.level)); build.characterLevelAutoMode = false; done[#done + 1] = "level " .. build.characterLevel end
 	if a.equip then
-		local list = a.equip.item_text and { a.equip } or a.equip
+		local list = (a.equip.item_text or a.equip.unique) and { a.equip } or a.equip
 		for _, e in ipairs(list) do
-			local item = parseItem(e.item_text)
+			local item = itemFrom(e)
 			local slot = itemSlot(item, e.slot)
 			build.itemsTab:AddItem(item, true)
 			build.itemsTab.slots[slot]:SetSelItemId(item.id)
@@ -588,35 +626,50 @@ local function violations(out, c)
 	return v
 end
 
+-- Shared by the gear tools: one objective, one set of constraints, one calculator for every option.
+local function gearConfig(a)
+	local cfg = {}
+	for k, v in pairs(a.config or {}) do cfg[k] = v end
+	if a.enemy then cfg.enemyIsBoss = a.enemy end
+	return cfg
+end
+local function gearContext(a)
+	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local base0 = calcFunc({}, true)
+	local objective = a.objective or ((base0.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS")
+	local useFull = objective == "FullDPS"
+	local base = useFull and base0 or calcFunc({}, false)
+	local b0 = base[objective]
+	if type(b0) ~= "number" then error("Unknown objective '" .. objective .. "'", 0) end
+	local c = a.constraints or {}
+	local ctx = { calcFunc = calcFunc, objective = objective, useFull = useFull, base = base, b0 = b0, c = c }
+	function ctx.result(out)
+		local v = violations(out, c)
+		return { objective_value = num(out[objective]), objective_gain_pct = b0 ~= 0 and num((out[objective] - b0) / math.abs(b0) * 100) or nil, ok = #v == 0, violations = v, changes = deltas(base, out) }
+	end
+	function ctx.evaluate(equips)
+		return ctx.result(withEquips(equips, function() return calcFunc({}, useFull) end))
+	end
+	return ctx
+end
+
 function M.compare_gear(a)
 	needBuild()
 	if not a.candidates or #a.candidates == 0 then error("Give at least one candidate item", 0) end
 	local c = a.constraints or {}
-	local cfgChanges = {}
-	for k, v in pairs(a.config or {}) do cfgChanges[k] = v end
-	if a.enemy then cfgChanges.enemyIsBoss = a.enemy end
-	return withTemp(cfgChanges, nil, function()
-		local calcFunc = build.calcsTab:GetMiscCalculator()
-		local base0 = calcFunc({}, true)
-		local objective = a.objective or ((base0.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS")
-		local useFull = objective == "FullDPS"
-		local base = useFull and base0 or calcFunc({}, false)
-		local b0 = base[objective]
-		if type(b0) ~= "number" then error("Unknown objective '" .. objective .. "'", 0) end
+	return withTemp(gearConfig(a), nil, function()
+		local ctx = gearContext(a)
+		local base, objective, b0 = ctx.base, ctx.objective, ctx.b0
 		local function parseList(list)
 			local out = {}
 			for i, e in ipairs(list or {}) do
-				local item = parseItem(e.item_text)
+				local item = itemFrom(e)
 				out[i] = { label = e.label or item.name, item = item, slot = itemSlot(item, e.slot) }
 			end
 			return out
 		end
 		local cands, owned = parseList(a.candidates), parseList(a.owned)
-		local function evaluate(equips)
-			local out = withEquips(equips, function() return calcFunc({}, useFull) end)
-			local v = violations(out, c)
-			return { objective_value = num(out[objective]), objective_gain_pct = b0 ~= 0 and num((out[objective] - b0) / math.abs(b0) * 100) or nil, ok = #v == 0, violations = v, changes = deltas(base, out) }
-		end
+		local evaluate = ctx.evaluate
 		local rows = {}
 		for _, cand in ipairs(cands) do
 			local r = evaluate({ cand })
@@ -665,6 +718,283 @@ function M.compare_gear(a)
 			note = "All options were computed by Path of Building with the same config. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
 		}
 	end)
+end
+
+-- Item data: PoB's own unique list, base types and affix tables, so they follow PoB updates.
+
+local function activeLines(item, lines)
+	local out = {}
+	for _, ml in ipairs(lines or {}) do
+		if not ml.variantList or not item.variant or ml.variantList[item.variant] then out[#out + 1] = strip(ml.line) end
+	end
+	return out
+end
+
+local uniqueCache
+local function uniqueList()
+	if uniqueCache then return uniqueCache end
+	local list, seen = {}, {}
+	for kind, raws in pairs(data.uniques) do
+		if kind ~= "race" then -- race rewards cannot be obtained any more
+			for _, raw in pairs(raws) do
+				local ok, item = pcall(newItem, raw, "UNIQUE", true)
+				local name = ok and item and item.base and (item.title or item.name)
+				if name and not seen[name] then
+					seen[name] = true
+					list[#list + 1] = {
+						name = name, base = item.baseName, type = item.type, raw = raw,
+						level = item.requirements and item.requirements.level or 0,
+						implicits = activeLines(item, item.implicitModLines), mods = activeLines(item, item.explicitModLines),
+					}
+				end
+			end
+		end
+	end
+	table.sort(list, function(x, y) return x.name < y.name end)
+	uniqueCache = list
+	return list
+end
+uniqueItem = function(name)
+	local n = tostring(name):lower()
+	for _, u in ipairs(uniqueList()) do
+		if u.name:lower() == n then return newItem(u.raw, "UNIQUE", true) end
+	end
+	error("Unknown unique '" .. tostring(name) .. "' (search with pob_find_items)", 0)
+end
+
+local function slotOrError(slot)
+	if not slot or not build.itemsTab.slots[slot] then
+		local names = {}
+		for _, s in ipairs(build.itemsTab.orderedSlots) do if s:IsShown() then names[#names + 1] = s.slotName end end
+		error("Unknown slot '" .. tostring(slot) .. "'. Slots: " .. table.concat(names, ", "), 0)
+	end
+	return build.itemsTab.slots[slot]
+end
+
+local function baseItem(baseName, title)
+	if not baseByName(baseName) then error("Unknown base type '" .. tostring(baseName) .. "' (use pob_find_items kind 'base')", 0) end
+	local item = newItem("Rarity: RARE\n" .. (title or "Test Item") .. "\n" .. baseName, "RARE")
+	if not item.base then error("PoB could not build an item from base '" .. baseName .. "'", 0) end
+	return item
+end
+
+-- Every regular prefix/suffix that can roll on this base at this item level, best tier per mod group.
+local function affixTiers(item, ilvl)
+	local groups = {}
+	for id, mod in pairs(item.affixes or {}) do
+		if (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 0) <= ilvl and item:GetModSpawnWeight(mod) > 0 then
+			local k = mod.type .. ":" .. tostring(mod.group)
+			local g = groups[k]
+			if not g then g = { tiers = 0 }; groups[k] = g end
+			g.tiers = g.tiers + 1
+			if not g.mod or mod.level > g.mod.level then g.id, g.mod = id, mod end
+		end
+	end
+	local list = {}
+	for _, g in pairs(groups) do list[#list + 1] = g end
+	table.sort(list, function(x, y) return x.id < y.id end)
+	return list
+end
+local function modLines(mod, roll)
+	local out = {}
+	for _, line in ipairs(mod) do out[#out + 1] = itemLib.applyRange(line, roll) end
+	return out
+end
+local function withExtraLines(raw, lines, modTags)
+	local item = newItem(raw)
+	for _, l in ipairs(lines) do table.insert(item.explicitModLines, { line = l, modTags = modTags or {} }) end
+	return newItem(item:BuildRaw())
+end
+
+function M.find_items(a)
+	needBuild()
+	local q, limit = (a.query or ""):lower(), a.limit or 20
+	local slot = a.slot and slotOrError(a.slot)
+	local rows, total = {}, 0
+	if (a.kind or "unique") == "unique" then
+		for _, u in ipairs(uniqueList()) do
+			local hay = (u.name .. "\n" .. tostring(u.base) .. "\n" .. tostring(u.type) .. "\n" .. table.concat(u.implicits, "\n") .. "\n" .. table.concat(u.mods, "\n")):lower()
+			if (q == "" or hay:find(q, 1, true)) and (not a.max_level or u.level <= a.max_level)
+				and (not slot or build.itemsTab:IsItemValidForSlot(newItem(u.raw, "UNIQUE", true), a.slot)) then
+				total = total + 1
+				if #rows < limit then rows[#rows + 1] = { name = u.name, base = u.base, type = u.type, level_requirement = u.level, implicits = u.implicits, mods = u.mods } end
+			end
+		end
+	else
+		local names, bases = {}, baseIndex()
+		for name, b in pairs(bases) do
+			if not b.hidden and (q == "" or (name .. "\n" .. tostring(b.type) .. "\n" .. tostring(b.subType) .. "\n" .. tostring(b.implicit)):lower():find(q, 1, true)) then names[#names + 1] = name end
+		end
+		table.sort(names)
+		for _, name in ipairs(names) do
+			local b = bases[name]
+			if (not a.max_level or (b.req and b.req.level or 0) <= a.max_level) and (not slot or build.itemsTab:IsItemValidForSlot(baseItem(name), a.slot)) then
+				total = total + 1
+				if #rows < limit then
+					rows[#rows + 1] = { name = name, type = b.type, sub_type = b.subType, level_requirement = b.req and b.req.level or 0, implicit = b.implicit and strip(b.implicit) or nil, armour = b.armour, weapon = b.weapon, flask = b.flask and true or nil }
+				end
+			end
+		end
+	end
+	return { kind = a.kind or "unique", total_matches = total, items = rows, note = "From Path of Building's own item data. Ranges like (60-80) are the possible rolls." }
+end
+
+-- Try every unique that fits a slot, under the same constraints and config, and rank them.
+function M.rank_uniques(a)
+	needBuild()
+	local slot = slotOrError(a.slot)
+	local maxLevel = a.max_level or build.characterLevel
+	local q = (a.query or ""):lower()
+	local cur = slot.selItemId and build.itemsTab.items[slot.selItemId]
+	return withTemp(gearConfig(a), nil, function()
+		local ctx = gearContext(a)
+		local cands = {}
+		for _, u in ipairs(uniqueList()) do
+			if u.level <= maxLevel and (q == "" or (u.name .. "\n" .. table.concat(u.mods, "\n")):lower():find(q, 1, true)) then
+				local item = newItem(u.raw, "UNIQUE", true)
+				if build.itemsTab:IsItemValidForSlot(item, a.slot) then cands[#cands + 1] = { u = u, item = item } end
+			end
+		end
+		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
+		for _, cnd in ipairs(cands) do
+			if os.clock() - t0 > budget then break end
+			local ok, r = pcall(ctx.evaluate, { { item = cnd.item, slot = a.slot } })
+			evaluated = evaluated + 1
+			if ok then
+				r.name, r.base, r.level_requirement = cnd.u.name, cnd.u.base, cnd.u.level
+				r.currently_equipped = (cur and (cur.title or cur.name) == cnd.u.name) or nil
+				rows[#rows + 1] = r
+			end
+		end
+		table.sort(rows, function(x, y) return (x.objective_value or 0) > (y.objective_value or 0) end)
+		local valid, breaking, limit = {}, {}, a.limit or 8
+		for _, r in ipairs(rows) do
+			if r.ok and #valid < limit then valid[#valid + 1] = r
+			elseif not r.ok and #breaking < 3 and (r.objective_value or 0) > ((valid[1] and valid[1].objective_value) or ctx.b0) then
+				local why = {}
+				for _, v in ipairs(r.violations) do why[#why + 1] = v.text end
+				breaking[#breaking + 1] = { name = r.name, objective_value = r.objective_value, objective_gain_pct = r.objective_gain_pct, breaks = table.concat(why, "; ") }
+			end
+		end
+		local lines = {}
+		if valid[1] and (valid[1].objective_value or 0) > ctx.b0 then
+			lines[#lines + 1] = string.format("Best unique that keeps your constraints: %s (%+.1f%% %s).", valid[1].name, valid[1].objective_gain_pct or 0, ctx.objective)
+		else
+			lines[#lines + 1] = string.format("No unique for %s beats your current item while keeping your constraints.", a.slot)
+		end
+		if breaking[1] then
+			lines[#lines + 1] = string.format("Stronger but breaks a constraint: %s (%+.1f%%): %s.", breaking[1].name, breaking[1].objective_gain_pct or 0, breaking[1].breaks)
+		end
+		return {
+			verdict = table.concat(lines, " "),
+			slot = a.slot, current_item = cur and (cur.title or cur.name) or nil, objective = ctx.objective, base_value = num(ctx.b0),
+			enemy = configValue(findVar("enemyIsBoss")), max_level = maxLevel, candidates = #cands, evaluated = evaluated,
+			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking,
+			note = (evaluated < #cands and "Time budget reached: not every unique was evaluated. " or "") ..
+				"Each unique is computed in PoB with average rolls of its current version, in place of the item in this slot. Nothing was changed. " ..
+				"For a unique that breaks a constraint, pob_compare_gear with 'owned' items finds what restores it.",
+		}
+	end)
+end
+
+-- What each craftable affix is worth for this build in a slot: the best tier of every mod group that can roll
+-- on the base is added to the item (or to an empty base) and computed in PoB.
+function M.rank_mods(a)
+	needBuild()
+	local slot = slotOrError(a.slot)
+	local cur = slot.selItemId and build.itemsTab.items[slot.selItemId]
+	local baseName = a.base or (cur and cur.baseName)
+	if not baseName then error("No item in " .. a.slot .. ": give a base type", 0) end
+	local blank = baseItem(baseName)
+	if not build.itemsTab:IsItemValidForSlot(blank, a.slot) then error("A " .. baseName .. " cannot go in slot '" .. a.slot .. "'", 0) end
+	local onEmpty = a.on == "empty" or not cur or cur.baseName ~= baseName
+	local startRaw = onEmpty and blank:BuildRaw() or cur:BuildRaw()
+	local ilvl, roll = a.item_level or 82, a.roll or 0.5
+	return withTemp(gearConfig(a), nil, function()
+		local ctx = gearContext(a)
+		local function calc(item) return ctx.calcFunc({ repSlotName = a.slot, repItem = item }, ctx.useFull) end
+		local base = calc(newItem(startRaw))
+		local b0 = base[ctx.objective] or 0
+		local tiers = affixTiers(blank, ilvl)
+		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
+		for _, g in ipairs(tiers) do
+			if os.clock() - t0 > budget then break end
+			local lines = modLines(g.mod, roll)
+			local ok, out = pcall(function() return calc(withExtraLines(startRaw, lines, g.mod.modTags)) end)
+			evaluated = evaluated + 1
+			if ok then
+				rows[#rows + 1] = {
+					id = g.id, type = g.mod.type, text = table.concat(lines, " / "), possible_rolls = table.concat(g.mod, " / "),
+					tier_level = g.mod.level, tiers = g.tiers, gain = num((out[ctx.objective] or 0) - b0),
+					gain_pct = b0 ~= 0 and num(((out[ctx.objective] or 0) - b0) / math.abs(b0) * 100) or nil, changes = deltas(base, out),
+				}
+			end
+		end
+		table.sort(rows, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.id < y.id end)
+		local out = {}
+		for i = 1, math.min(a.limit or 15, #rows) do out[i] = rows[i] end
+		return {
+			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base" or ("current item: " .. tostring(cur.title or cur.name)),
+			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
+			note = (evaluated < #tiers and "Time budget reached. " or "") ..
+				"Each line is the best tier of one mod group, added on its own. A rare has at most 3 prefixes and 3 suffixes, one mod per group. " ..
+				"Gains are for this objective; 'changes' shows every key stat it moves (resistances, life…). Build the item with pob_craft_item.",
+		}
+	end)
+end
+
+-- A rare item from a base and affixes PoB knows can roll on it, as text for the other tools.
+local function normText(s) return (tostring(s):lower():gsub("%b()", "#"):gsub("[%d%.]+", "#"):gsub("[+%-]#", "#"):gsub("%s+", " ")) end
+function M.craft_item(a)
+	needBuild()
+	local title = a.name or "Crafted Item"
+	local blank = baseItem(a.base, title)
+	local ilvl, roll = a.item_level or 82, a.roll or 0.5
+	local tiers = affixTiers(blank, ilvl)
+	local chosen, used, count = {}, {}, { Prefix = 0, Suffix = 0 }
+	for _, want in ipairs(a.mods or {}) do
+		local w, matches, exact = normText(want), {}, {}
+		for _, g in ipairs(tiers) do
+			local text = normText(table.concat(g.mod, " / "))
+			if g.id:lower() == tostring(want):lower() then matches = { g }; exact = { g }; break end
+			if text:find(w, 1, true) then
+				matches[#matches + 1] = g
+				if text == w then exact[#exact + 1] = g end
+			end
+		end
+		if #exact == 1 then matches = exact end
+		if #matches == 0 then error("No affix matching '" .. tostring(want) .. "' can roll on " .. a.base .. " at item level " .. ilvl .. " (see pob_rank_mods for what can)", 0) end
+		if #matches > 1 then
+			local opts = {}
+			for i = 1, math.min(8, #matches) do opts[i] = matches[i].id .. ": " .. table.concat(matches[i].mod, " / ") end
+			error("'" .. tostring(want) .. "' matches several affixes; use one of these ids or texts: " .. table.concat(opts, " | "), 0)
+		end
+		local g = matches[1]
+		if used[g.mod.group] then error("Two affixes from the same group (" .. tostring(g.mod.group) .. "): an item can only have one", 0) end
+		used[g.mod.group] = true
+		count[g.mod.type] = count[g.mod.type] + 1
+		chosen[#chosen + 1] = g
+	end
+	if count.Prefix > 3 or count.Suffix > 3 then error(string.format("A rare has at most 3 prefixes and 3 suffixes (got %d and %d)", count.Prefix, count.Suffix), 0) end
+	local lines = { "Rarity: RARE", title, a.base, "Item Level: " .. ilvl }
+	local implicits = {}
+	for line in tostring(blank.base.implicit or ""):gmatch("[^\n]+") do implicits[#implicits + 1] = itemLib.applyRange(line, roll) end
+	lines[#lines + 1] = "Implicits: " .. #implicits
+	for _, l in ipairs(implicits) do lines[#lines + 1] = l end
+	local prefixes, suffixes = {}, {}
+	for _, g in ipairs(chosen) do
+		local text = modLines(g.mod, roll)
+		for _, l in ipairs(text) do lines[#lines + 1] = l end
+		local list = g.mod.type == "Prefix" and prefixes or suffixes
+		list[#list + 1] = { id = g.id, text = table.concat(text, " / "), tier_level = g.mod.level }
+	end
+	local text = table.concat(lines, "\n")
+	local check = newItem(text)
+	if not check.base then error("PoB could not read the crafted item", 0) end
+	return {
+		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl,
+		note = "Best tier available at this item level, rolled at 'roll' (0 = lowest, 1 = highest). Use item_text with pob_compare_gear, pob_what_if or pob_apply.",
+	}
 end
 
 -- Read or change PoB's Configuration tab (charges, buffs, enemy state, boss type…).

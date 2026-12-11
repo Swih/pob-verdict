@@ -21,6 +21,7 @@ The assistant then equips the winning combination and saves it as a new build. Y
 - **Real PoB numbers.** It runs the Path of Building installed on your PC with PoB's own engine. Nothing is reimplemented or guessed.
 - **Decisions, not stat dumps.** It compares several items under the same combat config and your constraints (capped resistances, spirit, minimum life…). It shows why the raw DPS winner can be the wrong choice, and which item you already own fixes it.
 - **Everything a min-maxer touches.** Items, passives, support gems, combat config (charges, buffs, enemy state, boss type), and side-by-side comparison of two builds. Any change can be tried without touching your build first.
+- **PoB's item knowledge, ranked for you.** Every unique that fits a slot, every affix that can roll on a base, each one computed for your build. Then it builds the realistic rare you should look for, and sizes the upgrade.
 - **Always in sync with PoB.** Path of Building updates itself, and PoB Verdict follows:
   - it fetches the matching headless files for your PoB version;
   - it restarts on the new version when PoB updates;
@@ -76,6 +77,8 @@ To update PoB Verdict later: `git pull` then `npm install` in its folder. Path o
 - *"Which support should replace Rapid Attacks on my main skill, against a pinnacle boss?"*
 - *"What does my DPS assume? Show me the config, and how much I lose without Shock and Frenzy charges."*
 - *"Compare my build with this one: https://pobb.in/… What do they do differently, and what explains the DPS gap?"*
+- *"Is there a unique body armour that beats mine without losing my resistance caps?"*
+- *"What should I look for on my next gloves? Build me a realistic ideal pair and tell me what it would give."*
 - *"Equip the winner and save the build as 'boss variant'."* It then shows up in Path of Building's build list.
 
 Two prompts are included: **`decide_gear`** (choose between items) and **`audit_build`** (a guided review).
@@ -90,10 +93,14 @@ Two prompts are included: **`decide_gear`** (choose between items) and **`audit_
 | `pob_get_skills` / `pob_get_items` | Skill groups and gems, equipped items |
 | `pob_config` | Read the combat config (what the DPS assumes), find options, change them |
 | `pob_search_tree` | Find passives by name or stat, with their point cost |
-| `pob_compare_gear` | Choose between items under constraints against a chosen enemy, and find the owned item that restores a broken cap |
+| `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap |
 | `pob_what_if` | Compare up to 25 changes without applying them: passives, an item, gems, config, or any mix |
 | `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB |
 | `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB |
+| `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level |
+| `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints |
+| `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot |
+| `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade |
 | `pob_compare_builds` | Compare your build with another: stats, passives, items, gems, config |
 | `pob_apply` | Change config and gems, equip items, allocate or remove passives, add skills, set the main skill or level. All or nothing: if one change fails, the build is left as it was |
 | `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
@@ -126,7 +133,8 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`.
 - Weapon swap sets, and two-handed weapons replacing a shield, are not handled yet in `pob_compare_gear`.
 - `pob_suggest_nodes` skips attribute nodes (Str/Dex/Int choice) as targets, and ranks one node at a time (no full respec search yet).
 - `pob_suggest_gems` assumes a free support socket when adding, and does not know which gems you own.
-- No item or unique database yet: the assistant compares the items you give it.
+- Uniques are tested with average rolls of their current version. `pob_rank_mods` adds one affix at a time to the item; `pob_craft_item` respects tiers, item level and the 3+3 limit, but not every special crafting rule.
+- No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs.
 - DPS depends on PoB's config (enemy, charges, buffs, custom modifiers). `pob_config changed_only` shows what the build assumes; every comparison tool accepts a `config` to test under the same conditions.
 
 ## Troubleshooting

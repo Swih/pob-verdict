@@ -33,8 +33,9 @@ after(async () => { await client?.close(); fs.rmSync(buildsDir, { recursive: tru
 test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_export", "pob_get_items", "pob_get_skills",
-    "pob_load_build", "pob_new_build", "pob_search_tree", "pob_status", "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
+  assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_export", "pob_find_items",
+    "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
+    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -197,6 +198,52 @@ test("config, gems and build comparison: predictions match real changes, failure
   assert.deepEqual(kept.key_stats, start.key_stats, "compare_builds keeps the current build loaded");
 });
 
+test("item data: uniques and affixes ranked for the build, crafted items, predictions match real equips", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "lot2" });
+  await call("pob_apply", { add_skill: "Fireball 20/0  1", main_skill: 1, equip: [
+    { item_text: "Rarity: RARE\nCap Robe\nRevered Vestments\n+150% to all Elemental Resistances" },
+    { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n20% increased Spell Damage" },
+  ] });
+  const start = await call("pob_summary");
+
+  const uniques = await call("pob_find_items", { slot: "Weapon 1", limit: 5 });
+  assert.ok(uniques.total_matches > 10 && uniques.items[0].mods.length > 0, JSON.stringify(uniques).slice(0, 300));
+  const bases = await call("pob_find_items", { kind: "base", query: "sapphire ring" });
+  assert.ok(bases.items.some((b) => b.name === "Sapphire Ring"));
+
+  const ru = await call("pob_rank_uniques", { slot: "Weapon 1", limit: 3 });
+  assert.ok(!ru.error, ru.error);
+  assert.ok(ru.candidates > 10 && ru.evaluated === ru.candidates, JSON.stringify(ru).slice(0, 300));
+  const top = ru.best_that_keep_constraints[0];
+  assert.ok(top.objective_value > ru.base_value);
+  assert.match(ru.verdict, new RegExp(`Best unique that keeps your constraints: ${top.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats, "rank_uniques must not change the build");
+
+  const rm = await call("pob_rank_mods", { slot: "Weapon 1", limit: 4 });
+  assert.ok(!rm.error, rm.error);
+  assert.ok(rm.mod_groups > 5 && rm.results[0].gain > 0, JSON.stringify(rm).slice(0, 300));
+  assert.match(rm.tested_on, /current item: Old Wand/);
+
+  const ids = rm.results.slice(0, 2).map((r) => r.id);
+  const crafted = await call("pob_craft_item", { base: "Withered Wand", mods: ids, roll: 1, name: "Ideal Wand" });
+  assert.ok(!crafted.error, crafted.error);
+  assert.equal(crafted.prefixes.length + crafted.suffixes.length, 2);
+  assert.match((await call("pob_craft_item", { base: "Not A Base", mods: ["life"] })).error, /Unknown base type/);
+  assert.match((await call("pob_craft_item", { base: "Withered Wand", mods: [ids[0], ids[0]] })).error, /same group/);
+  assert.match((await call("pob_craft_item", { base: "Withered Wand", mods: ["to Strength and Dexterity and teleport"] })).error, /No affix matching/);
+
+  const cg = await call("pob_compare_gear", { candidates: [
+    { label: "crafted", item_text: crafted.item_text },
+    { label: "unique", unique: top.name, slot: "Weapon 1" },
+  ] });
+  assert.ok(!cg.error, cg.error);
+  assert.equal(cg.results[1].objective_value, top.objective_value, "the same unique gives the same number in both tools");
+  assert.ok(cg.results[0].objective_value > ru.base_value);
+  const ap = await call("pob_apply", { equip: { unique: top.name, slot: "Weapon 1" } });
+  assert.equal(ap.key_stats[ru.objective], top.objective_value, "rank_uniques must predict exactly what equipping gives");
+  assert.match((await call("pob_apply", { equip: { unique: "No Such Unique" } })).error, /Unknown unique/);
+});
+
 test("bad inputs are refused cleanly", async () => {
   assert.match((await call("pob_load_build", { code: "not a code!!" })).error, /does not look like/);
   assert.match((await call("pob_load_build", { url: "https://example.com/x" })).error, /Supported links/);
@@ -224,6 +271,10 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.ok(!sg.error || /not the main skill/.test(sg.error), `${f}: ${sg.error}`);
     const cfg = await call("pob_config", { changed_only: true, limit: 200 });
     assert.ok(!cfg.error, cfg.error);
+    const ru = await call("pob_rank_uniques", { slot: worn.slot, limit: 3, time_budget_s: 20 });
+    assert.ok(!ru.error && ru.evaluated > 0, `${f}: ${ru.error}`);
+    const rm = await call("pob_rank_mods", { slot: worn.slot, limit: 3, time_budget_s: 20 });
+    assert.ok(!rm.error && rm.evaluated > 0, `${f}: ${rm.error}`);
     const self = await call("pob_compare_builds", { code: (await call("pob_export")).code, name: "same" });
     assert.ok(!self.error, self.error);
     assert.equal(Object.keys(self.stats).length, 0, `${f}: a build compared with itself must show no stat difference: ${JSON.stringify(self.stats)}`);
