@@ -9,6 +9,7 @@ Ask in plain words. Every number in the answer is computed by Path of Building i
   <a href="https://github.com/Swih/pob-verdict/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Swih/pob-verdict?label=release"></a>
   <a href="https://github.com/Swih/pob-verdict/actions/workflows/pob-canary.yml"><img alt="Tested against every new PoB release" src="https://github.com/Swih/pob-verdict/actions/workflows/pob-canary.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/Swih/pob-verdict"></a>
+  <a href="https://glama.ai/mcp/servers/Swih/pob-verdict"><img alt="PoB Verdict on Glama" src="https://glama.ai/mcp/servers/Swih/pob-verdict/badges/score.svg" height="20"></a>
 </p>
 
 PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude (Desktop or Code), or any other MCP client, your own Path of Building (PoE2): 22 tools to read a build, explain any number, rate your gear, compare items, rank uniques, affixes and support gems, and respec the tree. In Claude Code it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
@@ -102,6 +103,8 @@ or Claude Desktop without the extension, in `%APPDATA%\Claude\claude_desktop_con
 ```
 
 Open a **new** conversation after installing. The first call starts the engine in about 2 seconds. To update a clone: `git pull`, then `npm install`. Path of Building itself keeps updating on its own as usual.
+
+PoB Verdict is also listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) (`io.github.Swih/pob-verdict`) and on [Glama](https://glama.ai/mcp/servers/Swih/pob-verdict).
 
 ## Things to ask
 
