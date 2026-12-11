@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 const server = new McpServer({ name: "pob-verdict", version: VERSION });
@@ -34,12 +34,45 @@ const equipItem = z.object({
   slot: z.string().optional().describe("Slot name, e.g. 'Weapon 1', 'Body Armour', 'Ring 2'. Default: the item's natural slot"),
 });
 const gearOption = equipItem.extend({ label: z.string().optional().describe("Short name, e.g. 'axe from the stash'") });
+const configMap = z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))
+  .describe("PoB config options by var name (find them with pob_config), e.g. {\"usePowerCharges\": true, \"enemyIsBoss\": \"Pinnacle\", \"conditionEnemyShocked\": true}. The value \"default\" resets an option.");
+const gemChange = z.object({
+  group: z.number().int().min(1).describe("Skill group index from pob_get_skills"),
+  replace: z.string().optional().describe("Gem to swap out (use with 'with')"),
+  with: z.string().optional().describe("Gem to put in its place"),
+  add: z.string().optional().describe("Gem to add to the group"),
+  remove: z.string().optional().describe("Gem to remove from the group"),
+  gem: z.string().optional().describe("Gem to modify in place (level, quality, enabled)"),
+  level: z.number().int().min(1).max(40).optional(),
+  quality: z.number().int().min(0).max(30).optional(),
+  enabled: z.boolean().optional(),
+}).describe("One gem change: {group, replace, with} | {group, add} | {group, remove} | {group, gem, level?, quality?, enabled?}");
 const scenario = z.object({
   label: z.string().optional().describe("Short name shown in the result"),
   allocate: z.array(z.number().int()).optional().describe("Passive node ids to add (the path to them is added too)"),
   deallocate: z.array(z.number().int()).optional().describe("Allocated node ids to remove (nodes that depend on them go too)"),
   equip: equipItem.optional(),
+  gems: z.array(gemChange).max(10).optional().describe("Gem changes for this scenario"),
+  config: configMap.optional().describe("Config changes for this scenario only"),
 });
+
+// A build given as a code, a paste link, a file or raw XML.
+const buildSource = {
+  code: z.string().optional().describe("Path of Building export code"),
+  url: z.string().optional().describe("https link to pobb.in, pastebin.com or rentry.co"),
+  file: z.string().optional().describe("Path to a .xml build or a text file holding a code"),
+  xml: z.string().optional().describe("Raw PoB XML"),
+};
+async function sourceXml({ code, url, file, xml }) {
+  const given = [code, url, file, xml].filter(Boolean).length;
+  if (given !== 1) throw new Error("Give exactly one of: code, url, file, xml.");
+  let source = xml;
+  if (code) source = decodeCode(code);
+  if (url) source = decodeCode(await fetchCode(url));
+  if (file) source = readBuildFile(file);
+  if (!/<PathOfBuilding2\b/.test(source)) throw new Error("Not a PoE2 Path of Building build.");
+  return source;
+}
 
 tool("pob_status", {
   title: "Path of Building status",
@@ -58,23 +91,11 @@ tool("pob_status", {
 tool("pob_load_build", {
   title: "Load a build",
   description: "Loads a PoE2 build into Path of Building from a PoB code, a pobb.in / pastebin / rentry link, a local .xml or code file, or raw XML. Returns the build summary. Replaces the current build.",
-  inputSchema: {
-    code: z.string().optional().describe("Path of Building export code"),
-    url: z.string().optional().describe("https link to pobb.in, pastebin.com or rentry.co"),
-    file: z.string().optional().describe("Path to a .xml build or a text file holding a code"),
-    xml: z.string().optional().describe("Raw PoB XML"),
-    name: z.string().optional().describe("Name for this build in the conversation"),
-  },
+  inputSchema: { ...buildSource, name: z.string().optional().describe("Name for this build in the conversation") },
   annotations: { readOnlyHint: false, openWorldHint: true },
-}, async ({ code, url, file, xml, name }) => {
-  const given = [code, url, file, xml].filter(Boolean).length;
-  if (given !== 1) throw new Error("Give exactly one of: code, url, file, xml.");
-  let source = xml;
-  if (code) source = decodeCode(code);
-  if (url) source = decodeCode(await fetchCode(url));
-  if (file) source = readBuildFile(file);
-  if (!/<PathOfBuilding2\b/.test(source)) throw new Error("Not a PoE2 Path of Building build.");
-  return engine.call("load_xml", { xml: source, name: name || (url ? url : file ? path.basename(file) : "build") });
+}, async (a) => {
+  const xml = await sourceXml(a);
+  return engine.call("load_xml", { xml, name: a.name || (a.url ? a.url : a.file ? path.basename(a.file) : "build") });
 });
 
 tool("pob_new_build", {
@@ -120,17 +141,18 @@ tool("pob_search_tree", {
 
 tool("pob_what_if", {
   title: "Compare changes without applying them",
-  description: "Evaluates up to 25 scenarios (allocate/remove passives, equip an item) against the current build with PoB's calculator, and returns only the stats that change. Nothing is modified. Use this to compare options before pob_apply.",
+  description: "Evaluates up to 25 scenarios against the current build with PoB's calculator and returns only the stats that change. A scenario can combine passives to add or remove, an item to equip, gem changes and config changes. Nothing is modified. Use this to compare options before pob_apply.",
   inputSchema: {
     scenarios: z.array(scenario).min(1).max(25),
     full_dps: z.boolean().optional().describe("Also compute Full DPS (all skills); slower"),
+    config: configMap.optional().describe("Config used for the base and every scenario (e.g. compare everything against a Pinnacle boss)"),
   },
   annotations: RO,
 }, async (a) => engine.call("what_if", a, { timeoutMs: 120_000 }));
 
 tool("pob_apply", {
   title: "Change the build",
-  description: "Applies changes to the loaded build: equip an item, allocate or remove passives, add a skill group, set the main skill or the level. Returns what changed. Use pob_export to get the new code.",
+  description: "Applies changes to the loaded build: config, gem changes, equip items, allocate or remove passives, add a skill group, set the main skill or the level. If anything fails, the build is left as it was. Returns what changed. Use pob_export to get the new code.",
   inputSchema: {
     equip: z.union([equipItem, z.array(equipItem).max(10)]).optional().describe("One item or a list (e.g. a weapon and the ring that keeps resistances capped)"),
     allocate: z.array(z.number().int()).optional(),
@@ -139,6 +161,8 @@ tool("pob_apply", {
     add_skill: z.string().optional().describe("Skill group in PoB paste format, e.g. 'Fireball 20/0  1' (one gem per line: Name level/quality  count)"),
     main_skill: z.number().int().min(1).optional().describe("Index from pob_get_skills"),
     level: z.number().int().min(1).max(100).optional(),
+    gems: z.array(gemChange).max(20).optional(),
+    config: configMap.optional(),
   },
 }, async (a) => engine.call("apply", a));
 
@@ -150,6 +174,7 @@ tool("pob_compare_gear", {
     owned: z.array(gearOption).max(12).optional().describe("Items the player already has, tried in other slots to fix a broken constraint"),
     objective: z.string().optional().describe("PoB output to maximise: FullDPS (default when the build has it), CombinedDPS, TotalEHP, Life…"),
     enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Evaluate every option against this enemy (PoB's 'Is the enemy a Boss?'); default: the build's own config"),
+    config: configMap.optional().describe("Other config used for every option (charges, buffs, enemy state)"),
     constraints: z.object({
       res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
       chaos_cap: z.boolean().optional(),
@@ -172,6 +197,43 @@ tool("pob_suggest_nodes", {
   },
   annotations: RO,
 }, async (a) => engine.call("suggest_nodes", a, { timeoutMs: 120_000 }));
+
+tool("pob_config", {
+  title: "Combat configuration",
+  description: "Reads or changes Path of Building's Configuration tab: charges, buffs, enemy type and state (shocked, cursed…), on full life, etc. DPS depends heavily on it. Without 'set', lists options (only those relevant to this build, unless include_hidden) with their current value. With 'set', changes them and returns the stat changes. To test config without changing the build, use pob_what_if config.",
+  inputSchema: {
+    query: z.string().optional().describe("Filter by option name or label, e.g. 'charge', 'shock', 'boss', 'flask'"),
+    changed_only: z.boolean().optional().describe("Only options that differ from PoB's default"),
+    include_hidden: z.boolean().optional().describe("Also list options PoB hides for this build"),
+    limit: z.number().int().min(1).max(200).optional(),
+    set: configMap.optional().describe("Options to change"),
+  },
+}, async (a) => engine.call("config", a));
+
+tool("pob_suggest_gems", {
+  title: "Best support gems",
+  description: "Ranks every support gem that can support a skill group by its measured gain, computed in PoB one by one (like PoB's 'sort by DPS' gem list). Either in a new socket (default) or in place of an existing support ('replace'). Read-only.",
+  inputSchema: {
+    group: z.number().int().min(1).optional().describe("Skill group index from pob_get_skills (default: the main skill)"),
+    replace: z.string().optional().describe("Name of a support in the group to replace; omit to test adding one"),
+    metric: z.string().optional().describe("PoB output to maximise: FullDPS (default when the group counts in Full DPS), CombinedDPS, TotalDot, AverageHit…"),
+    quality: z.number().int().min(0).max(30).optional().describe("Quality for the tested gems (default 0)"),
+    config: configMap.optional().describe("Config used for the ranking (e.g. a Pinnacle boss)"),
+    limit: z.number().int().min(1).max(30).optional(),
+    time_budget_s: z.number().min(1).max(110).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("suggest_gems", a, { timeoutMs: 120_000 }));
+
+tool("pob_compare_builds", {
+  title: "Compare two builds",
+  description: "Compares the loaded build with another one (a code, link, file or XML): key stats including Full DPS, passives only in one of them, different items per slot, different skill groups, and config differences. The loaded build stays loaded. To compare two outside builds, load the first with pob_load_build.",
+  inputSchema: { ...buildSource, name: z.string().optional().describe("Name for the other build") },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, async (a) => {
+  const xml = await sourceXml(a);
+  return engine.call("compare_builds", { xml, name: a.name || (a.url ? a.url : a.file ? path.basename(a.file) : "other build") }, { timeoutMs: 120_000 });
+});
 
 tool("pob_export", {
   title: "Export the build",
@@ -208,9 +270,10 @@ server.registerPrompt("audit_build", {
       text: `Audit my Path of Exile 2 build with the Path of Building tools.${focus ? ` Priority: ${focus}.` : ""}
 1. pob_summary: read the main skill, the warnings and the config. Say if the DPS shown depends on optimistic config.
 2. Defences first: resistances vs cap, max hits per element, EHP, spirit left. Point out the single biggest weakness.
-3. Damage: pob_get_skills to check the main skill and supports; pob_suggest_nodes for CombinedDPS and for Life or EnergyShield.
-4. Check every recommendation with pob_what_if before stating a number. Never invent numbers.
-5. End with the 3 best changes ranked by impact, each with its measured gain, and ask before applying anything with pob_apply.`,
+3. Config: pob_config changed_only to see what the DPS assumes (charges, buffs, enemy state). Flag anything the player may not have in real fights.
+4. Damage: pob_get_skills, then pob_suggest_gems on the main skill (add and replace the weakest support), and pob_suggest_nodes for CombinedDPS and for Life or EnergyShield.
+5. Check every recommendation with pob_what_if before stating a number. Never invent numbers.
+6. End with the 3 best changes ranked by impact, each with its measured gain, and ask before applying anything with pob_apply.`,
     },
   }],
 }));

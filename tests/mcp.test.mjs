@@ -33,8 +33,8 @@ after(async () => { await client?.close(); fs.rmSync(buildsDir, { recursive: tru
 test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["pob_apply", "pob_compare_gear", "pob_export", "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build",
-    "pob_search_tree", "pob_status", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
+  assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_export", "pob_get_items", "pob_get_skills",
+    "pob_load_build", "pob_new_build", "pob_search_tree", "pob_status", "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -135,6 +135,68 @@ test("compare_gear: raw DPS winner breaks a resist cap, an owned ring fixes it, 
   assert.equal(ap.key_stats.ColdResist, 75);
 });
 
+test("config, gems and build comparison: predictions match real changes, failures leave the build intact", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "lot1" });
+  await call("pob_apply", { add_skill: "Fireball 20/0  1", main_skill: 1, equip: [
+    { item_text: "Rarity: RARE\nCap Robe\nRevered Vestments\n+150% to all Elemental Resistances" },
+    { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n20% increased Spell Damage" },
+  ] });
+  const start = await call("pob_summary");
+
+  // Config: discover, try without applying, refuse bad values
+  const shock = await call("pob_config", { query: "shocked" });
+  const opt = shock.options.find((o) => o.var === "conditionEnemyShocked");
+  assert.ok(opt && opt.value === false && opt.is_default, JSON.stringify(shock));
+  const all = await call("pob_config", { limit: 200 });
+  const hidden = await call("pob_config", { include_hidden: true, limit: 1 });
+  assert.ok(all.total_matches > 20 && hidden.total_matches > all.total_matches, "hidden options are skipped by default");
+  assert.match((await call("pob_config", { set: { notAnOption: true } })).error, /Unknown config option/);
+  assert.match((await call("pob_config", { set: { enemyIsBoss: "Dragon" } })).error, /must be one of/);
+  const wiCfg = await call("pob_what_if", { scenarios: [{ label: "shocked", config: { conditionEnemyShocked: true } }] });
+  assert.ok(wiCfg.results[0].changes.CombinedDPS.diff > 0, JSON.stringify(wiCfg));
+
+  // Gems: rank supports, predict, apply, and check the prediction is exact
+  const sg = await call("pob_suggest_gems", { group: 1, limit: 3 });
+  assert.ok(!sg.error, sg.error);
+  assert.ok(sg.candidates > 20 && sg.results[0].gain > 0, JSON.stringify(sg).slice(0, 500));
+  const best = sg.results[0].name;
+  const wiGem = await call("pob_what_if", { scenarios: [
+    { label: "gem", gems: [{ group: 1, add: best }] },
+    { label: "bad", gems: [{ group: 1, add: "Support That Does Not Exist" }] },
+  ] });
+  assert.match(wiGem.results[1].error, /Unrecognised gem name/);
+  assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats, "what-if with gems and config must not change the build");
+  assert.deepEqual((await call("pob_get_skills")).groups[0].gems.map((g) => g.name), ["Fireball"]);
+
+  const failed = await call("pob_apply", { level: 50, gems: [{ group: 1, add: best }, { group: 1, add: "Nope Support" }] });
+  assert.match(failed.error, /Unrecognised gem name/);
+  const after = await call("pob_summary");
+  assert.equal(after.level, 90, "a failed apply must leave the build as it was");
+  assert.deepEqual(after.key_stats, start.key_stats);
+
+  const ap = await call("pob_apply", { gems: [{ group: 1, add: best }] });
+  assert.equal(ap.key_stats.CombinedDPS, wiGem.results[0].changes.CombinedDPS.after, "gem what-if must predict exactly what applying gives");
+  const rep = await call("pob_suggest_gems", { group: 1, replace: best, limit: 2 });
+  assert.ok(!rep.error && rep.mode.startsWith("replace"), JSON.stringify(rep).slice(0, 300));
+
+  const set = await call("pob_config", { set: { conditionEnemyShocked: true } });
+  assert.ok(set.changes.CombinedDPS.diff > 0);
+  const variant = (await call("pob_export")).code;
+
+  // Back to the start, then compare with the saved variant
+  await call("pob_apply", { gems: [{ group: 1, remove: best }], config: { conditionEnemyShocked: "default" } });
+  assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats, "removing the gem and resetting config gives the start back");
+  const cmp = await call("pob_compare_builds", { code: variant, name: "variant" });
+  assert.ok(!cmp.error, cmp.error);
+  assert.ok(cmp.stats.CombinedDPS.other > cmp.stats.CombinedDPS.current);
+  assert.deepEqual(cmp.skill_groups.only_in_other, [`Fireball + ${best}`]);
+  assert.equal(cmp.config.conditionEnemyShocked.other, true);
+  assert.equal(cmp.items.length, 0);
+  const kept = await call("pob_summary");
+  assert.equal(kept.name, "lot1");
+  assert.deepEqual(kept.key_stats, start.key_stats, "compare_builds keeps the current build loaded");
+});
+
 test("bad inputs are refused cleanly", async () => {
   assert.match((await call("pob_load_build", { code: "not a code!!" })).error, /does not look like/);
   assert.match((await call("pob_load_build", { url: "https://example.com/x" })).error, /Supported links/);
@@ -158,6 +220,14 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     const cg = await call("pob_compare_gear", { candidates: [{ label: "same", item_text: worn.text, slot: worn.slot }], constraints: { res_cap: false } });
     assert.ok(!cg.error, cg.error);
     assert.equal(cg.results[0].objective_value, cg.base_value, `${f}: ${cg.objective} drifted when re-equipping ${worn.slot}`);
+    const sg = await call("pob_suggest_gems", { limit: 3, time_budget_s: 20 });
+    assert.ok(!sg.error || /not the main skill/.test(sg.error), `${f}: ${sg.error}`);
+    const cfg = await call("pob_config", { changed_only: true, limit: 200 });
+    assert.ok(!cfg.error, cfg.error);
+    const self = await call("pob_compare_builds", { code: (await call("pob_export")).code, name: "same" });
+    assert.ok(!self.error, self.error);
+    assert.equal(Object.keys(self.stats).length, 0, `${f}: a build compared with itself must show no stat difference: ${JSON.stringify(self.stats)}`);
+    assert.equal(self.passives.only_in_other.notables_and_keystones.length + self.passives.only_in_other.other_nodes, 0);
     const sum = await call("pob_summary");
     if (cg.objective === "FullDPS") assert.ok(Math.abs(cg.base_value - sum.key_stats.FullDPS) / sum.key_stats.FullDPS < 0.001, `${f}: FullDPS ${cg.base_value} vs sidebar ${sum.key_stats.FullDPS}`);
   }

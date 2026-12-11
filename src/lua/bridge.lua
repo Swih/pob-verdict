@@ -118,6 +118,155 @@ local function override(sc)
 	return o
 end
 
+-- Config (PoB's Configuration tab). Options come from PoB's own list, so new options appear with PoB updates.
+local varList
+local function configVars() varList = varList or require("Modules.ConfigOptions"); return varList end
+local function findVar(var)
+	for _, vd in ipairs(configVars()) do if vd.var == var and vd.type then return vd end end
+	error("Unknown config option '" .. tostring(var) .. "' (use pob_config with a query to find option names)", 0)
+end
+local function configSet()
+	local ct = build.configTab
+	return ct.configSets and ct.configSets[ct.activeConfigSetId] or { input = ct.input, placeholder = {} }
+end
+local function configValue(vd)
+	local v = build.configTab.input[vd.var]
+	if v ~= nil then return v, false end
+	if vd.type == "list" then
+		local it = vd.list and vd.list[vd.defaultIndex or 1]
+		return it and it.val, true
+	elseif vd.type == "check" then return vd.defaultState or false, true end
+	local ph = (configSet().placeholder or {})[vd.var]
+	return ph or vd.defaultState or vd.defaultPlaceholderState or 0, true
+end
+local function coerce(vd, val)
+	if vd.type == "check" then
+		if type(val) == "string" then val = ({ ["true"] = true, yes = true, ["1"] = true, ["false"] = false, no = false, ["0"] = false })[val:lower()] end
+		if type(val) ~= "boolean" then error(vd.var .. " expects true or false", 0) end
+		return val
+	elseif vd.type == "list" then
+		local choices = {}
+		for _, it in ipairs(vd.list or {}) do
+			if tostring(it.val) == tostring(val) or strip(it.label or ""):lower() == tostring(val):lower() then return it.val end
+			choices[#choices + 1] = tostring(it.val)
+		end
+		error(vd.var .. " must be one of: " .. table.concat(choices, ", "), 0)
+	elseif vd.type == "text" then return tostring(val) end
+	local n = tonumber(val)
+	if not n then error(vd.var .. " expects a number", 0) end
+	return vd.type == "float" and n or math.floor(n + 0.5)
+end
+-- Set options (value "default" resets one), recording in saved what is needed to undo it (even after an error).
+local function setConfig(map, saved)
+	local input = build.configTab.input
+	for var, val in pairs(map or {}) do
+		local vd = findVar(var)
+		saved[#saved + 1] = { var = var, value = input[var] }
+		if val == "default" then input[var] = nil else input[var] = coerce(vd, val) end
+	end
+	if #saved > 0 then build.configTab:BuildModList() end
+	return saved
+end
+local function restoreConfig(saved)
+	if not saved or #saved == 0 then return end
+	for i = #saved, 1, -1 do build.configTab.input[saved[i].var] = saved[i].value end
+	build.configTab:BuildModList()
+end
+local function hasKeys(t) return type(t) == "table" and next(t) ~= nil end
+
+-- Gems. Groups are addressed by their pob_get_skills index, gems by name.
+local function groupAt(i)
+	local g = build.skillsTab.socketGroupList[tonumber(i) or -1]
+	if not g then error("No skill group #" .. tostring(i) .. " (see pob_get_skills)", 0) end
+	return g
+end
+local function gemName(gem) return gem.gemData and gem.gemData.name or gem.nameSpec or "" end
+local function gemIndex(g, name, gi)
+	local n = tostring(name):lower()
+	for i, gem in ipairs(g.gemList) do
+		if gemName(gem):lower() == n or (gem.nameSpec or ""):lower() == n then return i end
+	end
+	error("No gem named '" .. tostring(name) .. "' in skill group #" .. tostring(gi) .. " (see pob_get_skills)", 0)
+end
+local function findGemData(name)
+	local err, gd = build.skillsTab:FindSkillGem(tostring(name))
+	if err or not gd then error(err or ("Unknown gem " .. tostring(name)), 0) end
+	return gd
+end
+local function newGem(gd, level, quality)
+	return {
+		nameSpec = gd.name, gemId = gd.id, skillId = gd.grantedEffectId, gemData = gd,
+		level = level or build.skillsTab:ProcessGemLevel(gd), quality = quality or 0, count = 1,
+		enabled = true, enableGlobal1 = true, enableGlobal2 = true, corrupted = false, corruptLevel = 0,
+	}
+end
+-- Apply gem changes in place, recording in state what is needed to undo them exactly (even after an error).
+local function applyGems(ops, state)
+	local saved, order, done = state.saved, state.order, {}
+	for _, op in ipairs(ops or {}) do
+		local g = groupAt(op.group)
+		if not saved[g] then
+			local copy = {}
+			for i, gem in ipairs(g.gemList) do copy[i] = { ref = gem, level = gem.level, quality = gem.quality, enabled = gem.enabled } end
+			saved[g] = copy; order[#order + 1] = g
+		end
+		if op.replace then
+			local i = gemIndex(g, op.replace, op.group)
+			local gd = findGemData(op.with or error("replace needs 'with'", 0))
+			local old = gemName(g.gemList[i])
+			g.gemList[i] = newGem(gd, op.level, op.quality)
+			done[#done + 1] = string.format("group %d: %s -> %s", op.group, old, gd.name)
+		elseif op.remove then
+			local i = gemIndex(g, op.remove, op.group)
+			done[#done + 1] = string.format("group %d: removed %s", op.group, gemName(g.gemList[i]))
+			table.remove(g.gemList, i)
+		elseif op.add then
+			local gd = findGemData(op.add)
+			table.insert(g.gemList, newGem(gd, op.level, op.quality))
+			done[#done + 1] = string.format("group %d: added %s", op.group, gd.name)
+		elseif op.gem then
+			local gem = g.gemList[gemIndex(g, op.gem, op.group)]
+			if op.level then gem.level = op.level end
+			if op.quality then gem.quality = op.quality end
+			if op.enabled ~= nil then gem.enabled = op.enabled end
+			done[#done + 1] = string.format("group %d: %s level %s quality %s%s", op.group, gemName(gem), tostring(gem.level), tostring(gem.quality), gem.enabled and "" or " (disabled)")
+		else
+			error("Each gem change needs one of: replace (+with), remove, add, gem", 0)
+		end
+	end
+	for _, g in ipairs(order) do build.skillsTab:ProcessSocketGroup(g) end
+	return done
+end
+local function restoreGems(state)
+	for _, g in ipairs(state.order) do
+		local copy = state.saved[g]
+		for i = #g.gemList, 1, -1 do g.gemList[i] = nil end
+		for i, s in ipairs(copy) do s.ref.level, s.ref.quality, s.ref.enabled = s.level, s.quality, s.enabled; g.gemList[i] = s.ref end
+		build.skillsTab:ProcessSocketGroup(g)
+	end
+end
+
+-- PoB's calculator rewrites each group's displayGemList (tooltip data) in every pass: keep the player's.
+local function saveDisplayGems()
+	local s = {}
+	for i, g in ipairs(build.skillsTab.socketGroupList) do s[i] = { g = g, list = g.displayGemList } end
+	return s
+end
+local function restoreDisplayGems(s) for _, e in ipairs(s) do e.g.displayGemList = e.list end end
+
+-- Run fn with temporary config and gem changes, then undo them whatever happens.
+local function withTemp(cfg, gems, fn)
+	local savedCfg, savedGems, display = {}, { saved = {}, order = {} }, saveDisplayGems()
+	local ok, res = pcall(function()
+		setConfig(cfg, savedCfg)
+		applyGems(gems, savedGems)
+		return fn()
+	end)
+	restoreGems(savedGems); restoreConfig(savedCfg); restoreDisplayGems(display)
+	if not ok then error(res, 0) end
+	return res
+end
+
 -- PoB has no stable API: list every internal this bridge touches, so a PoB update that renames one is
 -- reported clearly at startup instead of failing in the middle of a conversation.
 function M.selfcheck()
@@ -137,6 +286,14 @@ function M.selfcheck()
 		need(build.controls and build.controls.statBox and build.controls.warnings, "sidebar statBox/warnings")
 		need(type(build.SaveDB) == "function", "build:SaveDB")
 		need(build.configTab and build.configTab.input, "configTab.input")
+		need(build.configTab and type(build.configTab.BuildModList) == "function" and build.configTab.varControls, "configTab:BuildModList / varControls")
+		local okVars, vars = pcall(require, "Modules.ConfigOptions")
+		need(okVars and type(vars) == "table" and #vars > 0, "Modules.ConfigOptions")
+		need(build.skillsTab and type(build.skillsTab.FindSkillGem) == "function" and type(build.skillsTab.ProcessSocketGroup) == "function"
+			and type(build.skillsTab.ProcessGemLevel) == "function", "skillsTab gem handling")
+		need(type(calcLib) == "table" and type(calcLib.canGrantedEffectSupportActiveSkill) == "function", "calcLib.canGrantedEffectSupportActiveSkill")
+		need(build.data and build.data.gems, "build.data.gems")
+		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
 		if build.calcsTab and build.calcsTab.GetMiscCalculator then
 			local calcFunc = build.calcsTab:GetMiscCalculator()
 			need(type(calcFunc) == "function" and pcall(calcFunc, {}), "misc calculator call")
@@ -255,26 +412,52 @@ end
 
 function M.what_if(a)
 	needBuild()
-	local calcFunc, base = build.calcsTab:GetMiscCalculator()
-	if a.full_dps then base = calcFunc({}, true) end
-	local results = {}
-	for i, sc in ipairs(a.scenarios or {}) do
-		local ok, res = pcall(function()
-			local o = override(sc)
-			local out = calcFunc(o, a.full_dps)
-			local cost = 0
-			if o.addNodes then for _ in pairs(o.addNodes) do cost = cost + 1 end end
-			return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, changes = deltas(base, out) }
-		end)
-		results[#results + 1] = ok and res or { label = sc.label or ("scenario " .. i), error = tostring(res) }
-	end
-	return { base = key(base), results = results, note = "Nothing was changed in the build. Only stats that moved are listed." }
+	return withTemp(a.config, nil, function()
+		local calcFunc, base = build.calcsTab:GetMiscCalculator()
+		if a.full_dps then base = calcFunc({}, true) end
+		local results = {}
+		for i, sc in ipairs(a.scenarios or {}) do
+			local ok, res = pcall(function()
+				local o = override(sc)
+				local out
+				if hasKeys(sc.config) or (sc.gems and #sc.gems > 0) then
+					-- A config change needs a calculator built with it; gem changes are read from the build by any calculator
+					out = withTemp(sc.config, sc.gems, function()
+						local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
+						return cf(o, a.full_dps)
+					end)
+				else
+					out = calcFunc(o, a.full_dps)
+				end
+				local cost = 0
+				if o.addNodes then for _ in pairs(o.addNodes) do cost = cost + 1 end end
+				return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, changes = deltas(base, out) }
+			end)
+			results[#results + 1] = ok and res or { label = sc.label or ("scenario " .. i), error = tostring(res) }
+		end
+		return { base = key(base), config = a.config, results = results, note = "Nothing was changed in the build. Only stats that moved are listed." }
+	end)
 end
 
 function M.apply(a)
 	needBuild()
 	local before = key(build.calcsTab.mainOutput)
 	local done = {}
+	-- Config and gem changes go first and are undone on error, so a typo leaves the build as it was
+	if hasKeys(a.config) then
+		local saved = {}
+		local ok, e = pcall(setConfig, a.config, saved)
+		if not ok then restoreConfig(saved); error(e, 0) end
+		pcall(build.configTab.UpdateControls, build.configTab)
+		for var in pairs(a.config) do done[#done + 1] = "config " .. var .. " = " .. tostring((configValue(findVar(var)))) end
+	end
+	if a.gems and #a.gems > 0 then
+		local state = { saved = {}, order = {} }
+		local ok, res = pcall(applyGems, a.gems, state)
+		if not ok then restoreGems(state); error(res, 0) end
+		for _, d in ipairs(res) do done[#done + 1] = d end
+		pcall(build.skillsTab.AddUndoState, build.skillsTab)
+	end
 	if a.level then build.characterLevel = math.max(1, math.min(100, a.level)); build.characterLevelAutoMode = false; done[#done + 1] = "level " .. build.characterLevel end
 	if a.equip then
 		local list = a.equip.item_text and { a.equip } or a.equip
@@ -409,10 +592,10 @@ function M.compare_gear(a)
 	needBuild()
 	if not a.candidates or #a.candidates == 0 then error("Give at least one candidate item", 0) end
 	local c = a.constraints or {}
-	local cfg = build.configTab.input
-	local oldEnemy = cfg.enemyIsBoss
-	if a.enemy then cfg.enemyIsBoss = a.enemy; build.configTab:BuildModList() end
-	local ok, res = pcall(function()
+	local cfgChanges = {}
+	for k, v in pairs(a.config or {}) do cfgChanges[k] = v end
+	if a.enemy then cfgChanges.enemyIsBoss = a.enemy end
+	return withTemp(cfgChanges, nil, function()
 		local calcFunc = build.calcsTab:GetMiscCalculator()
 		local base0 = calcFunc({}, true)
 		local objective = a.objective or ((base0.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS")
@@ -460,7 +643,8 @@ function M.compare_gear(a)
 			if v and (not overall or v > overall.value) then overall = { label = r.label, value = v, with = (not r.ok) and r.best_fix.with or nil } end
 		end
 		local lines = {}
-		lines[#lines + 1] = string.format("Objective: %s (current %.0f)%s.", objective, b0, a.enemy and (", enemy = " .. a.enemy) or "")
+		local enemy = configValue(findVar("enemyIsBoss"))
+		lines[#lines + 1] = string.format("Objective: %s (current %.0f), enemy = %s.", objective, b0, tostring(enemy))
 		lines[#lines + 1] = string.format("Highest raw %s: %s (%+.1f%%).", objective, raw.label, raw.objective_gain_pct or 0)
 		if not raw.ok then
 			local why = {}
@@ -475,15 +659,217 @@ function M.compare_gear(a)
 			lines[#lines + 1] = string.format("Best overall: %s.", overall.label)
 		end
 		return {
-			objective = objective, base_value = num(b0), enemy = a.enemy or cfg.enemyIsBoss, constraints = {
+			objective = objective, base_value = num(b0), enemy = enemy, config = hasKeys(a.config) and a.config or nil, constraints = {
 				res_cap = c.res_cap ~= false, chaos_cap = c.chaos_cap or false, keep_spirit = c.keep_spirit ~= false, min = c.min },
 			verdict = table.concat(lines, " "), results = rows,
 			note = "All options were computed by Path of Building with the same config. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
 		}
 	end)
-	if a.enemy then cfg.enemyIsBoss = oldEnemy; build.configTab:BuildModList() end
-	if not ok then error(res, 0) end
-	return res
+end
+
+-- Read or change PoB's Configuration tab (charges, buffs, enemy state, boss type…).
+function M.config(a)
+	needBuild()
+	if hasKeys(a.set) then
+		local before = key(build.calcsTab.mainOutput)
+		local saved = {}
+		local ok, e = pcall(setConfig, a.set, saved)
+		if not ok then restoreConfig(saved); error(e, 0) end
+		pcall(build.configTab.UpdateControls, build.configTab)
+		recalc()
+		local now = {}
+		for var in pairs(a.set) do now[var] = (configValue(findVar(var))) end
+		local after = build.calcsTab.mainOutput
+		return { set = now, changes = deltas(before, after), key_stats = key(after) }
+	end
+	local q, limit = (a.query or ""):lower(), a.limit or 40
+	local rows, total, section = {}, 0, ""
+	for _, vd in ipairs(configVars()) do
+		if vd.section then section = vd.section
+		elseif vd.var and vd.type then
+			local value, isDefault = configValue(vd)
+			local ctrl = build.configTab.varControls and build.configTab.varControls[vd.var]
+			local relevant = true
+			if ctrl and ctrl.IsShown then
+				local ok, shown = pcall(ctrl.IsShown, ctrl)
+				relevant = not ok or shown == true
+			end
+			local label = strip(vd.label or vd.var)
+			local hay = (vd.var .. "\n" .. label .. "\n" .. section):lower()
+			if (q == "" or hay:find(q, 1, true)) and (relevant or a.include_hidden or not isDefault) and (not a.changed_only or not isDefault) then
+				total = total + 1
+				if #rows < limit then
+					local choices
+					if vd.type == "list" then
+						choices = {}
+						for _, it in ipairs(vd.list or {}) do choices[#choices + 1] = it.val end
+					end
+					rows[#rows + 1] = {
+						var = vd.var, label = label, section = section, type = vd.type, value = value,
+						is_default = isDefault, hidden = (not relevant) or nil, choices = choices,
+					}
+				end
+			end
+		end
+	end
+	return {
+		total_matches = total, options = rows,
+		note = "Options PoB hides for this build are skipped unless include_hidden. Set them with pob_config set, or try them without changing the build with pob_what_if config.",
+	}
+end
+
+-- Rank every support gem that can support a skill group, by computing each one in PoB (like PoB's own
+-- 'sort gems by DPS' dropdown), either in a new socket or in place of an existing support.
+function M.suggest_gems(a)
+	needBuild()
+	local gi = a.group or build.mainSocketGroup
+	local g = groupAt(gi)
+	local actives = g.displaySkillList or {}
+	if #actives == 0 then error("Skill group #" .. tostring(gi) .. " has no active skill to support", 0) end
+	local replaceIdx = a.replace and gemIndex(g, a.replace, gi)
+	return withTemp(a.config, nil, function()
+		local calcFunc = build.calcsTab:GetMiscCalculator()
+		local base0 = calcFunc({}, true)
+		local metric = a.metric
+		if not metric then
+			if (base0.FullDPS or 0) > 0 and g.includeInFullDPS then metric = "FullDPS"
+			elseif gi == build.mainSocketGroup then metric = "CombinedDPS"
+			else error("Group #" .. tostring(gi) .. " is not the main skill and not in Full DPS: set metric, or make it the main skill with pob_apply", 0) end
+		end
+		local useFull = metric == "FullDPS"
+		local base = useFull and base0 or calcFunc({}, false)
+		local b0 = base[metric]
+		if type(b0) ~= "number" then error("Unknown or empty metric '" .. metric .. "'", 0) end
+		local inGroup, usedElsewhere = {}, {}
+		for _, gem in ipairs(g.gemList) do inGroup[gemName(gem)] = true end
+		for _, og in ipairs(build.skillsTab.socketGroupList) do
+			if og ~= g then for _, gem in ipairs(og.gemList or {}) do usedElsewhere[gemName(gem)] = true end end
+		end
+		local cands, seen = {}, {}
+		for _, gd in pairs(build.data.gems) do
+			local ge = gd.grantedEffect
+			if ge and ge.support and not ge.fromItem and not ge.fromTree and not ge.legacy and not inGroup[gd.name] and not seen[gd.name] then
+				for _, act in ipairs(actives) do
+					if calcLib.canGrantedEffectSupportActiveSkill(ge, act) then seen[gd.name] = true; cands[#cands + 1] = gd; break end
+				end
+			end
+		end
+		table.sort(cands, function(x, y) return x.name < y.name end)
+		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 30, {}, 0
+		for _, gd in ipairs(cands) do
+			if os.clock() - t0 > budget then break end
+			local inst, old = newGem(gd, nil, a.quality), nil
+			if replaceIdx then old = g.gemList[replaceIdx]; g.gemList[replaceIdx] = inst else table.insert(g.gemList, inst) end
+			local ok, out = pcall(calcFunc, {}, useFull)
+			if replaceIdx then g.gemList[replaceIdx] = old else table.remove(g.gemList) end
+			evaluated = evaluated + 1
+			if ok and type(out[metric]) == "number" then
+				local lvl = gd.grantedEffect.levels and gd.grantedEffect.levels[1]
+				rows[#rows + 1] = {
+					name = gd.name, gain = num(out[metric] - b0), gain_pct = b0 ~= 0 and num((out[metric] - b0) / math.abs(b0) * 100) or nil,
+					lineage = gd.grantedEffect.isLineage or nil, used_in_another_group = usedElsewhere[gd.name] or nil,
+					level_requirement = lvl and lvl.levelRequirement or nil, changes = deltas(base, out),
+				}
+			end
+		end
+		build.skillsTab:ProcessSocketGroup(g)
+		table.sort(rows, function(x, y) return x.gain > y.gain end)
+		local out = {}
+		for i = 1, math.min(a.limit or 10, #rows) do out[i] = rows[i] end
+		return {
+			group = gi, mode = replaceIdx and ("replace " .. gemName(g.gemList[replaceIdx])) or "add a support", metric = metric, base = num(b0),
+			candidates = #cands, evaluated = evaluated, results = out,
+			note = (evaluated < #cands and "Time budget reached: not every support was evaluated. " or "") ..
+				"Nothing was changed. 'add' assumes a free support socket. Lineage supports are rare; a support already used in another group may not be allowed twice (PoB warns after pob_apply).",
+		}
+	end)
+end
+
+-- Compare the loaded build with another one: stats, passives, items, skills, config.
+local function snapshot()
+	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local full = calcFunc({}, true)
+	local nodes = {}
+	for id, node in pairs(build.spec.allocNodes or {}) do
+		if node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then nodes[id] = node end
+	end
+	local items = {}
+	for _, slot in ipairs(build.itemsTab.orderedSlots) do
+		local item = slot.selItemId and build.itemsTab.items[slot.selItemId]
+		if item and slot:IsShown() then items[slot.slotName] = { name = item.name, base = item.baseName, rarity = item.rarity } end
+	end
+	local groups = {}
+	for _, g in ipairs(build.skillsTab.socketGroupList) do
+		local gems = {}
+		for _, gem in ipairs(g.gemList or {}) do gems[#gems + 1] = gemName(gem) end
+		if #gems > 0 then groups[#groups + 1] = table.concat(gems, " + ") end
+	end
+	local config = {}
+	for k, v in pairs(build.configTab.input or {}) do if type(v) ~= "table" then config[k] = v end end
+	local stats = key(build.calcsTab.mainOutput)
+	stats.FullDPS = num(full.FullDPS)
+	return {
+		name = buildName, class = build.spec.curClassName, ascendancy = build.spec.curAscendClassName, level = build.characterLevel,
+		main_skill = mainSkillInfo(), stats = stats, nodes = nodes, items = items, groups = groups, config = config,
+	}
+end
+
+function M.compare_builds(a)
+	needBuild()
+	local curXml, curName = build:SaveDB("code"), buildName
+	local A = snapshot()
+	local ok, B = pcall(function()
+		loadBuildFromXML(a.xml, a.name or "other build")
+		if not build.spec then error("PoB could not load the other build", 0) end
+		buildName = a.name or "other build"
+		return snapshot()
+	end)
+	loadBuildFromXML(curXml, curName); buildName = curName
+	if not ok then error(B, 0) end
+	local function nodeList(from, other)
+		local notable, small = {}, 0
+		for id, node in pairs(from.nodes) do
+			if not other.nodes[id] then
+				if node.type == "Notable" or node.type == "Keystone" or node.ascendancyName then notable[#notable + 1] = node.dn .. " (" .. id .. ")"
+				else small = small + 1 end
+			end
+		end
+		table.sort(notable)
+		return { notables_and_keystones = notable, other_nodes = small }
+	end
+	local items, slots = {}, {}
+	for s in pairs(A.items) do slots[s] = true end
+	for s in pairs(B.items) do slots[s] = true end
+	for s in pairs(slots) do
+		local x, y = A.items[s], B.items[s]
+		if not x or not y or x.name ~= y.name or x.base ~= y.base then
+			items[#items + 1] = { slot = s, current = x and (x.name .. " (" .. tostring(x.base) .. ")") or nil, other = y and (y.name .. " (" .. tostring(y.base) .. ")") or nil }
+		end
+	end
+	table.sort(items, function(x, y) return x.slot < y.slot end)
+	local function setDiff(p, q)
+		local seen, out = {}, {}
+		for _, v in ipairs(q) do seen[v] = true end
+		for _, v in ipairs(p) do if not seen[v] then out[#out + 1] = v end end
+		return out
+	end
+	local config = {}
+	for k, v in pairs(A.config) do if B.config[k] ~= v then config[k] = { current = v, other = B.config[k] } end end
+	for k, v in pairs(B.config) do if A.config[k] == nil then config[k] = { other = v } end end
+	local stats = {}
+	for k, v in pairs(A.stats) do
+		local w = B.stats[k]
+		if v ~= w then stats[k] = { current = v, other = w, diff = (v and w) and num(w - v) or nil } end
+	end
+	for k, w in pairs(B.stats) do if A.stats[k] == nil then stats[k] = { other = w } end end
+	local function head(s) return { name = s.name, class = s.class, ascendancy = s.ascendancy, level = s.level, main_skill = s.main_skill } end
+	return {
+		current = head(A), other = head(B), stats = stats,
+		passives = { only_in_current = nodeList(A, B), only_in_other = nodeList(B, A) },
+		items = items, skill_groups = { only_in_current = setDiff(A.groups, B.groups), only_in_other = setDiff(B.groups, A.groups) },
+		config = config,
+		note = "Each build is computed with its own config: differences in 'config' can explain part of the DPS gap. The current build is still loaded.",
+	}
 end
 
 function M.export()

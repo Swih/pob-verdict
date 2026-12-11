@@ -108,8 +108,12 @@ export class Engine {
         await this.#send("load_xml", { xml: this.lastXml, name: this.lastName }, this.callTimeoutMs);
       }
       const res = await this.#send(fn, args, timeoutMs);
-      if (!res.ok) throw Object.assign(new Error(res.error), { traceback: res.traceback });
-      if (MUTATING.has(fn)) {
+      if (!res.ok) {
+        // A failed change may have been half applied: go back to the last good build
+        if (fn === "apply" && this.lastXml && this.child) await this.#send("load_xml", { xml: this.lastXml, name: this.lastName }, this.callTimeoutMs);
+        throw Object.assign(new Error(res.error), { traceback: res.traceback });
+      }
+      if (MUTATING.has(fn) || (fn === "config" && args.set)) {
         const snap = await this.#send("export", {}, this.callTimeoutMs);
         if (snap.ok) { this.lastXml = snap.result.xml; this.lastName = args.name ?? this.lastName; }
       }
