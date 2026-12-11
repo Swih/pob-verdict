@@ -293,7 +293,7 @@ local function pointBudget()
 	local quest = build.acts and build.maxActs and build.acts[build.maxActs] and build.acts[build.maxActs].questPoints or 0
 	local available = (build.characterLevel or 1) - 1 + quest + extra
 	used = used - math.min(ws1 or 0, ws2 or 0)
-	return { used = used, available = available, unspent = available - used, ascendancy_used = asc, ascendancy_available = 8 }
+	return { used = used, available = available, unspent = available - used, ascendancy_used = asc, ascendancy_available = 8, quest = quest, extra = extra }
 end
 -- Switch allocated attribute nodes (Dexterity to Strength…): { [nodeId] = "str" | "dex" | "int" }
 local ATTR_INDEX = { str = 1, dex = 2, int = 3 }
@@ -1240,6 +1240,10 @@ function M.summary()
 	local okPts, points = pcall(pointBudget)
 	if okPts and type(points) == "table" then
 		local unspent, asc = points.unspent or 0, (points.ascendancy_available or 0) - (points.ascendancy_used or 0)
+		if unspent < 0 then
+			checks[#checks + 1] = string.format("The tree uses %d passive points, %d more than level %d gives (%d levels + %d quest points; weapon set points are counted apart). The character likely has a point source PoB does not count (a league reward), or PoB's level is behind the character's (level %d would cover them): not an error to fix. Scenarios that add points are measured against what the build uses now.",
+				points.used, -unspent, build.characterLevel, build.characterLevel - 1, points.quest or 0, build.characterLevel - unspent)
+		end
 		if unspent > 0 or asc > 0 then
 			local how = {}
 			if unspent > 0 then how[#how + 1] = string.format("pob_optimize_tree extra_points %d", unspent) end
@@ -1449,6 +1453,7 @@ function M.what_if(a)
 		-- The base is recomputed under this call's config (GetMiscCalculator's second value is the stored build output)
 		local calcFunc = miscCalc()
 		if a.full_dps == nil then a.full_dps = ((build.calcsTab.mainOutput or {}).FullDPS or 0) > 0 end
+		local basePoints = pointBudget()
 		local base = calcFunc({}, a.full_dps)
 		-- 'why' describes the skill dealing most of Full DPS (the main skill can be a small part of it)
 		local whyTarget
@@ -1500,7 +1505,13 @@ function M.what_if(a)
 						local pb = pointBudget()
 						local reg, asc = pb.used - removedReg, pb.ascendancy_used - removedAsc
 						local msg = {}
-						if reg > pb.available then msg[#msg + 1] = string.format("%d passive points used, %d available at level %d", reg, pb.available, build.characterLevel) end
+						-- A build that already uses more points than its level gives (level set by hand) is measured against its own use
+						local cap = math.max(pb.available, basePoints and basePoints.used or 0)
+						if reg > cap then
+							msg[#msg + 1] = cap > pb.available
+								and string.format("%d passive points used, %d more than the build uses now (%d, already %d over level %d)", reg, reg - cap, cap, cap - pb.available, build.characterLevel)
+								or string.format("%d passive points used, %d available at level %d", reg, pb.available, build.characterLevel)
+						end
 						if asc > pb.ascendancy_available then msg[#msg + 1] = string.format("%d ascendancy points used, %d available", asc, pb.ascendancy_available) end
 						over = #msg > 0 and table.concat(msg, "; ") or nil
 					end
@@ -2418,17 +2429,22 @@ local function decomposeAffixes(item, base, ilvl, slack)
 	return res
 end
 -- The item without one affix: its part of each line is taken off (a line left at zero goes)
-local function withoutAffix(raw, dec, aff)
+local function withoutAffixes(raw, dec, affs)
 	local item = newItem(raw)
 	local keep, seen = {}, {}
 	for _, e in ipairs(item.explicitModLines) do
 		local s = modSig(e.line)
-		local part = aff.parts[s]
-		if not part then keep[#keep + 1] = e
+		local parts = {}
+		for _, aff in ipairs(affs) do if aff.parts[s] then parts[#parts + 1] = aff.parts[s] end end
+		if #parts == 0 then keep[#keep + 1] = e
 		elseif not seen[s] then
 			seen[s] = true
 			local total, left, any = dec.sigs[s].nums, {}, false
-			for i = 1, #total do left[i] = total[i] - (part[i] or 0); if left[i] > 1e-6 then any = true end end
+			for i = 1, #total do
+				left[i] = total[i]
+				for _, part in ipairs(parts) do left[i] = left[i] - (part[i] or 0) end
+				if left[i] > 1e-6 then any = true end
+			end
 			if any then
 				local copy = {}
 				for k, v in pairs(e) do copy[k] = v end
@@ -2439,6 +2455,156 @@ local function withoutAffix(raw, dec, aff)
 	end
 	item.explicitModLines = keep
 	return newItem(item:BuildRaw()):BuildRaw()
+end
+local function withoutAffix(raw, dec, aff) return withoutAffixes(raw, dec, { aff }) end
+-- The affixes of an item, with the fallbacks for an item level PoB got wrong and values from an older patch
+local function decomposeItem(cur, blank)
+	local il = (cur.itemLevel or 0) > 1 and cur.itemLevel or 100
+	local dec = decomposeAffixes(cur, blank, il)
+	local function misses(d) local n = #d.unknown for _, x in ipairs(d.affixes) do if x.loose then n = n + 1 end end return n end
+	if misses(dec) > 0 and il < 100 then
+		local d2 = decomposeAffixes(cur, blank, 100)
+		if misses(d2) < misses(dec) then dec = d2 end
+	end
+	if misses(dec) > 0 then
+		local sl = {}
+		for s in pairs(dec.lost) do sl[s] = 0.25 end
+		for _, lvl in ipairs({ il, 100 }) do
+			local d2 = decomposeAffixes(cur, blank, lvl, sl)
+			if misses(d2) < misses(dec) then dec = d2 end
+		end
+	end
+	return dec
+end
+
+-- How good each equipped rare is: every affix against the best tier of its group at its top roll (100 = six affixes,
+-- all best tier, top roll), and what the same item with every affix perfect would give. Upgrading an item into a
+-- better copy of itself changes nothing else in the build: that gain is the surest one to aim for on trade.
+local GEAR_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt" }
+function M.gear_score(a)
+	needBuild()
+	local it = build.itemsTab
+	local mainGroup = build.skillsTab.socketGroupList[build.mainSocketGroup]
+	local mainSet = mainGroup and groupWeaponSet(mainGroup) or 1
+	local wanted = {}
+	for _, n in ipairs(a.slots or GEAR_SLOTS) do wanted[#wanted + 1] = n end
+	return withTemp(gearConfig(a), nil, function()
+		local ctx = gearContext(a)
+		local full = ctx.useFull
+		local obj = ctx.objective
+		local t0, budget = os.clock(), a.time_budget_s or 90
+		local rows, skipped = {}, {}
+		for _, name in ipairs(wanted) do
+			local slot = it.slots[name]
+			local cur = slot and slot.selItemId and it.items[slot.selItemId]
+			local swap = name:match("Swap$") ~= nil
+			if not slot then error("Unknown slot '" .. tostring(name) .. "'", 0)
+			elseif not cur then -- nothing equipped
+			elseif name:match("^Weapon") and (swap and mainSet ~= 2 or not swap and mainSet == 2) and not a.slots then
+				skipped[#skipped + 1] = { slot = name, item = cur.name, reason = "weapon set " .. (swap and 2 or 1) .. ", the main skill uses set " .. mainSet }
+			elseif cur.rarity ~= "RARE" then
+				skipped[#skipped + 1] = { slot = name, item = cur.name, reason = (cur.rarity == "UNIQUE" and "unique: its mods are fixed (pob_rank_uniques compares uniques)" or (tostring(cur.rarity):lower() .. " item")) }
+			elseif os.clock() - t0 > budget then
+				skipped[#skipped + 1] = { slot = name, item = cur.name, reason = "time budget reached" }
+			else
+				local okR, row = pcall(function()
+					local blank = baseItem(cur.baseName)
+					local dec = decomposeItem(cur, blank)
+					local raw0 = cur:BuildRaw()
+					local function calc(item) return withEquips({ { item = item, slot = name } }, function() return ctx.calcFunc({}, full) end) end
+					local base = calc(newItem(raw0))
+					local b0, e0 = base[obj] or 0, base.TotalEHP or 0
+					local function pct(x, y) return y ~= 0 and num((x - y) / math.abs(y) * 100) or nil end
+					-- The ideal copies replace only the affixes below the target: a roll already above it stays
+					local affs, sumQ, toTop, toAvg, addTop, addAvg = {}, 0, {}, {}, {}, {}
+					local reqBefore = {}
+					for _, r in ipairs(unmetRequirements(base)) do reqBefore[r.stat] = r.value end
+					for _, aff in ipairs(dec.affixes) do
+						local mod = blank.affixes[aff.id]
+						local tiers = mod and groupTiers(blank, 100, mod.type, mod.group) or {}
+						local best = tiers[1] and blank.affixes[tiers[1].id] or mod
+						local rank
+						for i, t in ipairs(tiers) do if t.id == aff.id then rank = i end end
+						-- Roll against the best tier's top value, line by line ("Adds 1 to 224": the sum of both numbers)
+						local qs = {}
+						for sig, part in pairs(aff.parts) do
+							for _, line in ipairs(best or {}) do
+								if modSig(line) == sig then
+									local r, got, top = rangeNums(line), 0, 0
+									for i, n in ipairs(part) do if r[i] then got = got + n; top = top + r[i][2] end end
+									if top > 0 then qs[#qs + 1] = math.min(1, got / top) end
+								end
+							end
+						end
+						local q, qAvg = 0, 0
+						for _, x in ipairs(qs) do q = q + x / #qs end
+						-- The best tier's average roll, on the same scale
+						local ga, ta = 0, 0
+						for sig in pairs(aff.parts) do
+							for _, line in ipairs(best or {}) do
+								if modSig(line) == sig then for _, r in ipairs(rangeNums(line)) do ga = ga + (r[1] + r[2]) / 2; ta = ta + r[2] end end
+							end
+						end
+						qAvg = ta > 0 and ga / ta or 1
+						sumQ = sumQ + q
+						local without = withoutAffix(raw0, dec, aff)
+						local o = calc(newItem(without))
+						-- Requirements the item would no longer meet without it (an attribute that looks useless)
+						local need = {}
+						for _, r in ipairs(unmetRequirements(o)) do if not reqBefore[r.stat] or r.value < reqBefore[r.stat] then need[#need + 1] = r.text end end
+						local up = best and q < 0.999 and calc(newItem(withExtraLines(without, modLines(best, 1), best.modTags):BuildRaw())) or nil
+						local text = strip(aff.text)
+						local lower = text:lower()
+						affs[#affs + 1] = { type = aff.kind, text = text, tier = rank and string.format("T%d of %d", rank, #tiers) or "tier that no longer rolls",
+							best_tier = best and table.concat(best, " / ") or nil, best_tier_level = best and best.level or nil, roll_pct = num(q * 100),
+							worth_pct = pct(b0, o[obj] or 0), ehp_worth_pct = pct(e0, o.TotalEHP or 0),
+							if_best_pct = up and pct(up[obj] or 0, b0) or nil, if_best_ehp_pct = up and pct(up.TotalEHP or 0, e0) or nil,
+							needed_for = #need > 0 and need or nil,
+							-- Recovery and utility: PoB computes them, but neither damage nor EHP shows them
+							not_measured = (lower:find("leech") or lower:find("regenerat") or lower:find("recover") or lower:find("recoup") or lower:find("on kill")
+								or lower:find("flask") or lower:find("charm") or lower:find("stun") or lower:find("movement") or lower:find("maximum mana")) and true or nil }
+						if best and q < 0.999 then toTop[#toTop + 1] = aff; addTop[#addTop + 1] = best end
+						if best and q < qAvg - 0.001 then toAvg[#toAvg + 1] = aff; addAvg[#addAvg + 1] = best end
+					end
+					-- An unrecognised line may be an affix PoB's data lacks: it takes a slot only while the item has fewer than 6
+					local slotsLeft = math.max(1, #dec.affixes, 6 - #dec.unknown)
+					local function ideal(list, mods, roll)
+						local r = withoutAffixes(raw0, dec, list)
+						for _, m in ipairs(mods) do r = withExtraLines(r, modLines(m, roll), m.modTags):BuildRaw() end
+						return calc(newItem(r))
+					end
+					local perfect, avg = ideal(toTop, addTop, 1), ideal(toAvg, addAvg, 0.5)
+					local open = math.max(0, 6 - #dec.affixes - #dec.unknown)
+					table.sort(affs, function(x, y) return (x.worth_pct or 0) > (y.worth_pct or 0) end)
+					return { slot = name, item = cur.name, base = cur.baseName, item_level = cur.itemLevel, corrupted = cur.corrupted or nil,
+						score = num(sumQ / slotsLeft * 100), affixes = affs, open_affixes = open > 0 and open or nil,
+						unrecognised = #dec.unknown > 0 and dec.unknown or nil,
+						perfect = { objective_gain_pct = pct(perfect[obj] or 0, b0), ehp_change_pct = pct(perfect.TotalEHP or 0, e0), changes = deltas(base, perfect) },
+						best_tiers_average_roll = { objective_gain_pct = pct(avg[obj] or 0, b0), ehp_change_pct = pct(avg.TotalEHP or 0, e0) } }
+				end)
+				if okR then rows[#rows + 1] = row else skipped[#skipped + 1] = { slot = name, item = cur.name, reason = "could not be read: " .. tostring(row) } end
+			end
+		end
+		table.sort(rows, function(x, y) return (x.perfect.objective_gain_pct or 0) > (y.perfect.objective_gain_pct or 0) end)
+		local lines = {}
+		if rows[1] then
+			local r = rows[1]
+			lines[#lines + 1] = string.format("Biggest sure gain: %s (%s, %.0f/100). The same affixes at their best tier give %+.1f%% %s at an average roll, %+.1f%% at the top roll (EHP %+.1f%%).",
+				r.slot, tostring(r.item), r.score or 0, r.best_tiers_average_roll.objective_gain_pct or 0, obj, r.perfect.objective_gain_pct or 0, r.perfect.ehp_change_pct or 0)
+			local top
+			for _, x in ipairs(r.affixes) do if (x.if_best_pct or 0) > ((top and top.if_best_pct) or 0.5) then top = x end end
+			if top then lines[#lines + 1] = string.format("On it, the affix to upgrade first: %s (%s, %.0f%% of the best roll): %+.1f%% at the best tier's top roll.", top.text, top.tier, top.roll_pct or 0, top.if_best_pct) end
+		end
+		local dead = {}
+		for _, r in ipairs(rows) do
+			for _, x in ipairs(r.affixes) do
+				if math.abs(x.worth_pct or 0) < 0.5 and math.abs(x.ehp_worth_pct or 0) < 0.5 and not x.needed_for and not x.not_measured then dead[#dead + 1] = x.text .. " (" .. r.slot .. ")" end
+			end
+		end
+		if #dead > 0 then lines[#lines + 1] = "Affixes worth under 0.5% of " .. obj .. " and of EHP, needed for no requirement (the first to give up on an upgrade): " .. table.concat(dead, "; ") .. "." end
+		return { objective = obj, enemy = enemyInfo(), verdict = table.concat(lines, " "), results = rows, skipped = #skipped > 0 and skipped or nil,
+			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build (" .. obj .. " lost without it), ehp_worth_pct the same for EHP. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (a realistic target): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). Nothing was changed." }
+	end)
 end
 
 function M.find_items(a)
@@ -2593,23 +2759,7 @@ function M.rank_mods(a)
 		-- Affixes already on the item, split by value: a hybrid counts once, a line shared by two affixes is split
 		local used, unknown, counted, present, dec = { Prefix = 0, Suffix = 0 }, {}, {}, {}, nil
 		if not onEmpty then
-			local il = (cur.itemLevel or 0) > 1 and cur.itemLevel or 100
-			dec = decomposeAffixes(cur, blank, il)
-			-- An item level PoB got wrong (or a line from a higher tier): try every tier
-			-- Lines no tier explains: try every tier, then values up to 25% outside the tiers (a corrupted or older item)
-			local function misses(d) local n = #d.unknown for _, x in ipairs(d.affixes) do if x.loose then n = n + 1 end end return n end
-			if misses(dec) > 0 and il < 100 then
-				local d2 = decomposeAffixes(cur, blank, 100)
-				if misses(d2) < misses(dec) then dec = d2 end
-			end
-			if misses(dec) > 0 then
-				local sl = {}
-				for s in pairs(dec.lost) do sl[s] = 0.25 end
-				for _, lvl in ipairs({ il, 100 }) do
-					local d2 = decomposeAffixes(cur, blank, lvl, sl)
-					if misses(d2) < misses(dec) then dec = d2 end
-				end
-			end
+			dec = decomposeItem(cur, blank)
 			used, unknown, present = dec.used, dec.unknown, dec.affixes
 			for _, aff in ipairs(present) do counted[aff.key] = aff end
 		end
@@ -3887,8 +4037,12 @@ function M.suggest_gems(a)
 				table.insert(g.gemList, i, gem)
 				if ok and type(out[metric]) == "number" then
 					local manaDiff = num((base.ManaCost or 0) - (out.ManaCost or 0))
-					table.insert(current, 1, { name = gemName(gem), index = i, worth = num(b0 - out[metric]), worth_pct = b0 ~= 0 and num((b0 - out[metric]) / math.abs(b0) * 100) or nil,
-						mana_cost = manaDiff ~= 0 and manaDiff or nil, needs = gemNeeds(ge) })
+					local wp = b0 ~= 0 and num((b0 - out[metric]) / math.abs(b0) * 100) or nil
+					-- A support PoB values little is often there for what PoB does not count: say what it does
+					local little = wp and wp < 3 or nil
+					table.insert(current, 1, { name = gemName(gem), index = i, worth = num(b0 - out[metric]), worth_pct = wp,
+						mana_cost = manaDiff ~= 0 and manaDiff or nil, needs = gemNeeds(ge), measured_little = little,
+						what_it_does = little and type(ge.description) == "string" and ge.description or nil })
 				end
 			end
 		end
@@ -3978,7 +4132,7 @@ function M.suggest_gems(a)
 			twin_note = #twins > 0 and ("Group(s) " .. table.concat(twins, ", ") .. " have the same gems (often another part of the same skill, counted in Full DPS). These numbers change group " .. gi .. " only: pass also_groups to make the same change there too.") or nil,
 			note = (evaluated < #cands and "Time budget reached: not every support was evaluated. " or "") ..
 				"Nothing was changed. 'add' assumes a free support socket (PoB does not know how many sockets the gem has: ask the player). current_supports: what each support in the group is worth now for this metric, and the mana cost it adds per cast. " ..
-				"Worth 0 means it adds nothing to this metric, but it may still give area, speed or an ailment: check before swapping it. best_with_useless_support_replaced tests the top gem added together with another in place of the support worth least. " ..
+				"A low worth (measured_little, with what_it_does) means PoB counts little of it for this metric, not that it is useless: players keep supports for area, projectile speed, duration, reach or mechanics PoB does not model (seals, whirlwinds, triggers). Never tell the player to drop one from its worth alone: ask what it does for them first. best_with_useless_support_replaced tests the top gem added together with another in place of the support worth least. " ..
 				"Look at 'changes' for side effects (e.g. an ailment or speed that drops). 'needs' lists the config options a support's effect depends on (a charge to consume, a condition) and whether the config meets them now (met): when the player does not really have it, the gain is not real. Lineage supports are rare; a support already used in another group may not be allowed twice (PoB warns after pob_apply).",
 		}
 	end)

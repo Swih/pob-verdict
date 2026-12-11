@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.27.2";
+const VERSION = "0.28.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -20,6 +20,7 @@ Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, the
 - DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config.
 - pob_explain shows PoB's own formula and the modifiers behind any stat, with their source: use it to explain before recommending.
 - Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first.
+- Lead with gains you are sure of: pob_gear_score rates each equipped rare and measures a better copy of it, which changes nothing else in the build. Gem, passive and config changes depend on what the player can change: present them as options with their condition.
 - Gains do not add up: test the final combination in one pob_what_if scenario before quoting it.
 - No prices and no trade requests: say what to look for, not what it costs.`;
 const server = new McpServer({ name: "pob-verdict", version: VERSION }, { instructions: INSTRUCTIONS });
@@ -321,6 +322,17 @@ tool("pob_rank_mods", {
   annotations: RO,
 }, async (a) => engine.call("rank_mods", a, { timeoutMs: 120_000 }));
 
+tool("pob_gear_score", {
+  title: "Score the equipped rares",
+  description: "Rates each equipped rare: every affix's tier and roll against the best tier of its group (score /100: six best-tier affixes at top roll), what each affix is worth to this build, and the gain if the same item had every affix perfect. Slots ranked by that gain: the surest upgrades to look for, since nothing else in the build changes. Nothing is changed.",
+  inputSchema: {
+    slots: z.array(z.string()).max(12).optional().describe("Slots to score (default: every gear slot of the weapon set the main skill uses)"),
+    ...gearGoal,
+    time_budget_s: z.number().int().min(10).max(300).optional().describe("Default 90"),
+  },
+  annotations: RO,
+}, async (a) => engine.call("gear_score", a, { timeoutMs: 330_000 }));
+
 tool("pob_craft_item", {
   title: "Make a realistic rare item",
   description: "Builds a rare item from a base type and up to 3 prefixes and 3 suffixes that PoB's data says can roll on it (best tier at the item level, one per mod group). Returns item text to test with pob_compare_gear, pob_what_if or pob_apply, e.g. to see what an ideal upgrade would give.",
@@ -441,8 +453,8 @@ server.registerPrompt("audit_build", {
 1. pob_summary: read the main skill, the warnings and the config. Say if the DPS shown depends on optimistic config.
 2. Defences first: resistances vs cap, max hits per element, EHP, spirit left. Point out the single biggest weakness.
 3. Config: pob_config changed_only to see what the DPS assumes (charges, buffs, enemy state). Flag anything the player may not have in real fights.
-4. Damage: pob_get_skills, then pob_suggest_gems on the main skill (add and replace the weakest support), and pob_suggest_nodes for CombinedDPS and for Life or EnergyShield.
-   Gear: for the weakest slots, pob_rank_uniques and pob_rank_mods (what to look for), and pob_craft_item + pob_compare_gear to size a realistic upgrade.
+4. Gear first (sure gains): pob_gear_score rates each rare and measures a better copy of it; then pob_rank_mods (what to look for) and pob_rank_uniques for the weakest slots.
+   Damage: pob_get_skills, then pob_suggest_gems on the main skill, and pob_suggest_nodes for CombinedDPS and for Life or EnergyShield. A support PoB values little may be kept for comfort (area, speed, mechanics PoB does not count): ask before proposing to drop it.
 5. Check every recommendation with pob_what_if before stating a number. Never invent numbers.
 6. End with the 3 best changes ranked by impact, each with its measured gain, and ask before applying anything with pob_apply.`,
     },

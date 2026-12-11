@@ -38,7 +38,7 @@ test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
-    "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
+    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
@@ -329,6 +329,8 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.ok(!rm.error, rm.error);
   assert.ok(rm.mod_groups > 5 && rm.results[0].gain > 0, JSON.stringify(rm).slice(0, 300));
   assert.match(rm.tested_on, /current item: Old Wand/);
+  const gsw = await call("pob_gear_score", { slots: ["Weapon 1"] });
+  assert.ok(!gsw.error && gsw.results[0]?.slot === "Weapon 1" && gsw.results[0].affixes.length > 0 && gsw.results[0].perfect.objective_gain_pct > 0, JSON.stringify(gsw).slice(0, 400));
   // The wand's own spell damage mod is replaced by a better tier, not stacked with it
   const rmAll = await call("pob_rank_mods", { slot: "Weapon 1", limit: 60 });
   const sd = rmAll.results.find((r) => /increased Spell Damage$/.test(r.text));
@@ -634,6 +636,16 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
         assert.ok(ju.results[0].loses_skills?.length >= 1, `${f}: ${JSON.stringify(ju.results[0]).slice(0, 300)}`);
       }
     }
+    // Gear score: every rare scored, the ideal copy never worse than the item, and the build unchanged
+    const beforeGs = (await call("pob_summary")).key_stats;
+    const gs = await call("pob_gear_score");
+    assert.ok(!gs.error && gs.results.length > 0 && /Biggest sure gain/.test(gs.verdict), `${f}: ${JSON.stringify(gs).slice(0, 400)}`);
+    for (const r of gs.results) {
+      assert.ok(r.score >= 0 && r.score <= 100 && r.affixes.length > 0, `${f}: ${r.slot} ${r.score}`);
+      assert.ok((r.perfect.objective_gain_pct ?? 0) >= -0.5 && (r.best_tiers_average_roll.objective_gain_pct ?? 0) <= (r.perfect.objective_gain_pct ?? 0) + 0.5, `${f}: ${r.slot} ${JSON.stringify(r.perfect)}`);
+      for (const x of r.affixes) assert.ok(/^T\d+ of \d+$|no longer rolls/.test(x.tier) && x.roll_pct >= 0 && x.roll_pct <= 100, `${f}: ${r.slot} ${JSON.stringify(x)}`);
+    }
+    assert.deepEqual((await call("pob_summary")).key_stats, beforeGs);
     // A minimum the items to equip break is named as such by optimize_tree
     const manaRing = it.items.find((i) => /^Ring/.test(i.slot) && /to maximum Mana/.test(i.text));
     if (manaRing) {
