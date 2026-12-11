@@ -248,8 +248,29 @@ local function pointBudget()
 	used = used - math.min(ws1 or 0, ws2 or 0)
 	return { used = used, available = available, unspent = available - used, ascendancy_used = asc, ascendancy_available = 8 }
 end
+-- Switch allocated attribute nodes (Dexterity to Strength…): { [nodeId] = "str" | "dex" | "int" }
+local ATTR_INDEX = { str = 1, dex = 2, int = 3 }
+local function switchAttributes(map)
+	local spec, done = build.spec, {}
+	for id, choice in pairs(map or {}) do
+		local node = spec.nodes[tonumber(id)]
+		if not node then error("Unknown node id " .. tostring(id), 0) end
+		if not node.isAttribute then error("Node " .. tostring(id) .. " (" .. tostring(node.dn) .. ") is not an attribute node", 0) end
+		if not node.alloc then error("Attribute node " .. tostring(id) .. " is not allocated: allocate it with attribute instead", 0) end
+		local idx = ATTR_INDEX[tostring(choice):lower():sub(1, 3)]
+		if not idx then error("attribute must be str, dex or int", 0) end
+		local from = node.dn
+		spec:SwitchAttributeNode(node.id, idx)
+		done[#done + 1] = { id = node.id, from = from }
+	end
+	if #done > 0 then spec:BuildAllDependsAndPaths() end
+	local out = {}
+	for _, d in ipairs(done) do out[#out + 1] = string.format("%s to %s (%d)", tostring(d.from), tostring(spec.nodes[d.id].dn), d.id) end
+	table.sort(out)
+	return out
+end
 local function withTree(sc, fn)
-	local hasAlloc = sc.allocate and #sc.allocate > 0
+	local hasAlloc = (sc.allocate and #sc.allocate > 0) or (sc.switch_attributes and next(sc.switch_attributes))
 	if not sc.tree_plan and not hasAlloc then return fn(), 0, 0, 0, {}, {} end
 	local spec = build.spec
 	local plan = sc.tree_plan and planFor(sc.tree_plan)
@@ -262,6 +283,7 @@ local function withTree(sc, fn)
 		if plan then spec:RestoreUndoState(plan.state) end
 		spec.allocMode = 0
 		allocNearest(targets)
+		local switched = switchAttributes(sc.switch_attributes)
 		-- Ascendancy points are counted apart: they come from their own pool
 		local added, removed, addedAsc, names, removedNames = 0, 0, 0, {}, {}
 		for id, node in pairs(spec.allocNodes) do
@@ -272,6 +294,7 @@ local function withTree(sc, fn)
 		end
 		for id in pairs(before) do if not spec.allocNodes[id] then removed = removed + 1; removedNames[#removedNames + 1] = spec.nodes[id] and spec.nodes[id].dn or tostring(id) end end
 		table.sort(names); table.sort(removedNames)
+		for _, s in ipairs(switched) do names[#names + 1] = "switched " .. s end
 		return { out = fn(), added = added, removed = removed, addedAsc = addedAsc, names = names, removedNames = removedNames }
 	end)
 	spec.allocMode = prevMode
@@ -817,6 +840,7 @@ function M.selfcheck()
 		need(nodeMods, "passive node modList (node conditions)")
 		need(build.configTab.modList and build.configTab.enemyModList, "configTab.modList / enemyModList (node conditions)")
 		need(build.spec and type(build.spec.CountAllocNodes) == "function" and type(build.acts) == "table" and build.maxActs, "spec:CountAllocNodes / build.acts (point budget)")
+		need(build.spec and type(build.spec.SwitchAttributeNode) == "function" and type(build.spec.BuildAllDependsAndPaths) == "function", "spec:SwitchAttributeNode / BuildAllDependsAndPaths")
 		need(type(data) == "table" and data.itemMods and data.itemMods.Runes, "data.itemMods.Runes (typed rune lines)")
 		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
 		need(type(itemLib) == "table" and type(itemLib.applyRange) == "function", "itemLib.applyRange")
@@ -1303,7 +1327,10 @@ function M.apply(a)
 			if not build.spec.allocNodes[id] then done[#done + 1] = "removed " .. name .. " (" .. id .. ")" end
 		end
 	end
-	if (a.allocate and #a.allocate > 0) or (a.deallocate and #a.deallocate > 0) then build.spec:AddUndoState() end
+	if a.switch_attributes and next(a.switch_attributes) then
+		for _, s in ipairs(switchAttributes(a.switch_attributes)) do done[#done + 1] = "switched " .. s end
+	end
+	if (a.allocate and #a.allocate > 0) or (a.deallocate and #a.deallocate > 0) or (a.switch_attributes and next(a.switch_attributes)) then build.spec:AddUndoState() end
 	if a.add_skill then
 		build.skillsTab:PasteSocketGroup(a.add_skill)
 		done[#done + 1] = "added skill group " .. #build.skillsTab.socketGroupList

@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.15.1";
+const VERSION = "0.16.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -61,10 +61,12 @@ const gemChange = z.object({
   quality: z.number().int().min(0).max(30).optional(),
   enabled: z.boolean().optional(),
 }).describe("One gem change: {group, replace, with} | {group, add} | {group, remove} | {group, gem, level?, quality?, enabled?}");
+const switchAttributes = z.record(z.string(), z.enum(["str", "dex", "int"])).describe("Allocated attribute nodes to switch, {\"46554\": \"str\"}: free, no point spent (e.g. raise the lowest attribute for Jack of all Trades, or meet a requirement)");
 const scenario = z.object({
   label: z.string().optional().describe("Short name shown in the result"),
   allocate: z.array(z.number().int()).optional().describe("Passive node ids to add (paths are added too, nearest node first, so a path can go through another listed node); the result's passive_points is the total cost"),
   deallocate: z.array(z.number().int()).optional().describe("Allocated node ids to remove (nodes that depend on them go too)"),
+  switch_attributes: switchAttributes.optional(),
   equip: z.union([equipItem, z.array(equipItem).max(10)]).optional().describe("One item, or several (e.g. a two-handed weapon and the ring that keeps resistances capped)"),
   tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree: this exact passive tree (combine it with gems or items)"),
   gems: z.array(gemChange).max(10).optional().describe("Gem changes for this scenario"),
@@ -191,6 +193,7 @@ tool("pob_apply", {
     allocate: z.array(z.number().int()).optional(),
     attribute: z.enum(["str", "dex", "int"]).optional().describe("Choice for attribute nodes allocated on the way (default str)"),
     deallocate: z.array(z.number().int()).optional(),
+    switch_attributes: switchAttributes.optional(),
     add_skill: z.string().optional().describe("Skill group in PoB paste format, e.g. 'Fireball 20/0  1' (one gem per line: Name level/quality  count)"),
     main_skill: z.number().int().min(1).optional().describe("Index from pob_get_skills"),
     main_active_skill: z.number().int().min(1).optional().describe("When the main group's gem grants several skills (pob_get_skills active_skills), which one is the main skill (1-based)"),

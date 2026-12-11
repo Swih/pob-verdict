@@ -423,6 +423,27 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
   assert.ok(!rs.error && rs.after >= rs.before, JSON.stringify(rs).slice(0, 400));
+  // Switching an allocated attribute node costs no point: the what-if matches the real change, and the build stays intact
+  const nearAttr = (await call("pob_search_tree", { query: "", limit: 300 })).nodes.find((n) => n.attribute_choice && n.path_cost === 1);
+  assert.ok(nearAttr, "an attribute node is next to the tree");
+  const lifeAttr = (await call("pob_summary")).key_stats.Life;
+  assert.ok(!(await call("pob_apply", { allocate: [nearAttr.id], attribute: "str" })).error);
+  const attrNode = (await call("pob_search_tree", { query: "", allocated_only: true, limit: 300 })).nodes.find((n) => n.id === nearAttr.id);
+  {
+    const to = /Intelligence/.test(attrNode.name) ? "dex" : "int";
+    const before = (await call("pob_summary")).key_stats;
+    const sw = await call("pob_what_if", { scenarios: [{ label: "switch", switch_attributes: { [attrNode.id]: to } }] });
+    assert.ok(!sw.results[0].error && sw.results[0].nodes_added?.some((x) => /^switched /.test(x)), JSON.stringify(sw.results[0]).slice(0, 300));
+    assert.deepEqual((await call("pob_summary")).key_stats, before, "what_if switch_attributes changed the build");
+    const swa = await call("pob_apply", { switch_attributes: { [attrNode.id]: to } });
+    assert.ok(!swa.error && swa.done.some((x) => /^switched /.test(x)), JSON.stringify(swa).slice(0, 300));
+    for (const [k, c] of Object.entries(sw.results[0].changes || {})) assert.equal(c.after, swa.key_stats[k], `switch what-if and apply differ on ${k}`);
+    await call("pob_apply", { switch_attributes: { [attrNode.id]: /Intelligence/.test(attrNode.name) ? "int" : /Dexterity/.test(attrNode.name) ? "dex" : "str" } });
+    assert.deepEqual((await call("pob_summary")).key_stats, before, "switching back restores the build");
+    await call("pob_apply", { deallocate: [nearAttr.id] });
+    assert.equal((await call("pob_summary")).key_stats.Life, lifeAttr);
+  }
+  assert.match((await call("pob_what_if", { scenarios: [{ switch_attributes: { "1": "str" } }] })).results[0].error ?? "", /Unknown node|not an attribute/);
   // A node the player wants is taken with its path, and the same number of points is freed elsewhere
   const sugL = (await call("pob_suggest_nodes", { max_cost: 4, limit: 10 })).results;
   const want = sugL.find((r) => r.path_ids.length >= 2) || sugL[0];
