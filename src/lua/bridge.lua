@@ -2152,9 +2152,16 @@ local function decomposeAffixes(item, base, ilvl, slack)
 	for _, mod in pairs(base.affixes or {}) do
 		if (mod.type == "Prefix" or mod.type == "Suffix") and base:GetModSpawnWeight(mod) > 0 then inPool[mod.type .. ":" .. tostring(mod.group)] = true end
 	end
+	-- A tier made for other bases (a one-handed tier on a crossbow) is not one: only those that roll here or nowhere
+	local function rollsHereOrNowhere(mod)
+		if base:GetModSpawnWeight(mod) > 0 then return true end
+		for _, w in ipairs(mod.weightVal or {}) do if (w or 0) > 0 then return false end end
+		return true
+	end
 	local groups, byKey = {}, {}
 	for id, mod in pairs(base.affixes or {}) do
-		if (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 0) <= ilvl and inPool[mod.type .. ":" .. tostring(mod.group)] and #mod > 0 then
+		if (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 0) <= ilvl and inPool[mod.type .. ":" .. tostring(mod.group)] and #mod > 0
+			and rollsHereOrNowhere(mod) then
 			local ranges, ok = {}, true
 			for _, l in ipairs(mod) do
 				local s = modSig(l)
