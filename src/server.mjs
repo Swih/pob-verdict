@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.21.0";
+const VERSION = "0.22.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -37,8 +37,16 @@ function reply(obj) {
 function fail(e) {
   return { isError: true, content: [{ type: "text", text: String(e?.message || e) }] };
 }
+// A long note repeated word for word costs tokens on every call: after the first time, point back to it
+const seenNotes = new Set();
+function shortenNote(name, obj) {
+  if (!obj || typeof obj !== "object" || typeof obj.note !== "string" || obj.note.length < 400) return obj;
+  const k = name + "\n" + obj.note;
+  if (!seenNotes.has(k)) { seenNotes.add(k); return obj; }
+  return { ...obj, note: `Same note as the first ${name} result of this session.` };
+}
 const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {
-  try { return reply(await fn(args ?? {})); } catch (e) { return fail(e); }
+  try { return reply(shortenNote(name, await fn(args ?? {}))); } catch (e) { return fail(e); }
 });
 const RO = { readOnlyHint: true, openWorldHint: false };
 

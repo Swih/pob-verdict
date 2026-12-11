@@ -913,6 +913,7 @@ function M.selfcheck()
 			need(ok and type(list) == "table" and list[1] and list[1].name == "BlindChance", "modifier BlindChance")
 			local okB, vd = pcall(findVar, "enemyIsBoss")
 			need(okB and vd and configValue(vd) ~= nil, "config enemyIsBoss (supports that need kills against a boss)")
+			need(type(SkillType) == "table" and SkillType.HasUsageCondition ~= nil, "SkillType.HasUsageCondition (supports that limit use)")
 		end
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
 		need(build.spec and type(build.spec.CreateUndoState) == "function" and type(build.spec.RestoreUndoState) == "function", "spec:CreateUndoState/RestoreUndoState")
@@ -2364,6 +2365,7 @@ function M.rank_mods(a)
 		-- Without one affix of the item: its share of each line is taken off
 		local function without(aff) return withoutAffix(startRaw, dec, aff) end
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
+		local tieStat = ctx.objective:find("DPS") and "TotalEHP" or "CombinedDPS"
 		for _, g in ipairs(tiers) do
 			if os.clock() - t0 > budget then break end
 			local lines = modLines(g.mod, roll)
@@ -2382,11 +2384,17 @@ function M.rank_mods(a)
 					tier_level = g.mod.level, tiers = g.tiers, gain = num((out[ctx.objective] or 0) - b0),
 					gain_pct = b0 ~= 0 and num(((out[ctx.objective] or 0) - b0) / math.abs(b0) * 100) or nil, changes = deltas(base, out),
 					replaces = #replaced > 0 and table.concat(replaced, " / ") or nil,
-					no_free_affix = full or nil,
+					no_free_affix = full or nil, tie = (out[tieStat] or 0) - (base[tieStat] or 0),
 				}
 			end
 		end
-		table.sort(rows, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.id < y.id end)
+		-- Equal gains (often 0 for the defensive affixes under a damage objective) go by the other side: EHP, or damage
+		table.sort(rows, function(x, y)
+			if x.gain ~= y.gain then return x.gain > y.gain end
+			if math.abs(x.tie - y.tie) > 1e-9 then return x.tie > y.tie end
+			return x.id < y.id
+		end)
+		for _, r in ipairs(rows) do r.tie = nil end
 		local out = {}
 		for i = 1, math.min(a.limit or 15, #rows) do out[i] = rows[i] end
 		if a.show_tiers then
@@ -2808,19 +2816,27 @@ function M.optimize_tree(a)
 						sgains[node] = { len = #node.path, g = screenWorse(out) and -math.huge or (screenValue(out) - sb) / math.max(1e-9, math.abs(sb)) / #node.path }
 					end
 				end
-				table.sort(cands, function(x, y) return (sgains[x] and sgains[x].g or -math.huge) > (sgains[y] and sgains[y].g or -math.huge) end)
+				table.sort(cands, function(x, y)
+					local gx, gy = sgains[x] and sgains[x].g or -math.huge, sgains[y] and sgains[y].g or -math.huge
+					if gx ~= gy then return gx > gy end
+					return x.id < y.id
+				end)
 				local bestG
 				for i = 1, math.min(16, #cands) do
 					if not sgains[cands[i]] or sgains[cands[i]].g == -math.huge or not timeLeft() then break end
 					local g = gainOf(cands[i])
-					if g > 0 and (not bestG or g > bestG) then best, bestG = cands[i], g end
+					if g > 0 and (not bestG or g > bestG + 1e-12) then best, bestG = cands[i], g end
 				end
 			else
 				for _, node in ipairs(cands) do
 					local g = gains[node]
 					if (not g or g.len ~= #node.path) and timeLeft() then gainOf(node) end
 				end
-				table.sort(cands, function(x, y) return (gains[x] and gains[x].g or -math.huge) > (gains[y] and gains[y].g or -math.huge) end)
+				table.sort(cands, function(x, y)
+					local gx, gy = gains[x] and gains[x].g or -math.huge, gains[y] and gains[y].g or -math.huge
+					if gx ~= gy then return gx > gy end
+					return x.id < y.id
+				end)
 				for i = 1, #cands do
 					local g = gainOf(cands[i])
 					local nextG = cands[i + 1] and gains[cands[i + 1]] and gains[cands[i + 1]].g or -math.huge
@@ -2869,7 +2885,7 @@ function M.optimize_tree(a)
 					end
 					if not timeLeft() then break end
 				end
-				table.sort(leaves, function(x, y) return x.loss < y.loss end)
+				table.sort(leaves, function(x, y) if x.loss ~= y.loss then return x.loss < y.loss end return x.node.id < y.node.id end)
 				-- Nodes one point away, best first
 				local adds = {}
 				for _, node in pairs(spec.nodes) do
@@ -2879,7 +2895,7 @@ function M.optimize_tree(a)
 					end
 					if not timeLeft() then break end
 				end
-				table.sort(adds, function(x, y) return x.gain > y.gain end)
+				table.sort(adds, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.node.id < y.node.id end)
 				local done = false
 				for i = 1, math.min(5, #leaves) do
 					for j = 1, math.min(5, #adds) do
@@ -2924,6 +2940,9 @@ function M.optimize_tree(a)
 		for id in pairs(spec.allocNodes) do planAlloc[id] = true end
 		treePlans[treePlanSeq] = { from = startKey, state = spec:CreateUndoState(), alloc = planAlloc }
 		local gain = (out[objective] or 0) - ctx.b0
+		if (#netRemove > 0 or #netAdd > 0) and math.abs(gain) <= 1e-6 * math.max(1, math.abs(ctx.b0)) then
+			stopped[#stopped + 1] = "The plan swaps nodes for no gain in " .. objective .. ": keep the current tree"
+		end
 		local offAfter = offCfg and offValue()
 		local keystones, keystonesOut = {}, {}
 		for _, n in ipairs(netAdd) do if n.type == "Keystone" then keystones[#keystones + 1] = n.name end end
@@ -3357,6 +3376,14 @@ local function needsKills(ge)
 	end
 	return false
 end
+-- A support that limits when the skill can be used (after moving, after Combo, while stationary): PoB counts its bonus
+-- as if the skill were used nonstop
+local function limitedUse(ge)
+	local adds = false
+	for _, t in ipairs(ge.addSkillTypes or {}) do if type(SkillType) == "table" and t == SkillType.HasUsageCondition then adds = true end end
+	local d = type(ge.description) == "string" and ge.description:lower() or ""
+	return adds and (d:find("only be used") or d:find("cannot be used") or d:find("before use")) and true or false
+end
 local function gemNeeds(ge)
 	local mods = {}
 	local function take(map)
@@ -3474,7 +3501,7 @@ function M.suggest_gems(a)
 					lineage = gd.grantedEffect.isLineage or nil, used_in_another_group = usedElsewhere[gd.name] or nil,
 					level = inst.level ~= 1 and inst.level or nil, changes = deltas(base, out), seconds_of_casting = ms and ms.seconds_of_casting or nil, gd = gd,
 					needs = gemNeeds(gd.grantedEffect), description = type(gd.grantedEffect.description) == "string" and gd.grantedEffect.description or nil,
-					needs_kills = needsKills(gd.grantedEffect) or nil,
+					needs_kills = needsKills(gd.grantedEffect) or nil, limited_use = limitedUse(gd.grantedEffect) or nil,
 				}
 			end
 		end
@@ -3556,7 +3583,12 @@ function M.suggest_gems(a)
 			candidates = #cands, evaluated = evaluated, results = out, current_supports = current, best_with_useless_support_replaced = combo,
 			no_gain = noGain > 0 and noGain or nil, metric_note = metricNote,
 			group_full = (not replaceIdx and supports >= 5) and string.format("Group %d already holds %d supports, the most a skill gem can have: an added support needs a socket it does not have. Use replace, or read best_with_useless_support_replaced.", gi, supports) or nil,
-			kills_note = #killNames > 0 and string.format("%s need enemies to die (or corpses): PoB counts their effect%s.", table.concat(killNames, ", "),
+			limited_use_note = (function()
+				local names = {}
+				for _, r in ipairs(out) do if r.limited_use then names[#names + 1] = r.name end end
+				return #names > 0 and (table.concat(names, ", ") .. (#names == 1 and " limits" or " limit") .. " when the skill can be used (see description): PoB counts the bonus as if it were used nonstop, so the real gain is lower. Ask the player how they play before recommending one.") or nil
+			end)(),
+			kills_note = #killNames > 0 and string.format("%s " .. (#killNames == 1 and "needs" or "need") .. " enemies to die (or corpses): PoB counts their effect%s.", table.concat(killNames, ", "),
 				vsBoss and ", but a single boss gives none, so they are listed last" or "; it is real only when enemies die in numbers (maps)") or nil,
 			verdict = #rows == 0 and string.format("No support gem raises %s for this skill: %d were tested in its group. Supports help damage, speed or ailments; for %s look at gear, passives or another skill.", metric, evaluated, metric) or nil,
 			also_groups = #also > 0 and a.also_groups or nil, twin_groups = #twins > 0 and twins or nil,
