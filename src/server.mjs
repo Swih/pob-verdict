@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.12.0";
+const VERSION = "0.12.1";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -309,6 +309,7 @@ tool("pob_optimize_tree", {
   title: "Respec the passive tree",
   description: "Frees the passive points that are worth least for the objective and spends them (plus any extra_points) where they are worth most, one step at a time on the real tree, every step computed in PoB. Constraints hold at each step, and by default Life, Energy Shield and EHP may not drop. Returns the net nodes to remove and to add, the stat changes and a plan_id; nothing is changed until pob_apply tree_plan=plan_id. Greedy search: a strong respec, not a proven optimum.",
   inputSchema: {
+    equip: z.union([equipItem, z.array(equipItem).max(10)]).optional().describe("Items to plan the respec around (equipped during the search; every number includes them)"),
     remove_points: z.number().int().min(0).max(40).optional().describe("Points to free and spend again (respec size)"),
     extra_points: z.number().int().min(0).max(40).optional().describe("New points to spend, e.g. after levelling"),
     ...gearGoal,

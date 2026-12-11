@@ -1824,7 +1824,14 @@ function M.optimize_tree(a)
 	-- Described now: a freed attribute node loses its choice (Intelligence…) and reads "+5 to any Attribute"
 	local startBrief = {}
 	for id, node in pairs(startNodes) do startBrief[id] = nb(node) end
-	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function()
+	-- Plan the tree around items the player will equip (they stay equipped during the whole search)
+	local equips = a.equip and override({ equip = a.equip }).equips or nil
+	local equipped
+	if equips then
+		equipped = {}
+		for _, e in ipairs(equips) do equipped[#equipped + 1] = tostring(e.item.name):gsub(",.*$", "") .. " (" .. tostring(e.slot) .. ")" end
+	end
+	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function() local function search()
 		spec.allocMode = 0
 		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
 		-- By default a respec may not cost defences: Life, Energy Shield and EHP stay within defence_tolerance_pct
@@ -2031,9 +2038,13 @@ function M.optimize_tree(a)
 				"without_enemy_conditions repeats the objective with the enemy states of the config off: a smaller gain there means the plan rests on them. Keystones change the rules of the game: read their drawbacks before recommending one. " ..
 				"remove and add are net lists (a node freed and taken back is not listed): net_removed and net_added count them, and pob_what_if tree_plan reports net_added as passive_points. " ..
 				"New points count for both weapon sets; weapon set passives are left alone. " ..
-				"Nothing was changed: to apply this exact tree, call pob_apply with tree_plan = plan_id.",
+				"Nothing was changed: to apply this exact tree, call pob_apply with tree_plan = plan_id." ..
+				(equipped and " Every number includes the items in 'equipped': apply them too (pob_apply equip), or the plan is not what was computed." or ""),
+			equipped = equipped,
 		}
-	end)
+	end
+	if equips then return withEquips(equips, search) end
+	return search() end)
 	spec.allocMode, spec.attributeIndex = prevMode, prevAttr
 	spec:RestoreUndoState(state)
 	recalc()

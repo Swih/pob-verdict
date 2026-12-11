@@ -389,6 +389,10 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   // Asked to free more points than the tree can give: the plan says why it stopped
   const many = await call("pob_optimize_tree", { remove_points: 40 });
   assert.ok(!many.error && many.stopped?.some((r) => /^Freed \d+ of 40 points/.test(r)), JSON.stringify(many).slice(0, 400));
+  // A respec planned around an item counts the item from the start, and leaves the build as it was
+  const eq = await call("pob_optimize_tree", { extra_points: 2, objective: "Life", equip: { item_text: "Rarity: RARE\nLife Ring\nIron Ring\n+80 to maximum Life", slot: "Ring 1" } });
+  assert.ok(!eq.error && eq.equipped?.length === 1 && eq.before > ap.key_stats.Life, JSON.stringify(eq).slice(0, 400));
+  assert.equal((await call("pob_summary")).key_stats.Life, ap.key_stats.Life);
   for (const [k, c] of Object.entries(wp.results[0].changes)) assert.equal(c.after, ap.key_stats[k], `what-if of the plan and apply differ on ${k}`);
   assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
