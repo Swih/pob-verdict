@@ -2062,6 +2062,9 @@ function M.compare_gear(a)
 			if p.seconds_of_casting and (not baseMs or not baseMs.seconds_of_casting or p.seconds_of_casting < baseMs.seconds_of_casting - 0.05) then
 				costs[#costs + 1] = string.format("nonstop casting lasts %.1f s%s", p.seconds_of_casting, baseMs and baseMs.seconds_of_casting and string.format(" (now %.1f s)", baseMs.seconds_of_casting) or "")
 			end
+			if p.mana then costs[#costs + 1] = string.format("%s runs out of mana (%+.1f/s, now %+.1f/s)", p.mana.skill or "the main skill", p.mana.net_per_second_after or 0, p.mana.net_per_second_before or 0) end
+			if p.loses_passives then costs[#costs + 1] = "the old item's " .. table.concat(p.loses_passives, ", ") .. " (granted passive) is lost" end
+			if p.loses_skills then costs[#costs + 1] = "the old item's skill " .. table.concat(p.loses_skills, ", ") .. " is lost" end
 			if #costs > 0 then lines[#lines + 1] = "Costs: " .. table.concat(costs, "; ") .. "." end
 		end
 		return {
