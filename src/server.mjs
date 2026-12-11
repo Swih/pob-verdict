@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -223,6 +223,7 @@ tool("pob_suggest_nodes", {
     max_cost: z.number().int().min(1).max(10).optional().describe("Max points to reach a node (default 5)"),
     enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Rank against this enemy; default: the build's own config"),
     config: configMap.optional().describe("Config used for the ranking, e.g. {\"conditionEnemyShocked\": false}"),
+    gems: z.array(gemChange).max(10).optional().describe("Gem changes to rank under, e.g. the support the player plans to add"),
     notables_only: z.boolean().optional(),
     include_ascendancy: z.boolean().optional(),
     limit: z.number().int().min(1).max(30).optional(),
@@ -233,7 +234,7 @@ tool("pob_suggest_nodes", {
 
 const gearGoal = {
   objective: z.string().optional().describe("PoB output to maximise: FullDPS (default when the build has it), CombinedDPS, TotalEHP, Life, EnergyShield…"),
-  enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Evaluate against this enemy; default: the build's own config"),
+  enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Evaluate against this enemy (its resistances, and the damage it deals, which EHP and max hit use); default: the build's own config"),
   config: configMap.optional().describe("Other config used for every option"),
   time_budget_s: z.number().min(1).max(110).optional(),
 };
@@ -314,6 +315,7 @@ tool("pob_optimize_tree", {
     defence_tolerance_pct: z.number().min(0).max(100).optional().describe("How much Life, Energy Shield and EHP may drop, in % (default 0; 100 = ignore defences)"),
     keep: z.array(z.number().int()).optional().describe("Node ids that must stay allocated"),
     avoid: z.array(z.number().int()).optional().describe("Node ids never to take (e.g. a keystone the player does not want)"),
+    gems: z.array(gemChange).max(10).optional().describe("Gem changes to plan under, e.g. the support the player plans to add"),
     protect: z.string().optional().describe("PoB output to keep as high as possible between equal choices (default with a defensive objective: CombinedDPS)"),
     include_ascendancy: z.boolean().optional().describe("Also respec ascendancy points (default false)"),
     attribute: z.enum(["str", "dex", "int"]).optional().describe("Choice for attribute nodes on new paths (default: the build's current choice)"),

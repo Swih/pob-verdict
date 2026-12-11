@@ -10,7 +10,7 @@ The `pob_*` tools run the player's own Path of Building. Every number you give m
 ## 1. Read the build before judging it
 
 1. `pob_load_build` (code, pobb.in link or file), then `pob_summary`. Read the main skill, the warnings and the key stats.
-2. The summary's `enemy` is what DPS is computed against (PoB's default is a level 82 pinnacle boss with 50% elemental resistances), and its `config` lists what the player changed. `pob_config changed_only=true` gives the labels. Flag assumptions the player may not have in real fights, such as an enemy shocked when nothing in the build shocks, charges or buffs that are never up, or custom mods. Measure each one with `pob_what_if` config. If the build uses Full DPS, the objective is `FullDPS`; otherwise `CombinedDPS`.
+2. The summary's `enemy` is what DPS is computed against (PoB's default is a level 82 pinnacle boss with 50% elemental resistances; `conditions` are the states the config puts on it), and its `config` lists what the player changed. `pob_config changed_only=true` gives the labels. Its `checks` name assumptions to question first: an enemy state the main skill cannot cause, a skill that cannot be cast nonstop (`mana_sustain`). Flag the others the player may not have in real fights, such as charges or buffs that are never up, or custom mods. Measure each one with `pob_what_if` config. When one does not hold, pass the corrected `config` to every later call. If the build uses Full DPS, the objective is `FullDPS`; otherwise `CombinedDPS`.
 3. `pob_explain` on the stat that matters (`TotalDPS`, `AverageHit`, `CritChance`, `Life`, `FireResist`…). It shows PoB's own formula and every modifier with its source. For DPS, `effective_multipliers` shows the enemy side: resistance, penetration, and damage taken (shock, exposure). Use it to explain *why* before proposing *what*, and to find weak links: a low hit chance, an uncapped resistance, few "more" multipliers, penetration beyond the enemy's resistance, a crit chance too low for the crit investment.
 
 ## 2. Agree on the goal
@@ -28,8 +28,8 @@ Pass the same `objective`, `enemy`, `config` and `constraints` to every comparis
 |---|---|---|
 | Config the player really has | `pob_what_if` with `config` | Before anything else: a wrong assumption can hide every other number |
 | Support gems | `pob_suggest_gems` | `current_supports` shows what each support in place is worth: one worth 0 is a free socket. Flags lineage supports; `changes` shows side effects (an ailment lost, mana cost up) |
-| A few passive points | `pob_suggest_nodes` | Gain per point for the whole path (`via`). Accepts `config` |
-| Respec | `pob_optimize_tree` (`remove_points`, `extra_points`) | Defences may not drop unless `defence_tolerance_pct` allows it; a defensive objective keeps as much damage as it can (`protected`). `avoid` keeps out nodes the player does not want. Apply with `pob_apply tree_plan` |
+| A few passive points | `pob_suggest_nodes` | Gain per point for the whole path (`via`); `target_gain` is what the named node adds by itself. Accepts `config`, and `gems` to rank under a planned gem |
+| Respec | `pob_optimize_tree` (`remove_points`, `extra_points`) | Defences may not drop unless `defence_tolerance_pct` allows it; a defensive objective keeps as much damage as it can (`protected`). `avoid` keeps out nodes the player does not want, `gems` plans under a gem change. Read `keystones_taken` drawbacks. Apply with `pob_apply tree_plan` |
 | What to look for on gear | `pob_rank_mods` for a slot | Best tier of each affix, measured for this build. `replaces` and `no_free_affix` say what the craft really needs |
 | Uniques | `pob_rank_uniques` for a slot | Also lists stronger uniques that break a constraint, and why |
 | A realistic target item | `pob_craft_item`, then `pob_compare_gear` | At most 3 prefixes and 3 suffixes, real tiers, average rolls |
@@ -41,8 +41,8 @@ Pass the same `objective`, `enemy`, `config` and `constraints` to every comparis
 Gains do not add up: "increased" modifiers add to each other, "more" multipliers multiply, caps stop counting, and a support swap changes what the passives scale. Before you recommend a plan, test it as one scenario with `pob_what_if`: passives (or `tree_plan`), items, gems and config together. Quote that number, not the sum of the separate gains. A `pob_compare_gear` best fix is already one combined simulation.
 
 Before quoting a gain, check what it rests on:
-- `conditional` nodes (crit recently, enemy ignited, on full life…) count as active only if the config says so. Test them with the condition the player really has.
-- A higher mana cost (`ManaCost` in `changes`) can make a build unable to keep casting: compare it with mana regeneration (`pob_explain ManaRegen`).
+- `conditional` nodes (crit recently, enemy ignited, on full life…) count as active only if the config says so. `gain_without_enemy_conditions` (nodes) and `without_enemy_conditions` (respec) give the gain once the enemy states of the config are off: when it is much smaller, the gain rests on them. Say so, or plan under the config the player really has.
+- Mana: compare `ManaPerSecondCost` with `ManaRegenRecovery` (both in `changes`). A plan that raises the cost or cuts regeneration (Mind Over Matter, for one) can leave a skill that cannot be cast nonstop.
 
 ## 5. Report
 

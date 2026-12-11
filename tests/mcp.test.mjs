@@ -80,6 +80,14 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   const unchanged = await call("pob_summary");
   assert.equal(unchanged.key_stats.Life, nb.key_stats.Life, "what-if must not change the build");
   assert.equal(unchanged.enemy.type, "Pinnacle", "the summary shows the enemy PoB computes against, even at its default");
+  // An enemy state the skill cannot cause is flagged, and node gains are shown without it
+  await call("pob_config", { set: { conditionEnemyShocked: true } });
+  const shocked = await call("pob_summary");
+  assert.deepEqual(shocked.enemy.conditions, ["Shocked"]);
+  assert.ok(shocked.checks?.some((c) => /Shocked.*0% chance to shock/.test(c)), JSON.stringify(shocked.checks));
+  const sugS = await call("pob_suggest_nodes", { metric: "CombinedDPS", max_cost: 3, limit: 2 });
+  assert.ok(sugS.results.every((r) => typeof r.gain_without_enemy_conditions === "number"), JSON.stringify(sugS.results));
+  await call("pob_config", { set: { conditionEnemyShocked: false } });
 
   // A what-if config applies to its base too; a scenario that moves nothing says so
   const wc = await call("pob_what_if", { config: { enemyIsBoss: "None" }, scenarios: [{ label: "nothing", config: { enemyIsBoss: "None" } }] });
@@ -89,6 +97,7 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
 
   const sug = await call("pob_suggest_nodes", { metric: "CombinedDPS", max_cost: 4, limit: 3 });
   assert.ok(sug.results.length > 0 && sug.results[0].gain > 0);
+  for (const r of sug.results) if (r.path_ids.length > 1) assert.ok(typeof r.target_gain === "number", JSON.stringify(r));
   const sugN = await call("pob_suggest_nodes", { metric: "CombinedDPS", max_cost: 4, limit: 3, enemy: "None" });
   assert.equal(sugN.base, wc.base.CombinedDPS, "suggest_nodes ranks under its own config");
   const gems = await call("pob_suggest_gems", { limit: 2 });
@@ -321,6 +330,7 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.ok(wp.results[2].changes[ex.objective].after > ex.after);
   const ap = await call("pob_apply", { tree_plan: ex.plan_id });
   assert.equal(ap.key_stats[ex.objective], ex.after);
+  for (const [k, c] of Object.entries(wp.results[0].changes)) assert.equal(c.after, ap.key_stats[k], `what-if of the plan and apply differ on ${k}`);
   assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
   assert.ok(!rs.error && rs.after >= rs.before, JSON.stringify(rs).slice(0, 400));

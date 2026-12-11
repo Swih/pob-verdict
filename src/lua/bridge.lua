@@ -10,10 +10,10 @@ local KEY_STATS = {
 	"PhysicalMaximumHitTaken", "FireMaximumHitTaken", "ColdMaximumHitTaken", "LightningMaximumHitTaken", "ChaosMaximumHitTaken",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist", "Armour", "Evasion", "EvadeChance", "BlockChance",
 	"MovementSpeedMod", "CombinedDPS", "TotalDPS", "TotalDot", "FullDPS", "AverageHit", "Speed", "CritChance", "CritMultiplier",
-	"IgniteDPS", "BleedDPS", "PoisonDPS", "ManaCost",
+	"IgniteDPS", "BleedDPS", "PoisonDPS", "ManaCost", "ManaPerSecondCost", "ManaRegenRecovery", "ManaLeechGainRate",
 }
--- Listed only when not zero (most builds have no damage over time from ailments)
-local OPTIONAL_STATS = { IgniteDPS = true, BleedDPS = true, PoisonDPS = true }
+-- Listed only when not zero (most builds have no damage over time from ailments, FullDPS is 0 when no skill is in it)
+local OPTIONAL_STATS = { IgniteDPS = true, BleedDPS = true, PoisonDPS = true, FullDPS = true, ManaPerSecondCost = true, ManaLeechGainRate = true }
 
 local function strip(s) return (tostring(s or ""):gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", "")) end
 local function num(v)
@@ -149,20 +149,25 @@ local function planFor(id)
 	return plan
 end
 
--- Nodes PoB would add to reach these targets, nearest target first, so a path can go through targets already taken
-local function pathNodes(ids)
-	local spec, before, added = build.spec, {}, {}
-	for id in pairs(spec.allocNodes) do before[id] = true end
+-- A scenario's passives are allocated for real while fn runs, as pob_apply would: paths go nearest target first
+-- (a path can go through another target) and attribute nodes get the build's attribute choice.
+-- Returns fn's result and the number of nodes added and removed.
+local function withTree(sc, fn)
+	local hasAlloc = sc.allocate and #sc.allocate > 0
+	if not sc.tree_plan and not hasAlloc then return fn(), 0, 0 end
+	local spec = build.spec
+	local plan = sc.tree_plan and planFor(sc.tree_plan)
 	local targets = {}
-	for _, id in ipairs(ids) do
-		local node = nodeById(id)
-		if not node.alloc and not node.path then error("Node " .. id .. " (" .. tostring(node.dn) .. ") is not reachable from the current tree", 0) end
-		targets[#targets + 1] = node
-	end
-	local state = spec:CreateUndoState()
-	local prevMode = spec.allocMode
-	local ok, err = pcall(function()
+	for _, id in ipairs(sc.allocate or {}) do targets[#targets + 1] = nodeById(id) end
+	local before = {}
+	for id in pairs(spec.allocNodes) do before[id] = true end
+	local state, prevMode = spec:CreateUndoState(), spec.allocMode
+	local ok, res = pcall(function()
+		if plan then spec:RestoreUndoState(plan.state) end
 		spec.allocMode = 0
+		for _, node in ipairs(targets) do
+			if not node.alloc and not node.path then error("Node " .. node.id .. " (" .. tostring(node.dn) .. ") is not reachable from the current tree", 0) end
+		end
 		while true do
 			local best
 			for _, node in ipairs(targets) do
@@ -171,29 +176,20 @@ local function pathNodes(ids)
 			if not best then break end
 			spec:AllocNode(best)
 		end
-		for id, node in pairs(spec.allocNodes) do if not before[id] then added[#added + 1] = node end end
+		local added, removed = 0, 0
+		for id in pairs(spec.allocNodes) do if not before[id] then added = added + 1 end end
+		for id in pairs(before) do if not spec.allocNodes[id] then removed = removed + 1 end end
+		return { out = fn(), added = added, removed = removed }
 	end)
 	spec.allocMode = prevMode
 	spec:RestoreUndoState(state)
-	if not ok then error(err, 0) end
-	return added
+	if not ok then error(res, 0) end
+	return res.out, res.added, res.removed
 end
 
 -- Build the what-if override for one scenario (no state change).
 local function override(sc)
 	local o = {}
-	if sc.tree_plan then
-		local plan = planFor(sc.tree_plan)
-		o.addNodes, o.removeNodes = {}, {}
-		for id in pairs(plan.alloc) do if not build.spec.allocNodes[id] then o.addNodes[build.spec.nodes[id]] = true end end
-		for id, node in pairs(build.spec.allocNodes) do
-			if not plan.alloc[id] then o.removeNodes[node] = true; o.removeNodes[id] = true end
-		end
-	end
-	if sc.allocate and #sc.allocate > 0 then
-		o.addNodes = o.addNodes or {}
-		for _, node in ipairs(pathNodes(sc.allocate)) do o.addNodes[node] = true end
-	end
 	if sc.deallocate and #sc.deallocate > 0 then
 		o.removeNodes = o.removeNodes or {}
 		for _, id in ipairs(sc.deallocate) do
@@ -238,7 +234,8 @@ local function configValue(vd)
 		local it = vd.list and vd.list[vd.defaultIndex or 1]
 		def = it and it.val
 	elseif vd.type == "check" then def = vd.defaultState or false
-	else def = (configSet().placeholder or {})[vd.var] or vd.defaultState or vd.defaultPlaceholderState or 0 end
+	-- No default (e.g. "# of Power Charges (if not maximum)"): unset, PoB applies its own rule
+	else def = (configSet().placeholder or {})[vd.var] or vd.defaultState or vd.defaultPlaceholderState end
 	local v = build.configTab.input[vd.var]
 	if v == nil then return def, true end
 	return v, tostring(v) == tostring(def) or (vd.type == "text" and v == "")
@@ -261,10 +258,16 @@ local function enemyInfo()
 		local ok, vd = pcall(findVar, var)
 		if ok then local val = configValue(vd); return tonumber(val) or val end
 	end
+	-- States the config puts on the enemy (Shocked, Ignited, Exposure…): each one can change damage taken
+	local conditions = {}
+	for k, val in pairs(build.configTab.input or {}) do
+		if type(k) == "string" and val == true and k:find("^conditionEnemy") then conditions[#conditions + 1] = k:sub(15) end
+	end
+	table.sort(conditions)
 	return {
 		type = v("enemyIsBoss"), level = v("enemyLevel"),
 		resist = { fire = v("enemyFireResist"), cold = v("enemyColdResist"), lightning = v("enemyLightningResist"), chaos = v("enemyChaosResist") },
-		armour = v("enemyArmour"), evasion = v("enemyEvasion"),
+		armour = v("enemyArmour"), evasion = v("enemyEvasion"), conditions = #conditions > 0 and conditions or nil,
 	}
 end
 local function coerce(vd, val)
@@ -394,6 +397,15 @@ local function withTemp(cfg, gems, fn)
 	if not ok then error(res, 0) end
 	return res
 end
+-- Config that turns off the states the config puts on the enemy (Shocked, Ignited…), to see which gains rest on them
+local function enemyConditionsOff()
+	local cfg, list = {}, {}
+	for k, val in pairs(build.configTab.input or {}) do
+		if type(k) == "string" and val == true and k:find("^conditionEnemy") then cfg[k] = false; list[#list + 1] = k:sub(15) end
+	end
+	table.sort(list)
+	return next(cfg) and cfg or nil, list
+end
 
 -- PoB has no stable API: list every internal this bridge touches, so a PoB update that renames one is
 -- reported clearly at startup instead of failing in the middle of a conversation.
@@ -488,12 +500,42 @@ function M.summary()
 	end
 	for _, w in pairs(build.controls.warnings.lines or {}) do warnings[#warnings + 1] = strip(w) end
 	local config, enemy = changedConfig(), enemyInfo()
+	-- Can the main skill be cast without stopping? Regeneration and leech against the cost per second
+	local sustain
+	local cost, regen, leech = num(o.ManaPerSecondCost) or 0, num(o.ManaRegenRecovery) or 0, num(o.ManaLeechGainRate) or 0
+	if cost > 0 then
+		local net = regen + leech - cost
+		sustain = { cost_per_second = cost, regen_per_second = regen, leech_per_second = leech > 0 and leech or nil, net_per_second = num(net),
+			seconds_of_casting = net < 0 and num((num(o.ManaUnreserved) or num(o.Mana) or 0) / -net) or nil,
+			text = net < 0 and string.format("Casting nonstop costs %.0f mana/s for %.0f/s recovered: the mana pool runs dry after about %.1f s (flasks and mana on kill not counted). PoB's DPS assumes nonstop casting.", cost, regen + leech, (num(o.ManaUnreserved) or num(o.Mana) or 0) / -net) or nil }
+	end
+	-- Assumptions to question: an enemy state the main skill cannot cause, a skill that cannot be cast nonstop
+	local checks = {}
+	local SOURCES = {
+		Shocked = { "shock", "ShockChanceOnHit", "ShockChanceOnCrit" }, Ignited = { "ignite", "IgniteChance", "IgniteChanceOnHit", "IgniteChanceOnCrit" },
+		Frozen = { "freeze", "FreezeChanceOnHit", "FreezeChanceOnCrit" }, Poisoned = { "poison", "PoisonChance", "PoisonChanceOnHit", "PoisonChanceOnCrit" },
+		Bleeding = { "bleed", "BleedChance", "BleedChanceOnHit", "BleedChanceOnCrit" },
+	}
+	for _, cond in ipairs(enemy.conditions or {}) do
+		local src = SOURCES[cond]
+		if src then
+			local known, any = false, false
+			for i = 2, #src do
+				local v = o[src[i]]
+				if v ~= nil then known = true; if (tonumber(v) or 0) > 0 then any = true end end
+			end
+			if known and not any then
+				checks[#checks + 1] = string.format("The config says the enemy is %s, but the main skill has 0%% chance to %s. Unless another skill or an ally does it, this inflates DPS: compare with pob_what_if config {\"conditionEnemy%s\": false}.", cond, src[1], cond)
+			end
+		end
+	end
+	if sustain and sustain.text then checks[#checks + 1] = sustain.text end
 	return {
-		enemy = enemy,
+		enemy = enemy, mana_sustain = sustain, checks = #checks > 0 and checks or nil,
 		name = buildName, class = build.spec.curClassName, ascendancy = build.spec.curAscendClassName,
 		level = build.characterLevel, main_skill = mainSkillInfo(),
 		key_stats = key(o), sidebar = sidebar, warnings = warnings, config = config,
-		note = "key_stats are raw PoB outputs for the main skill; 'sidebar' is exactly what PoB shows the player. 'enemy' is what DPS is computed against; 'config' lists only the options changed from PoB's defaults (charges, buffs, enemy state). DPS depends heavily on both.",
+		note = "key_stats are raw PoB outputs for the main skill; 'sidebar' is exactly what PoB shows the player. 'enemy' is what DPS is computed against (conditions: states the config puts on it); 'config' lists only the options changed from PoB's defaults (charges, buffs, enemy state). DPS depends heavily on both. 'mana_sustain' says whether the main skill can be cast nonstop. 'checks' lists assumptions to question before trusting the DPS.",
 	}
 end
 
@@ -577,29 +619,40 @@ function M.what_if(a)
 		local results = {}
 		for i, sc in ipairs(a.scenarios or {}) do
 			local ok, res = pcall(function()
-				local o = override(sc)
-				local equips = o.equips
-				o.equips = nil
-				local out
-				if hasKeys(sc.config) or (sc.gems and #sc.gems > 0) or equips then
-					-- A config change needs a calculator built with it; gems and items are read from the build by any calculator
-					out = withTemp(sc.config, sc.gems, function()
-						local function run()
-							local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
-							return cf(o, a.full_dps)
-						end
-						if equips then return withEquips(equips, run) end
-						return run()
-					end)
-				else
-					out = calcFunc(o, a.full_dps)
-				end
-				local cost, freed = 0, 0
-				if o.addNodes then for _ in pairs(o.addNodes) do cost = cost + 1 end end
-				if o.removeNodes then for k in pairs(o.removeNodes) do if type(k) == "table" then freed = freed + 1 end end end
+				local out, cost, freed = withTree(sc, function()
+					-- Deallocations depend on the tree, so they are read once the scenario's passives are in place
+					local o = override(sc)
+					local equips = o.equips
+					o.equips = nil
+					if o.removeNodes then
+						local n = 0
+						for k in pairs(o.removeNodes) do if type(k) == "table" then n = n + 1 end end
+						o.refunded = n
+					end
+					local refunded = o.refunded
+					o.refunded = nil
+					local out
+					if hasKeys(sc.config) or (sc.gems and #sc.gems > 0) or equips then
+						-- A config change needs a calculator built with it; gems, items and passives are read from the build by any calculator
+						out = withTemp(sc.config, sc.gems, function()
+							local function run()
+								local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
+								return cf(o, a.full_dps)
+							end
+							if equips then return withEquips(equips, run) end
+							return run()
+						end)
+					else
+						out = calcFunc(o, a.full_dps)
+					end
+					return { out = out, refunded = refunded or 0 }
+				end)
+				freed = freed + out.refunded
+				out = out.out
 				local d = deltas(base, out)
 				return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, points_refunded = freed > 0 and freed or nil,
-					changes = d, no_effect = not d or nil }
+					changes = d, no_effect = not d or nil,
+					why = not d and hasKeys(sc.config) and "The option is applied, but nothing in this build depends on it (for example charges with no modifier per charge)" or nil }
 			end)
 			results[#results + 1] = ok and res or { label = sc.label or ("scenario " .. i), error = tostring(res) }
 		end
@@ -689,7 +742,7 @@ end
 local suggestNodes
 function M.suggest_nodes(a)
 	needBuild()
-	return withTemp(gearConfig(a), nil, function() return suggestNodes(a) end)
+	return withTemp(gearConfig(a), a.gems, function() return suggestNodes(a) end)
 end
 suggestNodes = function(a)
 	local metric, maxCost, limit = a.metric or "CombinedDPS", a.max_cost or 5, a.limit or 10
@@ -718,11 +771,34 @@ suggestNodes = function(a)
 		if gain > 0 then rows[#rows + 1] = { node = node, gain = gain, cost = #node.path } end
 	end
 	table.sort(rows, function(x, y) return x.gain / x.cost > y.gain / y.cost end)
+	-- For the rows shown: what the target itself adds on top of its path, and the gain once the enemy conditions are off
+	local offCfg, offList = enemyConditionsOff()
+	local shown = {}
+	for i = 1, math.min(limit, #rows) do shown[i] = rows[i] end
+	for _, r in ipairs(shown) do
+		if r.cost > 1 then
+			local set = {}
+			for _, p in ipairs(r.node.path) do if p ~= r.node then set[p] = true end end
+			r.target = r.gain - ((calcFunc({ addNodes = set }, full)[metric] or 0) - b0)
+		end
+	end
+	if offCfg then
+		withTemp(offCfg, nil, function()
+			local cf = build.calcsTab:GetMiscCalculator()
+			local nb0 = cf({}, full)[metric] or 0
+			for _, r in ipairs(shown) do
+				local set = {}
+				for _, p in ipairs(r.node.path) do set[p] = true end
+				r.off = (cf({ addNodes = set }, full)[metric] or 0) - nb0
+			end
+		end)
+	end
 	local out = {}
-	for i = 1, math.min(limit, #rows) do
-		local r = rows[i]
+	for i, r in ipairs(shown) do
 		local nb = nodeBrief(r.node)
 		nb.gain = num(r.gain); nb.gain_pct = b0 ~= 0 and num(r.gain / math.abs(b0) * 100) or nil; nb.gain_per_point = num(r.gain / r.cost)
+		nb.target_gain = r.target and num(r.target) or nil
+		nb.gain_without_enemy_conditions = r.off and num(r.off) or nil
 		local path, via = {}, {}
 		for _, p in ipairs(r.node.path) do
 			path[#path + 1] = p.id
@@ -736,9 +812,10 @@ suggestNodes = function(a)
 		out[i] = nb
 	end
 	return {
-		metric = metric, base = num(b0), enemy = enemyInfo(), candidates = #cands, evaluated = evaluated, results = out,
+		metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out,
 		note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
-			"The gain is for the whole path: 'via' names the other nodes on it that carry stats. 'conditional' marks stats that depend on a config condition (crit recently, enemy ignited…): check it with pob_config. " ..
+			"The gain is for the whole path: 'via' names the other nodes on it that carry stats, 'target_gain' is what the named node adds by itself. 'conditional' marks stat text with a condition (crit recently, enemy ignited…); " ..
+			"gain_without_enemy_conditions is the gain once the enemy states of the config (enemy.conditions) are off: a big gap means the gain rests on them. " ..
 			"Attribute nodes (Str/Dex/Int choice) are skipped as targets; their value along a path is counted as 0.",
 	}
 end
@@ -1255,7 +1332,7 @@ function M.optimize_tree(a)
 		for _, line in ipairs(node.sd or {}) do stats[#stats + 1] = strip(line); cond = cond or isConditional(stats[#stats]) end
 		return { id = node.id, name = node.dn, type = node.type, stats = #stats > 0 and stats or nil, conditional = cond or nil }
 	end
-	local ok, res = pcall(withTemp, gearConfig(a), nil, function()
+	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function()
 		spec.allocMode = 0
 		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
 		-- By default a respec may not cost defences: Life, Energy Shield and EHP stay within defence_tolerance_pct
@@ -1288,6 +1365,11 @@ function M.optimize_tree(a)
 		if not secondary and not objective:find("DPS") then secondary = (num(ctx.base.FullDPS) or 0) > 0 and "FullDPS" or "CombinedDPS" end
 		local useFull2 = useFull or secondary == "FullDPS"
 		local function near(x, y, b) return math.abs(x - y) <= 1e-6 * math.max(1, math.abs(b)) end
+		local offCfg, offList = enemyConditionsOff()
+		local function offValue()
+			return withTemp(offCfg, nil, function() return build.calcsTab:GetMiscCalculator()({}, useFull)[objective] or 0 end)
+		end
+		local offBefore = offCfg and offValue()
 
 		-- 1. Free points: lowest loss per point first; constraints must not get worse.
 		local freed, est, est2 = 0, {}, {}
@@ -1398,6 +1480,9 @@ function M.optimize_tree(a)
 		for id in pairs(spec.allocNodes) do planAlloc[id] = true end
 		treePlans[treePlanSeq] = { from = startKey, state = spec:CreateUndoState(), alloc = planAlloc }
 		local gain = (out[objective] or 0) - ctx.b0
+		local offAfter = offCfg and offValue()
+		local keystones = {}
+		for _, n in ipairs(netAdd) do if n.type == "Keystone" then keystones[#keystones + 1] = n.name end end
 		return {
 			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
 			gain_pct = ctx.b0 ~= 0 and num(gain / math.abs(ctx.b0) * 100) or nil,
@@ -1405,9 +1490,14 @@ function M.optimize_tree(a)
 			remove = netRemove, add = netAdd, plan_id = treePlanSeq, constraints_ok = not worse(out), violations = v, changes = deltas(ctx.base, out),
 			defence_tolerance_pct = tol, protected = secondary and { stat = secondary, before = num(ctx.base[secondary]), after = num(out[secondary]) } or nil,
 			unspent_reason = (points - used) > 0 and ("No remaining node raises " .. objective .. " within the points left and the constraints") or nil,
+			without_enemy_conditions = offCfg and { conditions = offList, before = num(offBefore), after = num(offAfter),
+				gain_pct = offBefore ~= 0 and num((offAfter - offBefore) / math.abs(offBefore) * 100) or nil } or nil,
+			keystones_taken = #keystones > 0 and keystones or nil, gems = a.gems,
 			note = (timeLeft() and "" or "Time budget reached: the search stopped early. ") ..
 				"Greedy search computed in PoB: a good respec, not a proven optimum. Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
 				"Between nodes of equal value for the objective, the one that keeps more of 'protected' wins. Nodes marked conditional depend on a config condition: check it with pob_config. " ..
+				"without_enemy_conditions repeats the objective with the enemy states of the config off: a smaller gain there means the plan rests on them. Keystones change the rules of the game: read their drawbacks before recommending one. " ..
+				"remove and add are net lists (a node freed and taken back is not listed), so they can be shorter than points_freed and points_spent. " ..
 				"New points count for both weapon sets; weapon set passives are left alone. " ..
 				"Nothing was changed: to apply this exact tree, call pob_apply with tree_plan = plan_id.",
 		}
@@ -1662,7 +1752,7 @@ function M.config(a)
 						for _, it in ipairs(vd.list or {}) do choices[#choices + 1] = it.val end
 					end
 					rows[#rows + 1] = {
-						var = vd.var, label = label, section = section, type = vd.type, value = value,
+						var = vd.var, label = label, section = section, type = vd.type, value = value, unset = value == nil or nil,
 						is_default = isDefault, hidden = (not relevant) or nil, choices = choices,
 					}
 				end
@@ -1671,7 +1761,7 @@ function M.config(a)
 	end
 	return {
 		total_matches = total, options = rows,
-		note = "Options PoB hides for this build are skipped unless include_hidden. Set them with pob_config set, or try them without changing the build with pob_what_if config.",
+		note = "Options PoB hides for this build are skipped unless include_hidden. 'unset' options use PoB's own rule (for '(if not maximum)': the maximum). Set them with pob_config set, or try them without changing the build with pob_what_if config.",
 	}
 end
 
@@ -1713,14 +1803,29 @@ function M.suggest_gems(a)
 		end
 		table.sort(cands, function(x, y) return x.name < y.name end)
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 30, {}, 0
-		for _, gd in ipairs(cands) do
-			if os.clock() - t0 > budget then break end
+		local function withGem(gd, fn)
 			local inst, old = newGem(gd, nil, a.quality), nil
 			if replaceIdx then old = g.gemList[replaceIdx]; g.gemList[replaceIdx] = inst else table.insert(g.gemList, inst) end
-			local ok, out = pcall(calcFunc, {}, useFull)
+			local ok, out = pcall(fn)
 			if replaceIdx then g.gemList[replaceIdx] = old else table.remove(g.gemList) end
+			return ok and out or nil, inst
+		end
+		-- Ranking pass with the options PoB uses to sort its own gem list (tree and items unchanged, no EHP; older PoB ignores them),
+		-- then every row shown is computed in full
+		local fast = { nodeAlloc = true, requirementsItems = true, requirementsGems = true, skipEHP = true, fullDPSOnly = useFull or nil }
+		local fb0 = calcFunc({}, useFull, fast)[metric] or b0
+		local ranked = {}
+		for _, gd in ipairs(cands) do
+			if os.clock() - t0 > budget then break end
+			local out = withGem(gd, function() return calcFunc({}, useFull, fast) end)
 			evaluated = evaluated + 1
-			if ok and type(out[metric]) == "number" then
+			if out and type(out[metric]) == "number" then ranked[#ranked + 1] = { gd = gd, gain = out[metric] - fb0 } end
+		end
+		table.sort(ranked, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.gd.name < y.gd.name end)
+		for i = 1, math.min((a.limit or 10) + 5, #ranked) do
+			local gd = ranked[i].gd
+			local out, inst = withGem(gd, function() return calcFunc({}, useFull) end)
+			if out and type(out[metric]) == "number" then
 				rows[#rows + 1] = {
 					name = gd.name, gain = num(out[metric] - b0), gain_pct = b0 ~= 0 and num((out[metric] - b0) / math.abs(b0) * 100) or nil,
 					lineage = gd.grantedEffect.isLineage or nil, used_in_another_group = usedElsewhere[gd.name] or nil,
@@ -1743,7 +1848,7 @@ function M.suggest_gems(a)
 			end
 		end
 		build.skillsTab:ProcessSocketGroup(g)
-		table.sort(rows, function(x, y) return x.gain > y.gain end)
+		table.sort(rows, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.name < y.name end)
 		local out = {}
 		for i = 1, math.min(a.limit or 10, #rows) do out[i] = rows[i] end
 		return {
