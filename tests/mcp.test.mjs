@@ -34,7 +34,7 @@ test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_export", "pob_find_items",
-    "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
+    "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
@@ -244,6 +244,33 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.match((await call("pob_apply", { equip: { unique: "No Such Unique" } })).error, /Unknown unique/);
 });
 
+test("passive respec and two-handed weapons: plans match real changes, the build stays intact", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "lot3" });
+  await call("pob_apply", { add_skill: "Fireball 20/0  1", main_skill: 1, equip: [
+    { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n20% increased Spell Damage" },
+    { item_text: "Rarity: RARE\nBig Focus\nTwig Focus\n+200 to maximum Energy Shield", slot: "Weapon 2" },
+  ] });
+  const start = await call("pob_summary");
+
+  // A two-handed weapon takes the focus off: the simulation must say so, like a real equip
+  const staff = (await call("pob_find_items", { kind: "base", query: "quarterstaff", limit: 1 })).items[0].name;
+  const st = `Rarity: RARE\nTest Staff\n${staff}\n50% increased Spell Damage`;
+  const cg = await call("pob_compare_gear", { candidates: [{ label: "staff", item_text: st }], constraints: { res_cap: false } });
+  assert.equal(cg.results[0].changes.EnergyShield?.after, 0, JSON.stringify(cg.results[0].changes));
+
+  // Spend new points, then respec: predictions equal the applied tree, nothing changes before apply
+  const ex = await call("pob_optimize_tree", { extra_points: 6 });
+  assert.ok(!ex.error, ex.error);
+  assert.ok(ex.points_spent === 6 && ex.gain > 0 && ex.add.length === 6, JSON.stringify(ex).slice(0, 400));
+  assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats);
+  const ap = await call("pob_apply", { tree_plan: ex.plan_id });
+  assert.equal(ap.key_stats[ex.objective], ex.after);
+  assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
+  const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
+  assert.ok(!rs.error && rs.after >= rs.before, JSON.stringify(rs).slice(0, 400));
+  assert.match((await call("pob_optimize_tree", {})).error, /remove_points/);
+});
+
 test("bad inputs are refused cleanly", async () => {
   assert.match((await call("pob_load_build", { code: "not a code!!" })).error, /does not look like/);
   assert.match((await call("pob_load_build", { url: "https://example.com/x" })).error, /Supported links/);
@@ -279,6 +306,10 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.ok(!self.error, self.error);
     assert.equal(Object.keys(self.stats).length, 0, `${f}: a build compared with itself must show no stat difference: ${JSON.stringify(self.stats)}`);
     assert.equal(self.passives.only_in_other.notables_and_keystones.length + self.passives.only_in_other.other_nodes, 0);
+    const before = (await call("pob_summary")).key_stats;
+    const ot = await call("pob_optimize_tree", { remove_points: 2, time_budget_s: 40 });
+    assert.ok(!ot.error && ot.after >= ot.before && ot.constraints_ok, `${f}: ${ot.error || JSON.stringify(ot).slice(0, 300)}`);
+    assert.deepEqual((await call("pob_summary")).key_stats, before, `${f}: optimize_tree changed the build`);
     const sum = await call("pob_summary");
     if (cg.objective === "FullDPS") assert.ok(Math.abs(cg.base_value - sum.key_stats.FullDPS) / sum.key_stats.FullDPS < 0.001, `${f}: FullDPS ${cg.base_value} vs sidebar ${sum.key_stats.FullDPS}`);
   }

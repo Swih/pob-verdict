@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 const server = new McpServer({ name: "pob-verdict", version: VERSION });
@@ -164,6 +164,7 @@ tool("pob_apply", {
     level: z.number().int().min(1).max(100).optional(),
     gems: z.array(gemChange).max(20).optional(),
     config: configMap.optional(),
+    tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree: applies that exact passive tree"),
   },
 }, async (a) => engine.call("apply", a));
 
@@ -198,6 +199,7 @@ tool("pob_suggest_nodes", {
   },
   annotations: RO,
 }, async (a) => engine.call("suggest_nodes", a, { timeoutMs: 120_000 }));
+
 
 const gearGoal = {
   objective: z.string().optional().describe("PoB output to maximise: FullDPS (default when the build has it), CombinedDPS, TotalEHP, Life, EnergyShield…"),
@@ -265,6 +267,27 @@ tool("pob_craft_item", {
   },
   annotations: RO,
 }, async (a) => engine.call("craft_item", a));
+
+tool("pob_optimize_tree", {
+  title: "Respec the passive tree",
+  description: "Frees the passive points that are worth least for the objective and spends them (plus any extra_points) where they are worth most, one step at a time on the real tree, every step computed in PoB. Constraints hold at each step, and by default Life, Energy Shield and EHP may not drop. Returns the net nodes to remove and to add, the stat changes and a plan_id; nothing is changed until pob_apply tree_plan=plan_id. Greedy search: a strong respec, not a proven optimum.",
+  inputSchema: {
+    remove_points: z.number().int().min(0).max(40).optional().describe("Points to free and spend again (respec size)"),
+    extra_points: z.number().int().min(0).max(40).optional().describe("New points to spend, e.g. after levelling"),
+    ...gearGoal,
+    constraints: z.object({
+      res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
+      chaos_cap: z.boolean().optional(),
+      keep_spirit: z.boolean().optional().describe("Unreserved Spirit must stay >= 0 (default true)"),
+      min: z.record(z.string(), z.number()).optional().describe("Minimums on PoB outputs, e.g. {\"Life\": 3000}"),
+    }).optional(),
+    defence_tolerance_pct: z.number().min(0).max(100).optional().describe("How much Life, Energy Shield and EHP may drop, in % (default 0; 100 = ignore defences)"),
+    keep: z.array(z.number().int()).optional().describe("Node ids that must stay allocated"),
+    include_ascendancy: z.boolean().optional().describe("Also respec ascendancy points (default false)"),
+    attribute: z.enum(["str", "dex", "int"]).optional().describe("Choice for attribute nodes on new paths (default: the build's current choice)"),
+  },
+  annotations: RO,
+}, async (a) => engine.call("optimize_tree", a, { timeoutMs: 120_000 }));
 
 tool("pob_config", {
   title: "Combat configuration",

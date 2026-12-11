@@ -49,6 +49,7 @@ local function nodeBrief(node)
 		id = node.id, name = node.dn, type = node.type, stats = stats, allocated = node.alloc or false,
 		path_cost = (not node.alloc and node.path) and #node.path or nil,
 		ascendancy = node.ascendancyName, attribute_choice = node.isAttribute and true or nil,
+		weapon_set = (node.alloc and (node.allocMode or 0) ~= 0) and node.allocMode or nil,
 	}
 end
 
@@ -327,6 +328,7 @@ function M.selfcheck()
 		need(type(calcLib) == "table" and type(calcLib.canGrantedEffectSupportActiveSkill) == "function", "calcLib.canGrantedEffectSupportActiveSkill")
 		need(build.data and build.data.gems, "build.data.gems")
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
+		need(build.spec and type(build.spec.CreateUndoState) == "function" and type(build.spec.RestoreUndoState) == "function", "spec:CreateUndoState/RestoreUndoState")
 		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
 		need(type(itemLib) == "table" and type(itemLib.applyRange) == "function", "itemLib.applyRange")
 		local anyBase = type(data) == "table" and data.itemBases and next(baseIndex())
@@ -398,6 +400,25 @@ function M.summary()
 	}
 end
 
+-- Weapon set a skill group uses: per group since PoB 0.24, one active set for the whole build before
+local function groupWeaponSet(g)
+	local st = build.skillsTab
+	if st.GetSocketGroupWeaponSet then
+		local ok, set = pcall(st.GetSocketGroupWeaponSet, st, g)
+		if ok then return set end
+	end
+	return build.itemsTab.activeItemSet and build.itemsTab.activeItemSet.useSecondWeaponSet and 2 or 1
+end
+local function swapNote(slots)
+	local main = build.skillsTab.socketGroupList[build.mainSocketGroup]
+	if groupWeaponSet(main) == 2 then return nil end
+	for _, s in ipairs(slots) do
+		if tostring(s):match("Swap$") then
+			return "Weapon set 2 (" .. s .. ") is not used by the main skill, which uses weapon set 1: items there only count for skills on set 2."
+		end
+	end
+end
+
 function M.skills()
 	needBuild()
 	local out = {}
@@ -408,6 +429,7 @@ function M.skills()
 		end
 		out[#out + 1] = {
 			index = i, label = strip(g.label), slot = g.slot, enabled = g.enabled, is_main = (i == build.mainSocketGroup),
+			weapon_set = groupWeaponSet(g),
 			in_full_dps = g.includeInFullDPS or false, gems = gems, source = g.source,
 		}
 	end
@@ -477,6 +499,15 @@ function M.what_if(a)
 	end)
 end
 
+-- Respec plans are kept here so pob_apply can reproduce the exact tree (replaying node lists can route paths differently).
+local treePlans, treePlanSeq = {}, 0
+local function treeKey()
+	local ids = {}
+	for id in pairs(build.spec.allocNodes) do ids[#ids + 1] = id end
+	table.sort(ids)
+	return table.concat(ids, ",")
+end
+
 function M.apply(a)
 	needBuild()
 	local before = key(build.calcsTab.mainOutput)
@@ -495,6 +526,14 @@ function M.apply(a)
 		if not ok then restoreGems(state); error(res, 0) end
 		for _, d in ipairs(res) do done[#done + 1] = d end
 		pcall(build.skillsTab.AddUndoState, build.skillsTab)
+	end
+	if a.tree_plan then
+		local plan = treePlans[a.tree_plan]
+		if not plan then error("Unknown tree plan " .. tostring(a.tree_plan) .. " (plans last until the engine restarts: run pob_optimize_tree again)", 0) end
+		if treeKey() ~= plan.from then error("The passive tree changed since plan " .. a.tree_plan .. " was made: run pob_optimize_tree again", 0) end
+		build.spec:RestoreUndoState(plan.state)
+		build.spec:AddUndoState()
+		done[#done + 1] = "applied tree plan " .. a.tree_plan
 	end
 	if a.level then build.characterLevel = math.max(1, math.min(100, a.level)); build.characterLevelAutoMode = false; done[#done + 1] = "level " .. build.characterLevel end
 	if a.equip then
@@ -590,16 +629,30 @@ end
 -- Decide between gear options under the player's constraints, all evaluated with one combat config.
 -- Several items can be worn at once by pointing slots at temporary items, then restoring everything.
 local TMP_ID = 900000
+local OFF_HAND = { ["Weapon 1"] = "Weapon 2", ["Weapon 1 Swap"] = "Weapon 2 Swap" }
 local function withEquips(equips, fn)
-	local saved = {}
+	local it = build.itemsTab
+	local saved, set = {}, {}
 	for i, e in ipairs(equips) do
-		local slot = build.itemsTab.slots[e.slot]
-		saved[i] = { slot = slot, sel = slot.selItemId }
-		build.itemsTab.items[TMP_ID + i] = e.item
+		local slot = it.slots[e.slot]
+		saved[#saved + 1] = { slot = slot, sel = slot.selItemId }
+		it.items[TMP_ID + i] = e.item
 		slot.selItemId = TMP_ID + i
+		set[e.slot] = true
+	end
+	-- Like equipping in PoB: an off-hand that is not allowed next to the new main hand (two-handed weapon) comes off
+	for main, off in pairs(OFF_HAND) do
+		local offSlot = it.slots[off]
+		local offItem = set[main] and not set[off] and offSlot and it.items[offSlot.selItemId]
+		if offItem then
+			local itemSet = setmetatable({ [main] = { selItemId = it.slots[main].selItemId } }, { __index = it.activeItemSet })
+			local okV, valid = pcall(it.IsItemValidForSlot, it, offItem, off, itemSet)
+			if okV and not valid then saved[#saved + 1] = { slot = offSlot, sel = offSlot.selItemId }; offSlot.selItemId = 0 end
+		end
 	end
 	local ok, res = pcall(fn)
-	for i = #saved, 1, -1 do saved[i].slot.selItemId = saved[i].sel; build.itemsTab.items[TMP_ID + i] = nil end
+	for i = #saved, 1, -1 do saved[i].slot.selItemId = saved[i].sel end
+	for i = 1, #equips do it.items[TMP_ID + i] = nil end
 	if not ok then error(res, 0) end
 	return res
 end
@@ -715,6 +768,7 @@ function M.compare_gear(a)
 			objective = objective, base_value = num(b0), enemy = enemy, config = hasKeys(a.config) and a.config or nil, constraints = {
 				res_cap = c.res_cap ~= false, chaos_cap = c.chaos_cap or false, keep_spirit = c.keep_spirit ~= false, min = c.min },
 			verdict = table.concat(lines, " "), results = rows,
+			weapon_set_warning = (function() local sl = {}; for _, x in ipairs(cands) do sl[#sl + 1] = x.slot end; return swapNote(sl) end)(),
 			note = "All options were computed by Path of Building with the same config. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
 		}
 	end)
@@ -912,7 +966,7 @@ function M.rank_mods(a)
 	local ilvl, roll = a.item_level or 82, a.roll or 0.5
 	return withTemp(gearConfig(a), nil, function()
 		local ctx = gearContext(a)
-		local function calc(item) return ctx.calcFunc({ repSlotName = a.slot, repItem = item }, ctx.useFull) end
+		local function calc(item) return withEquips({ { item = item, slot = a.slot } }, function() return ctx.calcFunc({}, ctx.useFull) end) end
 		local base = calc(newItem(startRaw))
 		local b0 = base[ctx.objective] or 0
 		local tiers = affixTiers(blank, ilvl)
@@ -995,6 +1049,166 @@ function M.craft_item(a)
 		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl,
 		note = "Best tier available at this item level, rolled at 'roll' (0 = lowest, 1 = highest). Use item_text with pob_compare_gear, pob_what_if or pob_apply.",
 	}
+end
+
+-- Passive tree respec: free the points that are worth least, then spend them (and any extra points) where they are
+-- worth most, step by step on the real tree, each step computed in PoB. Greedy with lazy re-evaluation, so it is
+-- fast enough on endgame builds; it finds good respecs, not a proven optimum.
+function M.optimize_tree(a)
+	needBuild()
+	local spec = build.spec
+	local startKey, startNodes = treeKey(), {}
+	for id, node in pairs(spec.allocNodes) do startNodes[id] = node end
+	local removeN, extraN = a.remove_points or 0, a.extra_points or 0
+	if removeN + extraN <= 0 then error("Give remove_points (points to free and spend again) and/or extra_points (new points to spend)", 0) end
+	local state = spec:CreateUndoState()
+	local prevMode, prevAttr = spec.allocMode, spec.attributeIndex
+	local keep = {}
+	for _, id in ipairs(a.keep or {}) do keep[tonumber(id)] = true end
+	local function nb(node) return { id = node.id, name = node.dn, type = node.type } end
+	local ok, res = pcall(withTemp, gearConfig(a), nil, function()
+		spec.allocMode = 0
+		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
+		-- By default a respec may not cost defences: Life, Energy Shield and EHP stay within defence_tolerance_pct
+		local tol = a.defence_tolerance_pct or 0
+		local ctx0 = gearContext(a)
+		local cons = {}
+		for k, v in pairs(a.constraints or {}) do cons[k] = v end
+		cons.min = {}
+		for k, v in pairs((a.constraints or {}).min or {}) do cons.min[k] = v end
+		if tol < 100 then
+			for _, stat in ipairs({ "Life", "EnergyShield", "TotalEHP" }) do
+				local v0 = ctx0.base[stat]
+				if type(v0) == "number" and v0 > 0 and not cons.min[stat] then cons.min[stat] = v0 * (1 - tol / 100) - 0.5 end
+			end
+		end
+		a.constraints = cons
+		local ctx = gearContext(a)
+		local objective, useFull, c = ctx.objective, ctx.useFull, ctx.c
+		-- A step may not break a constraint that held at the start
+		local startBad = {}
+		for _, v in ipairs(violations(ctx.base, c)) do startBad[v.stat] = true end
+		local function worse(out)
+			for _, v in ipairs(violations(out, c)) do if not startBad[v.stat] then return true end end
+			return false
+		end
+		local t0, budget = os.clock(), a.time_budget_s or 60
+		local function timeLeft() return os.clock() - t0 < budget end
+
+		-- 1. Free points: lowest loss per point first; constraints must not get worse.
+		local freed, est = 0, {}
+		local function removable(node)
+			return node.alloc and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" and not node.isFreeAllocate
+				and not node.isMultipleChoiceOption and (node.allocMode or 0) == 0 and not keep[node.id]
+				and (a.include_ascendancy or not node.ascendancyName) and node.depends and #node.depends > 0
+		end
+		local first = true
+		while freed < removeN and timeLeft() do
+			local calc = build.calcsTab:GetMiscCalculator()
+			local b = calc({}, useFull)[objective] or 0
+			local function lossOf(node)
+				local o = { removeNodes = {} }
+				for _, dep in ipairs(node.depends) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
+				local out = calc(o, useFull)
+				if worse(out) then return math.huge end
+				return (b - (out[objective] or 0)) / #node.depends
+			end
+			local cands = {}
+			for _, node in pairs(spec.allocNodes) do
+				if removable(node) and #node.depends <= removeN - freed then cands[#cands + 1] = node end
+			end
+			if #cands == 0 then break end
+			if first then
+				for _, node in ipairs(cands) do if timeLeft() then est[node] = lossOf(node) end end
+				first = false
+			end
+			table.sort(cands, function(x, y) return (est[x] or math.huge) < (est[y] or math.huge) end)
+			-- Lazy: losses rarely drop, so re-check the few cheapest and take the best of them
+			local best, bestLoss
+			for i = 1, math.min(8, #cands) do
+				local l = lossOf(cands[i]); est[cands[i]] = l
+				if not bestLoss or l < bestLoss then best, bestLoss = cands[i], l end
+			end
+			if not best or bestLoss == math.huge then break end
+			freed = freed + #best.depends
+			spec:DeallocNode(best)
+		end
+
+		-- 2. Spend points: best gain per point, re-evaluating nodes whose path changed and the current leaders.
+		local points, used = freed + extraN, 0
+		local gains = {}
+		local function addable(node)
+			return not node.alloc and node.path and #node.path > 0 and node.type ~= "ClassStart" and node.type ~= "AscendClassStart"
+				and not node.isAttribute and not node.isMultipleChoiceOption and (a.include_ascendancy or not node.ascendancyName)
+		end
+		while used < points and timeLeft() do
+			local calc = build.calcsTab:GetMiscCalculator()
+			local base = calc({}, useFull)
+			local b = base[objective] or 0
+			local function gainOf(node)
+				local set = {}
+				for _, p in ipairs(node.path) do set[p] = true end
+				local out = calc({ addNodes = set }, useFull)
+				local g = worse(out) and -math.huge or ((out[objective] or 0) - b) / #node.path
+				gains[node] = { g = g, len = #node.path }
+				return g
+			end
+			local cands = {}
+			for _, node in pairs(spec.nodes) do
+				if addable(node) and #node.path <= points - used then cands[#cands + 1] = node end
+			end
+			table.sort(cands, function(x, y) return #x.path < #y.path end)
+			for _, node in ipairs(cands) do
+				local g = gains[node]
+				if (not g or g.len ~= #node.path) and timeLeft() then gainOf(node) end
+			end
+			table.sort(cands, function(x, y) return (gains[x] and gains[x].g or -math.huge) > (gains[y] and gains[y].g or -math.huge) end)
+			local best
+			for i = 1, #cands do
+				local g = gainOf(cands[i])
+				local nextG = cands[i + 1] and gains[cands[i + 1]] and gains[cands[i + 1]].g or -math.huge
+				if g > 0 and g >= nextG then best = cands[i]; break end
+				if i >= 12 or not timeLeft() then break end
+			end
+			if not best then
+				for _, node in ipairs(cands) do
+					if gains[node] and gains[node].g > 0 and (not best or gains[node].g > gains[best].g) then best = node end
+				end
+			end
+			if not best then break end
+			used = used + #best.path
+			spec:AllocNode(best)
+		end
+
+		local calc = build.calcsTab:GetMiscCalculator()
+		local out = calc({}, useFull)
+		local v = violations(out, c)
+		-- Net change: a node removed then taken again is not a change
+		local netRemove, netAdd = {}, {}
+		for id, node in pairs(startNodes) do if not spec.allocNodes[id] then netRemove[#netRemove + 1] = nb(node) end end
+		for id, node in pairs(spec.allocNodes) do if not startNodes[id] then netAdd[#netAdd + 1] = nb(node) end end
+		local byName = function(x, y) return tostring(x.name) < tostring(y.name) end
+		table.sort(netRemove, byName); table.sort(netAdd, byName)
+		treePlanSeq = treePlanSeq + 1
+		treePlans[treePlanSeq] = { from = startKey, state = spec:CreateUndoState() }
+		local gain = (out[objective] or 0) - ctx.b0
+		return {
+			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
+			gain_pct = ctx.b0 ~= 0 and num(gain / math.abs(ctx.b0) * 100) or nil,
+			points_freed = freed, points_spent = used, points_unspent = points - used,
+			remove = netRemove, add = netAdd, plan_id = treePlanSeq, constraints_ok = not worse(out), violations = v, changes = deltas(ctx.base, out),
+			defence_tolerance_pct = tol,
+			note = (timeLeft() and "" or "Time budget reached: the search stopped early. ") ..
+				"Greedy search computed in PoB: a good respec, not a proven optimum. Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
+				"New points count for both weapon sets; weapon set passives are left alone. " ..
+				"Nothing was changed: to apply this exact tree, call pob_apply with tree_plan = plan_id.",
+		}
+	end)
+	spec.allocMode, spec.attributeIndex = prevMode, prevAttr
+	spec:RestoreUndoState(state)
+	recalc()
+	if not ok then error(res, 0) end
+	return res
 end
 
 -- Read or change PoB's Configuration tab (charges, buffs, enemy state, boss type…).
