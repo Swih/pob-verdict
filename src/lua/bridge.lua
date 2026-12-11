@@ -163,15 +163,17 @@ local function configSet()
 	local ct = build.configTab
 	return ct.configSets and ct.configSets[ct.activeConfigSetId] or { input = ct.input, placeholder = {} }
 end
+-- Value of a config option, and whether it is the default (builds often store default values explicitly)
 local function configValue(vd)
-	local v = build.configTab.input[vd.var]
-	if v ~= nil then return v, false end
+	local def
 	if vd.type == "list" then
 		local it = vd.list and vd.list[vd.defaultIndex or 1]
-		return it and it.val, true
-	elseif vd.type == "check" then return vd.defaultState or false, true end
-	local ph = (configSet().placeholder or {})[vd.var]
-	return ph or vd.defaultState or vd.defaultPlaceholderState or 0, true
+		def = it and it.val
+	elseif vd.type == "check" then def = vd.defaultState or false
+	else def = (configSet().placeholder or {})[vd.var] or vd.defaultState or vd.defaultPlaceholderState or 0 end
+	local v = build.configTab.input[vd.var]
+	if v == nil then return def, true end
+	return v, tostring(v) == tostring(def) or (vd.type == "text" and v == "")
 end
 local function coerce(vd, val)
 	if vd.type == "check" then
@@ -1070,7 +1072,11 @@ function M.optimize_tree(a)
 	local prevMode, prevAttr = spec.allocMode, spec.attributeIndex
 	local keep = {}
 	for _, id in ipairs(a.keep or {}) do keep[tonumber(id)] = true end
-	local function nb(node) return { id = node.id, name = node.dn, type = node.type } end
+	local function nb(node)
+		local stats = {}
+		for _, line in ipairs(node.sd or {}) do stats[#stats + 1] = strip(line) end
+		return { id = node.id, name = node.dn, type = node.type, stats = #stats > 0 and stats or nil }
+	end
 	local ok, res = pcall(withTemp, gearConfig(a), nil, function()
 		spec.allocMode = 0
 		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
@@ -1433,7 +1439,7 @@ function M.config(a)
 			end
 			local label = strip(vd.label or vd.var)
 			local hay = (vd.var .. "\n" .. label .. "\n" .. section):lower()
-			if (q == "" or hay:find(q, 1, true)) and (relevant or a.include_hidden or not isDefault) and (not a.changed_only or not isDefault) then
+			if (q == "" or hay:find(q, 1, true)) and (relevant or a.include_hidden) and (not a.changed_only or not isDefault) then
 				total = total + 1
 				if #rows < limit then
 					local choices
