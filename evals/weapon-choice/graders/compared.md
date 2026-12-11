@@ -1,0 +1,4 @@
+---
+type: tool_used
+tool: mcp__plugin_pob-verdict_pob__pob_compare_gear
+---

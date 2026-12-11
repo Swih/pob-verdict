@@ -79,9 +79,20 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   assert.match(wi.results[1].error, /Unknown passive node/);
   const unchanged = await call("pob_summary");
   assert.equal(unchanged.key_stats.Life, nb.key_stats.Life, "what-if must not change the build");
+  assert.equal(unchanged.enemy.type, "Pinnacle", "the summary shows the enemy PoB computes against, even at its default");
+
+  // A what-if config applies to its base too; a scenario that moves nothing says so
+  const wc = await call("pob_what_if", { config: { enemyIsBoss: "None" }, scenarios: [{ label: "nothing", config: { enemyIsBoss: "None" } }] });
+  assert.notEqual(wc.base.CombinedDPS, unchanged.key_stats.CombinedDPS, "base computed against a normal enemy");
+  assert.equal(wc.enemy.type, "None");
+  assert.equal(wc.results[0].no_effect, true);
 
   const sug = await call("pob_suggest_nodes", { metric: "CombinedDPS", max_cost: 4, limit: 3 });
   assert.ok(sug.results.length > 0 && sug.results[0].gain > 0);
+  const sugN = await call("pob_suggest_nodes", { metric: "CombinedDPS", max_cost: 4, limit: 3, enemy: "None" });
+  assert.equal(sugN.base, wc.base.CombinedDPS, "suggest_nodes ranks under its own config");
+  const gems = await call("pob_suggest_gems", { limit: 2 });
+  assert.ok(Array.isArray(gems.current_supports), JSON.stringify(gems).slice(0, 300));
 
   const found = await call("pob_search_tree", { query: "spell damage", limit: 2 });
   const id = found.nodes[0].id;
@@ -138,6 +149,19 @@ test("compare_gear: raw DPS winner breaks a resist cap, an owned ring fixes it, 
   ] });
   assert.equal(ap.key_stats[res.objective], b.best_fix.objective_value, "compare_gear must predict exactly what equipping gives");
   assert.equal(ap.key_stats.ColdResist, 75);
+
+  // An owned ring given without a slot is tried in both ring slots: Ring 1 holds the life the player needs
+  const ring1 = await call("pob_apply", { equip: [
+    { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n20% increased Spell Damage" },
+    { item_text: "Rarity: RARE\nBig Ring\nRuby Ring\n+300 to maximum Life", slot: "Ring 1" },
+  ] });
+  const two = await call("pob_compare_gear", {
+    candidates: [{ label: "Wand B", item_text: "Rarity: RARE\nWand B\nWithered Wand\n120% increased Spell Damage\n-40% to Cold Resistance" }],
+    owned: [{ label: "Cold ring", item_text: "Rarity: RARE\nCold Ring\nSapphire Ring\n+45% to Cold Resistance" }],
+    constraints: { min: { Life: ring1.key_stats.Life } },
+  });
+  assert.equal(two.results[0].best_fix?.with_slot, "Ring 2", JSON.stringify(two.results[0]));
+  assert.match(two.verdict, /together with Cold ring in Ring 2/);
 });
 
 test("config, gems and build comparison: predictions match real changes, failures leave the build intact", async () => {
@@ -227,6 +251,11 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.ok(!rm.error, rm.error);
   assert.ok(rm.mod_groups > 5 && rm.results[0].gain > 0, JSON.stringify(rm).slice(0, 300));
   assert.match(rm.tested_on, /current item: Old Wand/);
+  // The wand's own spell damage mod is replaced by a better tier, not stacked with it
+  const rmAll = await call("pob_rank_mods", { slot: "Weapon 1", limit: 60 });
+  const sd = rmAll.results.find((r) => /increased Spell Damage$/.test(r.text));
+  assert.equal(sd?.replaces, "20% increased Spell Damage", JSON.stringify(sd));
+  assert.equal(rmAll.current_affixes.prefixes, 1);
 
   const ids = rm.results.slice(0, 2).map((r) => r.id);
   const crafted = await call("pob_craft_item", { base: "Withered Wand", mods: ids, roll: 1, name: "Ideal Wand" });
@@ -280,16 +309,34 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.ok(!ex.error, ex.error);
   assert.ok(ex.points_spent === 6 && ex.gain > 0 && ex.add.length === 6, JSON.stringify(ex).slice(0, 400));
   assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats);
+  // The plan replays exactly in a what-if, alone or chained through its own nodes, and with a gem on top
+  const wp = await call("pob_what_if", { scenarios: [
+    { label: "plan", tree_plan: ex.plan_id },
+    { label: "same nodes", allocate: ex.add.map((n) => n.id) },
+    { label: "plan + gem", tree_plan: ex.plan_id, gems: [{ group: 1, add: "Fire Penetration II" }] },
+  ] });
+  assert.equal(wp.results[0].changes[ex.objective].after, ex.after);
+  assert.equal(wp.results[0].passive_points, 6);
+  assert.equal(wp.results[1].passive_points, 6, "allocating the plan's nodes in a list costs the same points");
+  assert.ok(wp.results[2].changes[ex.objective].after > ex.after);
   const ap = await call("pob_apply", { tree_plan: ex.plan_id });
   assert.equal(ap.key_stats[ex.objective], ex.after);
   assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
   assert.ok(!rs.error && rs.after >= rs.before, JSON.stringify(rs).slice(0, 400));
+  // A defensive respec reports the damage it protects, and never takes an avoided node
+  const def = await call("pob_optimize_tree", { remove_points: 3, objective: "EnergyShield" });
+  assert.ok(!def.error && def.protected?.stat === "CombinedDPS" && def.after >= def.before, JSON.stringify(def).slice(0, 400));
+  if (def.add.length) {
+    const avoided = await call("pob_optimize_tree", { remove_points: 3, objective: "EnergyShield", avoid: def.add.map((n) => n.id) });
+    assert.ok(!avoided.add.some((n) => def.add.some((d) => d.id === n.id)), JSON.stringify(avoided.add));
+  }
   assert.match((await call("pob_optimize_tree", {})).error, /remove_points/);
 
-  // Explanations come from PoB's Calcs tab, for the main skill
+  // Explanations come from PoB's Calcs tab, for the main skill, enemy side included
   const dps = await call("pob_explain", { stat: "TotalDPS" });
   assert.ok(!dps.error && dps.formula.length >= 2 && dps.related_outputs.AverageHit > 0, JSON.stringify(dps).slice(0, 400));
+  assert.ok(dps.effective_multipliers?.[0]?.type === "Fire" && dps.enemy?.type, JSON.stringify(dps.effective_multipliers));
   assert.equal(dps.value, (await call("pob_summary")).key_stats.TotalDPS);
   const life = await call("pob_explain", { stat: "Life" });
   assert.ok(life.modifiers.some((m) => m.type === "BASE" && m.value > 0), JSON.stringify(life).slice(0, 400));

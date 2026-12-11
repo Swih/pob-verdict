@@ -10,14 +10,14 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
 const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by the player's own PoB install.
 Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, then pob_summary.
 - Every number must come from these tools; PoB is the reference. Never invent or estimate a number.
-- DPS depends on PoB's config: pob_config changed_only shows what the build assumes. Compare options under the same objective, enemy and config.
+- DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config.
 - pob_explain shows PoB's own formula and the modifiers behind any stat, with their source: use it to explain before recommending.
 - Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first.
 - Gains do not add up: test the final combination in one pob_what_if scenario before quoting it.
@@ -63,9 +63,10 @@ const gemChange = z.object({
 }).describe("One gem change: {group, replace, with} | {group, add} | {group, remove} | {group, gem, level?, quality?, enabled?}");
 const scenario = z.object({
   label: z.string().optional().describe("Short name shown in the result"),
-  allocate: z.array(z.number().int()).optional().describe("Passive node ids to add (the path to them is added too)"),
+  allocate: z.array(z.number().int()).optional().describe("Passive node ids to add (paths are added too, nearest node first, so a path can go through another listed node); the result's passive_points is the total cost"),
   deallocate: z.array(z.number().int()).optional().describe("Allocated node ids to remove (nodes that depend on them go too)"),
   equip: z.union([equipItem, z.array(equipItem).max(10)]).optional().describe("One item, or several (e.g. a two-handed weapon and the ring that keeps resistances capped)"),
+  tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree: this exact passive tree (combine it with gems or items)"),
   gems: z.array(gemChange).max(10).optional().describe("Gem changes for this scenario"),
   config: configMap.optional().describe("Config changes for this scenario only"),
 });
@@ -155,19 +156,20 @@ tool("pob_get_items", {
 
 tool("pob_search_tree", {
   title: "Search the passive tree",
-  description: "Finds passive nodes by name or stat text (e.g. 'life', 'critical', 'Raw Power'). Returns ids, stats and the point cost to reach unallocated nodes, cheapest first.",
+  description: "Finds passive nodes by name or stat text (e.g. 'life', 'critical', 'Raw Power'), or lists the allocated tree (allocated_only). Returns ids, stats and the point cost to reach unallocated nodes, cheapest first. 'conditional' marks stats that depend on a config condition.",
   inputSchema: {
     query: z.string().describe("Case-insensitive text matched against node names and stat lines"),
     type: z.enum(["Normal", "Notable", "Keystone", "Socket"]).optional(),
     include_allocated: z.boolean().optional(),
-    limit: z.number().int().min(1).max(100).optional(),
+    allocated_only: z.boolean().optional().describe("Only the allocated nodes (with query \"\" this lists the whole current tree)"),
+    limit: z.number().int().min(1).max(300).optional(),
   },
   annotations: RO,
 }, async (a) => engine.call("search_tree", a));
 
 tool("pob_what_if", {
   title: "Compare changes without applying them",
-  description: "Evaluates up to 25 scenarios against the current build with PoB's calculator and returns only the stats that change. A scenario can combine passives to add or remove, an item to equip, gem changes and config changes. Nothing is modified. Use this to compare options before pob_apply.",
+  description: "Evaluates up to 25 scenarios against the current build with PoB's calculator and returns only the stats that change. A scenario can combine passives to add or remove, a respec plan, items to equip, gem changes and config changes: test a full plan as one scenario. Nothing is modified. Use this to compare options before pob_apply.",
   inputSchema: {
     scenarios: z.array(scenario).min(1).max(25),
     full_dps: z.boolean().optional().describe("Also compute Full DPS (all skills); slower"),
@@ -215,10 +217,12 @@ tool("pob_compare_gear", {
 
 tool("pob_suggest_nodes", {
   title: "Best passive points",
-  description: "Ranks reachable passive nodes by gain per point for one stat, by actually computing each path in PoB. Read-only.",
+  description: "Ranks reachable passive nodes by gain per point for one stat, by actually computing each path in PoB. The gain covers the whole path ('via' lists the other nodes on it). Read-only.",
   inputSchema: {
     metric: z.string().optional().describe("PoB output name: CombinedDPS (default), FullDPS, Life, EnergyShield, TotalEHP, Mana, Spirit, Armour, Evasion…"),
     max_cost: z.number().int().min(1).max(10).optional().describe("Max points to reach a node (default 5)"),
+    enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Rank against this enemy; default: the build's own config"),
+    config: configMap.optional().describe("Config used for the ranking, e.g. {\"conditionEnemyShocked\": false}"),
     notables_only: z.boolean().optional(),
     include_ascendancy: z.boolean().optional(),
     limit: z.number().int().min(1).max(30).optional(),
@@ -309,6 +313,8 @@ tool("pob_optimize_tree", {
     }).optional(),
     defence_tolerance_pct: z.number().min(0).max(100).optional().describe("How much Life, Energy Shield and EHP may drop, in % (default 0; 100 = ignore defences)"),
     keep: z.array(z.number().int()).optional().describe("Node ids that must stay allocated"),
+    avoid: z.array(z.number().int()).optional().describe("Node ids never to take (e.g. a keystone the player does not want)"),
+    protect: z.string().optional().describe("PoB output to keep as high as possible between equal choices (default with a defensive objective: CombinedDPS)"),
     include_ascendancy: z.boolean().optional().describe("Also respec ascendancy points (default false)"),
     attribute: z.enum(["str", "dex", "int"]).optional().describe("Choice for attribute nodes on new paths (default: the build's current choice)"),
   },

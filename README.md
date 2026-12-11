@@ -107,19 +107,19 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 |---|---|
 | `pob_load_build` | Load a PoB code, a pobb.in / pastebin / rentry link, a `.xml` file or raw XML |
 | `pob_new_build` | Start from a class, ascendancy and level |
-| `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, active config |
+| `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, the enemy the numbers are computed against, and the config options you changed |
 | `pob_get_skills` / `pob_get_items` | Skill groups and gems, equipped items |
 | `pob_config` | Read the combat config (what the DPS assumes), find options, change them |
-| `pob_search_tree` | Find passives by name or stat, with their point cost |
+| `pob_search_tree` | Find passives by name or stat, with their point cost, or list your allocated tree |
 | `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap |
-| `pob_what_if` | Compare up to 25 changes without applying them: passives, an item, gems, config, or any mix |
-| `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB |
-| `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances…) and every modifier behind it, with its source (passive, item, gem, config) |
-| `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB |
-| `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP. Returns a plan to apply with `pob_apply tree_plan` |
+| `pob_what_if` | Compare up to 25 changes without applying them: passives, a respec plan, items, gems, config, or any mix in one scenario |
+| `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB, and what each support already there is worth |
+| `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances…), every modifier behind it with its source (passive, item, gem, config), and for DPS the enemy side (resistance, penetration, shock) |
+| `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB, flagging stats that depend on a condition |
+| `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP; a defensive respec keeps as much damage as it can. Returns a plan to test with `pob_what_if` or apply with `pob_apply tree_plan` |
 | `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level |
 | `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints |
-| `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot |
+| `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it |
 | `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade |
 | `pob_compare_builds` | Compare your build with another: stats, passives, items, gems, config |
 | `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill or level. All or nothing: if one change fails, the build is left as it was |
@@ -182,7 +182,16 @@ npm run canary                              # run the suite against the newest P
 node scripts/pob-canary.mjs --ref dev       # ... or against PoB's dev branch
 ```
 
-`pob-compat.json` lists the PoB versions the suite has passed on. Issues and pull requests are welcome.
+`pob-compat.json` lists the PoB versions the suite has passed on.
+
+`evals/` holds min-max tasks for an AI assistant (support gem, weapon choice under resistance caps, real boss DPS, crit, defensive respec, combined plan), on a fixed level 90 build, with answers computed by Path of Building. Run them with the real server:
+
+```powershell
+claude plugin eval . --mocks off --allow-tools "mcp__plugin_pob-verdict_pob__*" --trust-plugin --no-publish
+node evals/pob-cli.mjs pob_suggest_gems '{"limit":5}'   # call one tool from the shell on the eval build
+```
+
+Issues and pull requests are welcome.
 
 ## Credits and license
 
