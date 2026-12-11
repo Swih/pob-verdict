@@ -1809,6 +1809,7 @@ function M.rank_mods(a)
 		-- Affixes already on the item, recognised by mod group
 		-- An affix with two lines (hybrid) counts once
 		local used, unknown, counted = { Prefix = 0, Suffix = 0 }, {}, {}
+		local present = {} -- affixes on the item: { kind, lines }, one per mod group
 		if not onEmpty then
 			for _, e in ipairs(cur.explicitModLines or {}) do
 				local s, kind, group = modSig(e.line), nil, nil
@@ -1817,9 +1818,24 @@ function M.rank_mods(a)
 					if kind then break end
 				end
 				if kind and used[kind] then
-					if not counted[group] then counted[group] = true; used[kind] = used[kind] + 1 end
+					if not counted[group] then
+						counted[group] = { kind = kind, lines = {} }
+						present[#present + 1] = counted[group]
+						used[kind] = used[kind] + 1
+					end
+					table.insert(counted[group].lines, e.line)
 				else unknown[#unknown + 1] = strip(e.line) end
 			end
+		end
+		-- Without one affix of the item: the raw text, and what the item is worth without it
+		local function without(aff)
+			local item = newItem(startRaw)
+			local drop = {}
+			for _, l in ipairs(aff.lines) do drop[l] = true end
+			local keep = {}
+			for _, e in ipairs(item.explicitModLines) do if not drop[e.line] then keep[#keep + 1] = e end end
+			item.explicitModLines = keep
+			return newItem(item:BuildRaw()):BuildRaw()
 		end
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
 		for _, g in ipairs(tiers) do
@@ -1846,15 +1862,61 @@ function M.rank_mods(a)
 		table.sort(rows, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.id < y.id end)
 		local out = {}
 		for i = 1, math.min(a.limit or 15, #rows) do out[i] = rows[i] end
+		-- An affix with no free slot: what it gives in place of the weakest affix of its type on the item,
+		-- among those whose removal breaks no constraint (resistance caps, minimums) that holds now
+		local startBad = {}
+		for _, v in ipairs(violations(base, ctx.c)) do startBad[v.stat] = v.value or 0 end
+		local function breaks(o)
+			local list = {}
+			for _, v in ipairs(violations(o, ctx.c)) do
+				if not startBad[v.stat] or (v.value or 0) < startBad[v.stat] - 1e-6 then list[#list + 1] = v.text end
+			end
+			return list
+		end
+		local weakest = {}
+		for _, r in ipairs(out) do
+			if r.no_free_affix and weakest[r.type] == nil then
+				local best, bestAny
+				for _, aff in ipairs(present) do
+					if aff.kind == r.type then
+						local okW, o = pcall(calc, newItem(without(aff)))
+						if okW then
+							aff.loss = b0 - (o[ctx.objective] or 0)
+							aff.breaks = breaks(o)
+							if #aff.breaks == 0 and (not best or aff.loss < best.loss) then best = aff end
+							if not bestAny or aff.loss < bestAny.loss then bestAny = aff end
+						end
+					end
+				end
+				weakest[r.type] = best or bestAny or false
+			end
+		end
+		for _, r in ipairs(out) do
+			local w = r.no_free_affix and weakest[r.type]
+			if w then
+				local g
+				for _, t in ipairs(tiers) do if t.id == r.id then g = t; break end end
+				local okR, o = pcall(function() return calc((withMod(without(w), modLines(g.mod, roll), g.mod.modTags))) end)
+				if okR then
+					local gain = (o[ctx.objective] or 0) - b0
+					r.instead_of_weakest = { drops = table.concat(w.lines, " / "), drop_loss_pct = b0 ~= 0 and num(-w.loss / math.abs(b0) * 100) or nil,
+						gain = num(gain), gain_pct = b0 ~= 0 and num(gain / math.abs(b0) * 100) or nil,
+						breaks = #w.breaks > 0 and w.breaks or nil }
+				end
+			end
+		end
+		local tooMany = (used.Prefix > 3 or used.Suffix > 3) and string.format(
+			"The item has %d prefixes and %d suffixes from this base's affix pool, more than a rare can have: one line probably comes from elsewhere (an essence, a desecrated mod, an edit in PoB). Ask the player which.", used.Prefix, used.Suffix) or nil
 		return {
 			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base" or ("current item: " .. tostring(cur.title or cur.name)),
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
 			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = #unknown > 0 and unknown or nil } or nil,
+			too_many_affixes = tooMany,
 			corrupted = (not onEmpty and cur and cur.corrupted) and "The current item is corrupted: its affixes cannot be changed by crafting. These gains are for a new item of this base with the same affixes." or nil,
 			unique = (not onEmpty and cur and cur.rarity == "UNIQUE") and "The current item is a unique: no affix can be added to it in the game. These gains are for a rare of the same base with the unique's modifiers, which does not exist: use on = \"empty\" to rank affixes for a rare of this base." or nil,
 			note = (evaluated < #tiers and "Time budget reached. " or "") ..
 				"Each line is the best tier of one mod group, added on its own; when the item already has a mod of that group, the new tier replaces it ('replaces'). " ..
-				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first. current_affixes.unrecognised lists lines not in this base's affix pool at this item level (a desecrated, essence or invented line): they are not counted as prefix or suffix. " ..
+				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first: instead_of_weakest is the gain once the affix of that type worth least for this build (drops, drop_loss_pct) is replaced by it, chosen among the affixes whose removal keeps the constraints ('breaks' lists them when every one breaks some). current_affixes.unrecognised lists lines not in this base's affix pool at this item level (a desecrated, essence or invented line): they are not counted as prefix or suffix. " ..
 				"Gains are for this objective; 'changes' shows every key stat it moves (resistances, life…). Build the item with pob_craft_item.",
 		}
 	end)

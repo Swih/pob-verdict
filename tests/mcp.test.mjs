@@ -351,6 +351,14 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   const ap = await call("pob_apply", { equip: { unique: top.name, slot: "Weapon 1" } });
   assert.equal(ap.key_stats[ru.objective], top.objective_value, "rank_uniques must predict exactly what equipping gives");
   assert.match((await call("pob_apply", { equip: { unique: "No Such Unique" } })).error, /Unknown unique/);
+  // A ring with 3 prefixes: a prefix ranked for it says what it gives in place of the weakest one
+  const ring = await call("pob_craft_item", { base: "Iron Ring", mods: ["to maximum Life", "to maximum Mana", "to Accuracy Rating"] });
+  assert.ok(!ring.error && ring.prefixes.length === 3, ring.error || JSON.stringify(ring.prefixes));
+  assert.ok(!(await call("pob_apply", { equip: { item_text: ring.item_text, slot: "Ring 1" } })).error);
+  const rr = await call("pob_rank_mods", { slot: "Ring 1", objective: "Life", limit: 40 });
+  const full = rr.results.filter((r) => r.no_free_affix);
+  assert.ok(full.length > 0 && full.every((r) => r.type === "Prefix" && r.instead_of_weakest), JSON.stringify(full).slice(0, 400));
+  assert.ok(!/maximum Life/.test(full[0].instead_of_weakest.drops), "the Life prefix is not the weakest for a Life objective");
 });
 
 test("passive respec and two-handed weapons: plans match real changes, the build stays intact", async () => {
