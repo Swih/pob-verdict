@@ -551,6 +551,17 @@ test("more skill groups than skill slots: the summary says so, and a group can b
   const wi = await call("pob_what_if", { scenarios: [{ label: "off", gems: [{ group: 2, enabled: false }] }, { label: "main", gems: [{ group: 1, enabled: false }] }] });
   assert.ok(!wi.results[0].error, wi.results[0].error);
   assert.match(wi.results[1].error ?? "", /main skill/);
+  // A forced enemy state hides what a group turned off was doing
+  const forced = await call("pob_what_if", { config: { conditionEnemyShocked: true }, scenarios: [{ gems: [{ group: 3, enabled: false }] }] });
+  assert.match((forced.results[0].forced_by_config ?? []).join(" "), /Group 3 can make the enemy Shocked/, JSON.stringify(forced.results[0]).slice(0, 300));
+  // Against a boss, supports that need enemies to die come after the others
+  const sg = await call("pob_suggest_gems", { group: 1, limit: 30 });
+  assert.ok(!sg.error, sg.error);
+  const firstKill = sg.results.findIndex((r) => r.needs_kills);
+  if (firstKill >= 0) {
+    assert.ok(sg.results.slice(firstKill).every((r) => r.needs_kills), sg.results.map((r) => r.name).join(", "));
+    assert.match(sg.kills_note ?? "", /listed last/);
+  }
   assert.deepEqual((await call("pob_summary")).key_stats, sum.key_stats, "group toggles changed the build");
   const sk = await call("pob_get_skills");
   const groups = Array.isArray(sk) ? sk : sk.groups;

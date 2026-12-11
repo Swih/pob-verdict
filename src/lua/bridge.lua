@@ -525,6 +525,39 @@ local AILMENT_SOURCES = {
 	Frozen = { "freeze", "FreezeChance", "FreezeChanceOnHit", "FreezeChanceOnCrit" }, Poisoned = { "poison", "PoisonChance", "PoisonChanceOnHit", "PoisonChanceOnCrit" },
 	Bleeding = { "bleed", "BleedChance", "BleedChanceOnHit", "BleedChanceOnCrit" },
 }
+-- Groups a scenario turns off (or changes a gem of) that can cause a state the config forces on the enemy:
+-- PoB keeps the state without them, so turning them off looks free
+local function forcedStates(gems)
+	local conds = {}
+	for k, val in pairs(build.configTab.input or {}) do
+		if type(k) == "string" and val == true and AILMENT_SOURCES[k:match("^conditionEnemy(.+)$") or ""] then conds[#conds + 1] = k:sub(15) end
+	end
+	if #conds == 0 then return nil end
+	table.sort(conds)
+	local out, done = {}, {}
+	for _, e in ipairs(gems or {}) do
+		local gi = tonumber(e.group)
+		local g = gi and build.skillsTab.socketGroupList[gi]
+		if g and e.enabled == false and not done[gi] then
+			done[gi] = true
+			local can = {}
+			for ai = 1, math.min(3, #(g.displaySkillList or {})) do
+				local ok, env = pcall(calcsEnvFor, gi, ai)
+				local o = ok and env and env.player and env.player.output
+				for _, c in ipairs(conds) do
+					local src = AILMENT_SOURCES[c]
+					for _, t in ipairs(o and { o, o.MainHand or false, o.OffHand or false } or {}) do
+						if type(t) == "table" then for i = 2, #src do if (tonumber(t[src[i]]) or 0) > 0 then can[c] = true end end end
+					end
+				end
+			end
+			for _, c in ipairs(conds) do
+				if can[c] then out[#out + 1] = string.format("Group %d can make the enemy %s, but the config forces %s: PoB keeps it without this group. Pass config {\"conditionEnemy%s\": false} to the whole pob_what_if call (base and scenarios) to see what the group's %s is worth.", gi, c, c, c, AILMENT_SOURCES[c][1]) end
+			end
+		end
+	end
+	return #out > 0 and out or nil
+end
 local function assumptionChecks(o, enemy)
 	local checks = {}
 	-- Attacks keep these per weapon (MainHand / OffHand)
@@ -618,6 +651,20 @@ local function assumptionChecks(o, enemy)
 			end
 		end
 	end
+	-- Blind has no chance in PoB's output: it is a modifier (BlindChance) on the player or on one of its skills
+	for _, cond in ipairs(enemy.conditions or {}) do
+		if cond == "Blinded" then
+			local env = build.calcsTab.mainEnv
+			local any = false
+			for _, sk in ipairs(env and env.player and env.player.activeSkillList or {}) do
+				local ok, v = pcall(function() return sk.skillModList:Sum("BASE", sk.skillCfg, "BlindChance") end)
+				if ok and (v or 0) > 0 then any = true; break end
+			end
+			if env and env.player and not any then
+				checks[#checks + 1] = "The config says the enemy is Blinded, but no skill in the build has a chance to Blind (PoB's BlindChance is 0 everywhere). Unless an ally or something PoB does not model blinds it, the damage and defences that need it are not real: compare with config {\"conditionEnemyBlinded\": false}."
+			end
+		end
+	end
 	local custom = customModText()
 	if custom:find("%S") then
 		local lines = {}
@@ -647,7 +694,9 @@ local function assumptionChecks(o, enemy)
 	end
 	local input = build.configTab.input
 	if input.enemyDistance == nil and type(dmgOut.MainHand) == "table" then
-		checks[#checks + 1] = "PoB assumes the enemy is 2 m away (enemyDistance is not set). Attacks lose accuracy with distance, and some modifiers need the enemy close or far: set config enemyDistance to the distance the player fights at (10 = 1 m) before trusting hit chance and 'within N m' gains."
+		local okD, vd = pcall(findVar, "enemyDistance")
+		local dist = okD and vd and tonumber((configValue(vd))) or 20
+		checks[#checks + 1] = string.format("PoB assumes the enemy is %s m away (enemyDistance is not set: PoB uses %d). Attacks lose accuracy with distance, and some modifiers need the enemy close or far: set config enemyDistance to the distance the player fights at (10 = 1 m) before trusting hit chance and 'within N m' gains.", string.format("%g", dist / 10), dist)
 	end
 	-- An ailment's effect typed in by hand replaces what PoB computes from the build
 	local metric = (o.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS"
@@ -858,6 +907,13 @@ function M.selfcheck()
 			and type(build.skillsTab.ProcessGemLevel) == "function", "skillsTab gem handling")
 		need(type(calcLib) == "table" and type(calcLib.canGrantedEffectSupportActiveSkill) == "function", "calcLib.canGrantedEffectSupportActiveSkill")
 		need(build.data and build.data.gems, "build.data.gems")
+		do
+			-- Blind chance is the BlindChance modifier (summary checks a config that blinds the enemy against it)
+			local ok, list = pcall(function() return modLib.parseMod("25% chance to Blind Enemies on hit") end)
+			need(ok and type(list) == "table" and list[1] and list[1].name == "BlindChance", "modifier BlindChance")
+			local okB, vd = pcall(findVar, "enemyIsBoss")
+			need(okB and vd and configValue(vd) ~= nil, "config enemyIsBoss (supports that need kills against a boss)")
+		end
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
 		need(build.spec and type(build.spec.CreateUndoState) == "function" and type(build.spec.RestoreUndoState) == "function", "spec:CreateUndoState/RestoreUndoState")
 		need(build.calcsTab.calcs and type(build.calcsTab.calcs.buildOutput) == "function", "calcs.buildOutput (Calcs tab pass)")
@@ -1350,6 +1406,7 @@ function M.what_if(a)
 					points_refunded = freed > 0 and freed or nil, over_budget = overBudget,
 					nodes_added = addedNames and #addedNames > 0 and addedNames or nil, nodes_removed = #removedNames > 0 and removedNames or nil,
 					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
+					forced_by_config = sc.gems and forcedStates(sc.gems) or nil,
 					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
 						and "The option is applied, but nothing PoB counts changed at this value: either nothing in this build depends on it (charges with no modifier per charge), or it matters only past a threshold (enemyDistance changes hit chance only at longer range): try other values"
 						or not d and "The changes cancel out or touch nothing PoB counts (a node can also need a condition the config turns off)") or nil }
@@ -2871,7 +2928,30 @@ function M.optimize_tree(a)
 		local keystones, keystonesOut = {}, {}
 		for _, n in ipairs(netAdd) do if n.type == "Keystone" then keystones[#keystones + 1] = n.name end end
 		for _, n in ipairs(netRemove) do if n.type == "Keystone" then keystonesOut[#keystonesOut + 1] = n.name end end
+		-- What the plan's value rests on: added nodes whose bonus needs a config option, and removed nodes that cause an
+		-- enemy state the config does not set (PoB gives that state no value, so the search frees them for nothing)
+		local dependsOn = {}
+		for _, n in ipairs(netAdd) do
+			local opts = {}
+			for _, cnd in ipairs(n.conditions or {}) do
+				if cnd.met then opts[#opts + 1] = tostring(cnd.option or cnd.condition) .. (cnd.assumed and " (PoB's default, not set by the player)" or "") end
+			end
+			if #opts > 0 then dependsOn[#dependsOn + 1] = string.format("added %s (%d) counts only with %s", tostring(n.name), n.id, table.concat(opts, ", ")) end
+		end
+		local stateOf = { BlindChance = "Blinded" }
+		for st, src in pairs(AILMENT_SOURCES) do for i = 2, #src do stateOf[src[i]] = st end end
+		for _, n in ipairs(netRemove) do
+			local node = spec.nodes[n.id]
+			local states = {}
+			for _, m in ipairs(node and node.modList or {}) do
+				local st = stateOf[m.name]
+				if st and not build.configTab.input["conditionEnemy" .. st] and not states[st] then states[st] = true; states[#states + 1] = st end
+			end
+			if #states > 0 then dependsOn[#dependsOn + 1] = string.format("removed %s (%d) makes the enemy %s, which PoB values only when the config says so: measure with config %s before accepting",
+				tostring(n.name), n.id, table.concat(states, ", "), "conditionEnemy" .. states[1] .. " true") end
+		end
 		return {
+			depends_on_config = #dependsOn > 0 and dependsOn or nil,
 			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
 			gain_pct = ctx.b0 ~= 0 and num(gain / math.abs(ctx.b0) * 100) or nil,
 			points_freed = freed, points_spent = used + allocCost, polish_swaps = swaps > 0 and swaps or nil, points_unspent = math.max(0, points - used), net_removed = #netRemove, net_added = #netAdd,
@@ -3269,6 +3349,14 @@ end
 -- Rank every support gem that can support a skill group, by computing each one in PoB (like PoB's own
 -- 'sort gems by DPS' dropdown), either in a new socket or in place of an existing support.
 -- What a support's modifiers depend on (Ferocity: a Frenzy Charge to consume), read from its stat map
+-- A support whose effect needs enemies to die or corpses (an explosion on death, a charge on kill): nothing against a single boss
+local function needsKills(ge)
+	local d = type(ge.description) == "string" and ge.description:lower() or ""
+	for _, w in ipairs({ "kill", "kills", "killed", "killing", "die", "dies", "death", "slain", "corpse", "corpses" }) do
+		if d:find("%f[%a]" .. w .. "%f[%A]") then return true end
+	end
+	return false
+end
 local function gemNeeds(ge)
 	local mods = {}
 	local function take(map)
@@ -3318,11 +3406,22 @@ function M.suggest_gems(a)
 	return withTemp(a.config, nil, function()
 		local calcFunc = build.calcsTab:GetMiscCalculator()
 		local base0 = calcFunc({}, true)
-		local metric = a.metric
+		local metric, metricNote = a.metric, nil
 		if not metric then
-			if (base0.FullDPS or 0) > 0 and g.includeInFullDPS then metric = "FullDPS"
+			-- A group outside Full DPS (a buff, an aura, a mark) is worth what it does for the skills in it
+			if (base0.FullDPS or 0) > 0 then
+				metric = "FullDPS"
+				if not g.includeInFullDPS then metricNote = "Group " .. tostring(gi) .. " is not in Full DPS: its supports are ranked by what they change in the Full DPS of the skills that are (a buff, an aura, a mark). Set metric for another stat." end
 			elseif gi == build.mainSocketGroup then metric = "CombinedDPS"
-			else error("Group #" .. tostring(gi) .. " is not the main skill and not in Full DPS: set metric, or make it the main skill with pob_apply", 0) end
+			else error("Group #" .. tostring(gi) .. " is not the main skill and the build has no Full DPS: set metric, or make it the main skill with pob_apply", 0) end
+		end
+		local enemyType = configValue(findVar("enemyIsBoss"))
+		local vsBoss = enemyType ~= nil and enemyType ~= "None"
+		-- PoE2 skill gems hold at most 5 supports
+		local supports = 0
+		for _, gem in ipairs(g.gemList or {}) do
+			local ge = gem.gemData and gem.gemData.grantedEffect
+			if ge and ge.support and gem.enabled ~= false then supports = supports + 1 end
 		end
 		local useFull = metric == "FullDPS"
 		local base = useFull and base0 or calcFunc({}, false)
@@ -3375,6 +3474,7 @@ function M.suggest_gems(a)
 					lineage = gd.grantedEffect.isLineage or nil, used_in_another_group = usedElsewhere[gd.name] or nil,
 					level = inst.level ~= 1 and inst.level or nil, changes = deltas(base, out), seconds_of_casting = ms and ms.seconds_of_casting or nil, gd = gd,
 					needs = gemNeeds(gd.grantedEffect), description = type(gd.grantedEffect.description) == "string" and gd.grantedEffect.description or nil,
+					needs_kills = needsKills(gd.grantedEffect) or nil,
 				}
 			end
 		end
@@ -3404,7 +3504,14 @@ function M.suggest_gems(a)
 		local positive, noGain = {}, 0
 		for _, r in ipairs(rows) do if (r.gain or 0) > 1e-9 * math.max(1, math.abs(b0)) then positive[#positive + 1] = r else noGain = noGain + 1 end end
 		rows = positive
-		table.sort(rows, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.name < y.name end)
+		-- Against a boss, supports that need enemies to die go last: PoB counts their effect, a single boss gives none
+		local killNames = {}
+		table.sort(rows, function(x, y)
+			if vsBoss and (x.needs_kills or false) ~= (y.needs_kills or false) then return not x.needs_kills end
+			if x.gain ~= y.gain then return x.gain > y.gain end
+			return x.name < y.name
+		end)
+		for _, r in ipairs(rows) do if r.needs_kills then killNames[#killNames + 1] = r.name end end
 		-- A support worth nothing frees its socket: the best pair is the top gem added plus another in its place
 		local combo
 		if not replaceIdx and #rows >= 2 then
@@ -3447,7 +3554,10 @@ function M.suggest_gems(a)
 		return {
 			group = gi, mode = replaceIdx and ("replace " .. gemName(g.gemList[replaceIdx])) or "add a support", metric = metric, base = num(b0), enemy = enemyInfo(),
 			candidates = #cands, evaluated = evaluated, results = out, current_supports = current, best_with_useless_support_replaced = combo,
-			no_gain = noGain > 0 and noGain or nil,
+			no_gain = noGain > 0 and noGain or nil, metric_note = metricNote,
+			group_full = (not replaceIdx and supports >= 5) and string.format("Group %d already holds %d supports, the most a skill gem can have: an added support needs a socket it does not have. Use replace, or read best_with_useless_support_replaced.", gi, supports) or nil,
+			kills_note = #killNames > 0 and string.format("%s need enemies to die (or corpses): PoB counts their effect%s.", table.concat(killNames, ", "),
+				vsBoss and ", but a single boss gives none, so they are listed last" or "; it is real only when enemies die in numbers (maps)") or nil,
 			verdict = #rows == 0 and string.format("No support gem raises %s for this skill: %d were tested in its group. Supports help damage, speed or ailments; for %s look at gear, passives or another skill.", metric, evaluated, metric) or nil,
 			also_groups = #also > 0 and a.also_groups or nil, twin_groups = #twins > 0 and twins or nil,
 			twin_note = #twins > 0 and ("Group(s) " .. table.concat(twins, ", ") .. " have the same gems (often another part of the same skill, counted in Full DPS). These numbers change group " .. gi .. " only: pass also_groups to make the same change there too.") or nil,
@@ -3638,7 +3748,7 @@ function M.compare_builds(a)
 		items = items, skill_groups = { only_in_current = groupDiff(A.groups, B.groups), only_in_other = groupDiff(B.groups, A.groups),
 			gem_levels = #gemLevels > 0 and gemLevels or nil },
 		config = config,
-		note = "Each build is computed with its own config: differences in 'config' can explain part of the DPS gap. " ..
+		note = "In 'stats', diff = other - current: positive when the other build has more. Each build is computed with its own config: differences in 'config' can explain part of the DPS gap. " ..
 			"items: line differences between the two items in each slot, the other build's item text (usable in pob_what_if equip) and what it is worth in the current build (other_item_worth_pct, " .. metric .. ", current config). " ..
 			"passives: worth_pct is what one notable is worth in the current build (" .. metric .. "): the gain from adding one of the other build's, the loss from removing one of yours; other_tree_worth_pct is the other build's whole tree in the current build (ascendancy included when it is the same); other_node_ids can go to pob_what_if allocate. " ..
 			"skill_groups compare gems in any order; gem_levels reads level/quality current vs other. The current build is still loaded.",
