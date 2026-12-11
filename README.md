@@ -76,6 +76,7 @@ To update PoB Verdict later: `git pull` then `npm install` in its folder. Path o
 - *"If I swap Raw Power for the life cluster next to it, what do I gain and lose?"*
 - *"Which support should replace Rapid Attacks on my main skill, against a pinnacle boss?"*
 - *"What does my DPS assume? Show me the config, and how much I lose without Shock and Frenzy charges."*
+- *"Where does my crit chance come from? Which passives and items give the most?"*
 - *"Compare my build with this one: https://pobb.in/… What do they do differently, and what explains the DPS gap?"*
 - *"Is there a unique body armour that beats mine without losing my resistance caps?"*
 - *"Respec 8 points for more boss DPS without losing life or energy shield. Which points go, which come?"*
@@ -98,6 +99,7 @@ Two prompts are included: **`decide_gear`** (choose between items) and **`audit_
 | `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap |
 | `pob_what_if` | Compare up to 25 changes without applying them: passives, an item, gems, config, or any mix |
 | `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB |
+| `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances…) and every modifier behind it, with its source (passive, item, gem, config) |
 | `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB |
 | `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP. Returns a plan to apply with `pob_apply tree_plan` |
 | `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level |

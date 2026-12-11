@@ -329,6 +329,11 @@ function M.selfcheck()
 		need(build.data and build.data.gems, "build.data.gems")
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
 		need(build.spec and type(build.spec.CreateUndoState) == "function" and type(build.spec.RestoreUndoState) == "function", "spec:CreateUndoState/RestoreUndoState")
+		need(build.calcsTab.calcs and type(build.calcsTab.calcs.buildOutput) == "function", "calcs.buildOutput (Calcs tab pass)")
+		need(build.calcsTab.input and build.calcsTab.input.skill_number ~= nil, "calcsTab.input.skill_number")
+		need(pcall(require, "Modules.CalcSections"), "Modules.CalcSections")
+		local env = build.calcsTab.mainEnv
+		need(env and env.player and env.player.modDB and type(env.player.modDB.Tabulate) == "function", "modDB:Tabulate")
 		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
 		need(type(itemLib) == "table" and type(itemLib.applyRange) == "function", "itemLib.applyRange")
 		local anyBase = type(data) == "table" and data.itemBases and next(baseIndex())
@@ -1209,6 +1214,194 @@ function M.optimize_tree(a)
 	recalc()
 	if not ok then error(res, 0) end
 	return res
+end
+
+-- Explain one PoB output: the calculation PoB shows on hover (Calcs tab breakdown) and every modifier behind it,
+-- with where it comes from (passive, item, gem…). Lets the model reason from PoB's own numbers.
+local calcSectionsCache
+local function statRows(stat)
+	if not calcSectionsCache then
+		local ok, s = pcall(require, "Modules.CalcSections")
+		calcSectionsCache = ok and type(s) == "table" and s or {}
+	end
+	local rows, seen = {}, {}
+	local pat = ":output:" .. stat:gsub("%p", "%%%0") .. "}"
+	local function walk(t, depth)
+		if type(t) ~= "table" or depth > 8 or seen[t] then return end
+		seen[t] = true
+		if type(t.label) == "string" then
+			for _, col in ipairs(t) do
+				if type(col) == "table" and type(col.format) == "string" and col.format:find(pat) then rows[#rows + 1] = { label = t.label, col = col }; break end
+			end
+		end
+		for _, v in pairs(t) do if type(v) == "table" then walk(v, depth + 1) end end
+	end
+	walk(calcSectionsCache, 0)
+	return rows
+end
+
+local function modSourceName(mod)
+	local src = tostring(mod.source or "")
+	local kind = src:match("^[^:]+") or src
+	if kind == "Item" then
+		local id = tonumber(src:match("^Item:(%d+)"))
+		local item = id and build.itemsTab.items[id]
+		return kind, (item and item.name or src:match("^Item:%d+:(.+)")) .. (mod.sourceSlot and (" (" .. mod.sourceSlot .. ")") or "")
+	elseif kind == "Tree" then
+		local id = tonumber(src:match("^Tree:(%d+)"))
+		local node = id and (build.spec.nodes[id] or build.spec.tree.nodes[id])
+		return kind, node and node.dn or src
+	elseif kind == "Skill" then
+		local sk = build.data.skills[src:match("^Skill:(.+)")]
+		return kind, sk and sk.name or src
+	end
+	return kind, src:match("^[^:]+:(.+)") or src
+end
+
+-- PoB's Calcs tab has its own skill selection; build a CALCS pass for the wanted group with the same skill part/stages as the build
+local function calcsEnvFor(index)
+	local ct, groups = build.calcsTab, build.skillsTab.socketGroupList
+	local g = groups[index]
+	if not g then error("No skill group " .. tostring(index) .. " (see pob_get_skills)", 0) end
+	local saved = { num = ct.input.skill_number, active = g.mainActiveSkillCalcs, gems = {} }
+	ct.input.skill_number = index
+	g.mainActiveSkillCalcs = g.mainActiveSkill
+	for _, gem in ipairs(g.gemList or {}) do
+		saved.gems[gem] = { gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs }
+		gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs = gem.skillPart, gem.skillStageCount, gem.skillMineCount
+	end
+	local ok, env = pcall(ct.calcs.buildOutput, build, "CALCS")
+	ct.input.skill_number, g.mainActiveSkillCalcs = saved.num, saved.active
+	for gem, v in pairs(saved.gems) do gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs = v[1], v[2], v[3] end
+	if not ok then error(env, 0) end
+	return env
+end
+
+function M.explain(a)
+	needBuild()
+	local group = a.group or build.mainSocketGroup or 1
+	local env = calcsEnvFor(group)
+	if not env or not env.player then error("PoB's calculation details are not available for this build", 0) end
+	local actor = env.player
+	local out, stat = actor.output, a.stat
+	if out[stat] == nil then
+		local close = {}
+		local q = stat:lower()
+		for k, v in pairs(build.calcsTab.mainOutput) do
+			if type(v) == "number" and k:lower():find(q, 1, true) then close[#close + 1] = k end
+		end
+		table.sort(close)
+		error("Unknown PoB output '" .. stat .. "'" .. (#close > 0 and (". Close names: " .. table.concat(close, ", ", 1, math.min(#close, 15))) or ". Use names from pob_summary key_stats, e.g. TotalDPS, AverageHit, Speed, CritChance, Life, FireResist"), 0)
+	end
+	local rows = statRows(stat)
+	-- Breakdown: PoB's own formula lines and tables
+	local formula, tables = {}, {}
+	local bkKeys, modEntries, labels = {}, {}, {}
+	for _, r in ipairs(rows) do
+		labels[#labels + 1] = r.label
+		for _, e in ipairs(r.col) do
+			if type(e) == "table" then
+				if e.breakdown then bkKeys[e.breakdown] = true end
+				if e.modName then modEntries[#modEntries + 1] = e end
+			end
+		end
+	end
+	bkKeys[stat] = true
+	for k in pairs(bkKeys) do
+		local ns, name = k:match("^(%a+)%.(%a+)$")
+		local bd = ns and actor.breakdown[ns] and actor.breakdown[ns][name] or actor.breakdown[k]
+		if type(bd) == "table" then
+			for _, line in ipairs(bd) do if type(line) == "string" then formula[#formula + 1] = strip(line) end end
+			if bd.rowList and bd.colList and #bd.rowList > 0 then
+				local t = { label = bd.label and strip(bd.label) or nil, rows = {} }
+				for i, row in ipairs(bd.rowList) do
+					if i > 15 then break end
+					local cells = {}
+					for _, c in ipairs(bd.colList) do
+						local v = row[c.key]
+						if v ~= nil then cells[#cells + 1] = strip(c.label) .. ": " .. strip(tostring(v)) end
+					end
+					t.rows[#t.rows + 1] = table.concat(cells, " | ")
+				end
+				tables[#tables + 1] = t
+			end
+		end
+	end
+	-- Modifiers behind the stat. Hit damage and DPS also get the damage, crit and speed modifiers of the skill,
+	-- which PoB lists on other rows of the Calcs tab.
+	local function addDamage(t)
+		local names = { "Damage", t .. "Damage" }
+		if t ~= "Physical" and t ~= "Chaos" then names[#names + 1] = "ElementalDamage" end
+		modEntries[#modEntries + 1] = { modName = names, cfg = "skill" }
+	end
+	local dmgType = stat:match("^(%u%l+)Min$") or stat:match("^(%u%l+)Max$") or stat:match("^(%u%l+)HitAverage$")
+	if dmgType and ({ Physical = 1, Lightning = 1, Cold = 1, Fire = 1, Chaos = 1 })[dmgType] then
+		addDamage(dmgType)
+	elseif stat == "AverageHit" or stat == "AverageDamage" or stat:find("DPS") then
+		for _, t in ipairs({ "Physical", "Lightning", "Cold", "Fire", "Chaos" }) do
+			if type(out[t .. "HitAverage"]) == "number" and out[t .. "HitAverage"] > 0 then addDamage(t) end
+		end
+		modEntries[#modEntries + 1] = { modName = { "CritChance", "CritMultiplier" }, cfg = "skill" }
+		if stat:find("DPS") then modEntries[#modEntries + 1] = { modName = "Speed", cfg = "skill" } end
+	end
+	if #modEntries == 0 then modEntries[1] = { modName = stat } end
+	local mods, totals, seenMod = {}, {}, {}
+	for _, e in ipairs(modEntries) do
+		local cfg = (e.cfg and actor.mainSkill and actor.mainSkill[e.cfg .. "Cfg"] and copyTable(actor.mainSkill[e.cfg .. "Cfg"], true)) or {}
+		cfg.source = e.modSource
+		cfg.ignoreSourceInCheckConditions = true
+		local store = (e.enemy and actor.enemy and actor.enemy.modDB) or (e.cfg and actor.mainSkill and actor.mainSkill.skillModList) or actor.modDB
+		local names = type(e.modName) == "table" and e.modName or { e.modName }
+		local ok, list = pcall(store.Tabulate, store, e.modType, cfg, unpack(names))
+		for _, row in ipairs(ok and list or {}) do
+			local m = row.mod
+			local key = tostring(m.name) .. "|" .. tostring(m.type) .. "|" .. tostring(m.source) .. "|" .. tostring(row.value)
+			if type(row.value) ~= "table" and not seenMod[key] then
+				seenMod[key] = true
+				local kind, from = modSourceName(m)
+				mods[#mods + 1] = { stat = m.name, type = m.type, value = type(row.value) == "number" and num(row.value) or row.value,
+					source = kind, from = from, enemy = e.enemy or nil }
+				if type(row.value) == "number" then
+					local tk = m.name .. " " .. m.type
+					local tt = totals[tk] or { stat = m.name, type = m.type, total = m.type == "MORE" and 1 or 0, count = 0 }
+					if m.type == "MORE" then tt.total = tt.total * (1 + row.value / 100) else tt.total = tt.total + row.value end
+					tt.count = tt.count + 1
+					totals[tk] = tt
+				end
+			end
+		end
+	end
+	table.sort(mods, function(x, y)
+		local ax, ay = type(x.value) == "number" and math.abs(x.value) or 0, type(y.value) == "number" and math.abs(y.value) or 0
+		if x.type ~= y.type then return tostring(x.type) < tostring(y.type) end
+		return ax > ay
+	end)
+	local totalList = {}
+	for _, tt in pairs(totals) do
+		totalList[#totalList + 1] = { stat = tt.stat, type = tt.type, count = tt.count,
+			total = tt.type == "MORE" and num((tt.total - 1) * 100) or num(tt.total), unit = tt.type == "MORE" and "% more (combined)" or (tt.type == "INC" and "% increased" or nil) }
+	end
+	table.sort(totalList, function(x, y) return x.stat .. x.type < y.stat .. y.type end)
+	local limit = a.limit or 40
+	local shown = {}
+	for i = 1, math.min(limit, #mods) do shown[i] = mods[i] end
+	local skill = actor.mainSkill and actor.mainSkill.activeEffect and actor.mainSkill.activeEffect.grantedEffect
+	local related
+	if stat:find("DPS") or stat == "AverageHit" or stat == "AverageDamage" then
+		related = {}
+		for _, k in ipairs({ "AverageHit", "AverageDamage", "Speed", "HitChance", "CritChance", "CritMultiplier", "CritEffect", "TotalDPS", "CombinedDPS", "FullDPS",
+			"TotalDot", "BleedDPS", "IgniteDPS", "PoisonDPS", "WithDotDPS" }) do
+			if type(out[k]) == "number" and out[k] ~= 0 then related[k] = num(out[k]) end
+		end
+	end
+	return {
+		stat = stat, value = num(out[stat]), shown_as = #labels > 0 and labels or nil,
+		skill_group = group, skill = skill and skill.name or nil, related_outputs = related,
+		formula = #formula > 0 and formula or nil, tables = #tables > 0 and tables or nil,
+		modifier_totals = totalList, modifiers = shown, modifiers_total = #mods,
+		note = "From Path of Building's Calcs tab (the breakdown shown on hover). Values are for the main skill and current config. " ..
+			(#mods > limit and ("Showing the " .. limit .. " largest modifiers of " .. #mods .. ". ") or ""),
+	}
 end
 
 -- Read or change PoB's Configuration tab (charges, buffs, enemy state, boss type…).

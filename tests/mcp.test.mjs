@@ -33,7 +33,7 @@ after(async () => { await client?.close(); fs.rmSync(buildsDir, { recursive: tru
 test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_export", "pob_find_items",
+  assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
     "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
   const { prompts } = await client.listPrompts();
@@ -269,6 +269,14 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
   assert.ok(!rs.error && rs.after >= rs.before, JSON.stringify(rs).slice(0, 400));
   assert.match((await call("pob_optimize_tree", {})).error, /remove_points/);
+
+  // Explanations come from PoB's Calcs tab, for the main skill
+  const dps = await call("pob_explain", { stat: "TotalDPS" });
+  assert.ok(!dps.error && dps.formula.length >= 2 && dps.related_outputs.AverageHit > 0, JSON.stringify(dps).slice(0, 400));
+  assert.equal(dps.value, (await call("pob_summary")).key_stats.TotalDPS);
+  const life = await call("pob_explain", { stat: "Life" });
+  assert.ok(life.modifiers.some((m) => m.type === "BASE" && m.value > 0), JSON.stringify(life).slice(0, 400));
+  assert.match((await call("pob_explain", { stat: "Lif" })).error, /Close names: .*Life/);
 });
 
 test("bad inputs are refused cleanly", async () => {

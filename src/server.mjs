@@ -116,6 +116,17 @@ tool("pob_summary", {
   annotations: RO,
 }, async () => engine.call("summary"));
 
+tool("pob_explain", {
+  title: "Why a number is what it is",
+  description: "Explains one PoB output the way PoB's Calcs tab does: the formula (e.g. average hit x cast rate, base x increased x more), and every modifier behind it with its source (passive node, item and slot, gem, config, quest). For hit damage and DPS it also lists the skill's damage, crit and speed modifiers and the related outputs, so you can follow the chain (TotalDPS -> AverageHit -> LightningHitAverage -> Speed). Use it to understand a build before changing it, and to explain a gain or a loss. Read-only.",
+  inputSchema: {
+    stat: z.string().max(60).describe("PoB output name from pob_summary key_stats or related_outputs: TotalDPS, AverageHit, Speed, CritChance, CritMultiplier, LightningHitAverage, Life, EnergyShield, FireResist, Armour, Evasion…"),
+    group: z.number().int().min(1).optional().describe("Skill group index from pob_get_skills (default: the main skill)"),
+    limit: z.number().int().min(1).max(100).optional().describe("Max modifiers listed, largest first (default 40)"),
+  },
+  annotations: RO,
+}, async (a) => engine.call("explain", a));
+
 tool("pob_get_skills", {
   title: "Skill groups",
   description: "Lists the build's skill groups with gems, which one is the main skill, and which count toward Full DPS. Use an index with pob_apply main_skill to change the main skill.",
