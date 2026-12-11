@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.19.0";
+const VERSION = "0.20.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -290,7 +290,7 @@ tool("pob_rank_mods", {
     slot: z.string().describe("Slot, e.g. 'Ring 1', 'Gloves', 'Weapon 1'"),
     base: z.string().optional().describe("Base type (default: the base of the item in that slot)"),
     on: z.enum(["current", "empty"]).optional().describe("Add each affix to the current item (default) or to an empty base"),
-    item_level: z.number().int().min(1).max(100).optional().describe("Default 82"),
+    item_level: z.number().int().min(1).max(100).optional().describe("Default: the current item's level (82 on an empty base)"),
     roll: z.number().min(0).max(1).optional().describe("Roll within the tier: 0 lowest, 0.5 average (default), 1 highest"),
     show_tiers: z.boolean().optional().describe("List every tier of each mod group shown (id, item level, range): for trade minimums"),
     ...gearGoal,

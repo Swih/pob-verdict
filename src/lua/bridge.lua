@@ -182,7 +182,7 @@ end
 -- Stats of the main skill alone. When it deals a small part of Full DPS (a "Load" or a buff), they move against
 -- the real damage and mislead: 'changes' leaves them out (the summary says so)
 local MAIN_SKILL_STATS = { CombinedDPS = true, TotalDPS = true, TotalDot = true, AverageHit = true, Speed = true, CritChance = true,
-	CritMultiplier = true, IgniteDPS = true, BleedDPS = true, PoisonDPS = true }
+	CritMultiplier = true, IgniteDPS = true, BleedDPS = true, PoisonDPS = true, ManaCost = true, ManaPerSecondCost = true }
 local function smallMainSkill(o) return (tonumber(o.FullDPS) or 0) > 0 and (tonumber(o.CombinedDPS) or 0) < 0.25 * o.FullDPS end
 local function deltas(before, after)
 	local d = {}
@@ -194,6 +194,12 @@ local function deltas(before, after)
 			local points = k:find("Resist$") or k:find("Chance$")
 			d[k] = { before = a, after = b, diff = num(b - a), pct = (a ~= 0 and not points) and num((b - a) / math.abs(a) * 100) or nil }
 		end
+	end
+	-- Mana left per second while using the main skill nonstop (regeneration + leech - cost): negative runs the pool dry
+	if not skipMain and ((num(before.ManaPerSecondCost) or 0) > 0 or (num(after.ManaPerSecondCost) or 0) > 0) then
+		local function net(o) return (num(o.ManaRegenRecovery) or 0) + (num(o.ManaLeechGainRate) or 0) - (num(o.ManaPerSecondCost) or 0) end
+		local a, b = num(net(before)) or 0, num(net(after)) or 0
+		if math.abs(a - b) > 1e-6 then d.ManaNetPerSecond = { before = a, after = b, diff = num(b - a) } end
 	end
 	return next(d) and d or nil
 end
@@ -617,8 +623,20 @@ local function assumptionChecks(o, enemy)
 		local lines = {}
 		-- Lines starting with # are comments for PoB
 		for line in custom:gmatch("[^\r\n]+") do if line:find("%S") and not line:match("^%s*#") then lines[#lines + 1] = strip(line) end end
+		-- A line that repeats a stat of an allocated node counts twice (often a notable typed in by hand)
+		local dups = {}
+		for _, line in ipairs(lines) do
+			local l = line:lower()
+			for _, node in pairs(build.spec.allocNodes) do
+				for _, sd in ipairs(node.sd or {}) do
+					if strip(sd):lower():sub(1, #l) == l then dups[#dups + 1] = string.format("'%s' repeats the allocated node %s (%d): PoB counts both", line, tostring(node.dn), node.id); break end
+				end
+				if dups[#dups] and dups[#dups]:find(line, 2, true) then break end
+			end
+		end
 		if #lines > 0 then checks[#checks + 1] = "The config adds custom modifiers that PoB counts as real: " .. table.concat(lines, " | ") ..
-			". Check that the player really has each one (a buff they lack, a mod PoB does not model); pob_what_if config {\"customMods\": \"\"} measures them." end
+			". Check that the player really has each one (a buff they lack, a mod PoB does not model); pob_what_if config {\"customMods\": \"\"} measures them." ..
+			(#dups > 0 and (" " .. table.concat(dups, "; ") .. ".") or "") end
 	end
 	-- Mana, attack range: for the skill that deals the damage (the main skill can be a "Load" or a buff)
 	local dmgOut, dmgLabel = damageSkillOutput(o)
@@ -947,7 +965,19 @@ function M.summary()
 			local e = o.SkillDPS[i]
 			if full > 0 and e then share[src.group] = (share[src.group] or 0) + (e.dps or 0) * (e.count or 1) / full * 100 end
 		end
-		local rows = {}
+		-- The group's own skill gem (not a support)
+		local function activeGem(g)
+			for _, gem in ipairs(g.gemList or {}) do
+				local ge = gem.grantedEffect or (gem.gemData and gem.gemData.grantedEffect)
+				if gem.enabled and ge and not ge.support then return gemName(gem) end
+			end
+		end
+		-- Skills granted by the tree or an item: a group of supports for one of them takes no slot of its own
+		local granted = {}
+		for i, g in ipairs(build.skillsTab.socketGroupList) do
+			if g.source and g.source ~= "Thorns" then local n = activeGem(g); if n and not granted[n] then granted[n] = i end end
+		end
+		local rows, seen, extra = {}, {}, 0
 		for i, g in ipairs(build.skillsTab.socketGroupList) do
 			local counted = false
 			if g.enabled then
@@ -959,11 +989,21 @@ function M.summary()
 			if counted then
 				local names = activeSkillNames(g)
 				local name = names[1] or (g.gemList[1] and gemName(g.gemList[1])) or "?"
-				rows[#rows + 1] = string.format("%d %s%s", i, name, share[i] and string.format(" (%.0f%% of Full DPS)", share[i]) or "")
+				local gemN, why = activeGem(g), ""
+				if gemN and seen[gemN] then
+					why = string.format("; same gem as group %d, so one slot", seen[gemN]); extra = extra + 1
+				elseif gemN and granted[gemN] then
+					why = string.format("; supports for the %s granted in group %d, probably no slot of its own", gemN, granted[gemN]); extra = extra + 1
+				end
+				if gemN and not seen[gemN] then seen[gemN] = i end
+				rows[#rows + 1] = string.format("%d %s%s", i, name, (share[i] or why ~= "") and string.format(" (%s%s)", share[i] and string.format("%.0f%% of Full DPS", share[i]) or "", share[i] and why or why:sub(3)) or "")
 			end
 		end
-		checks[#checks + 1] = string.format("PoB counts %d skill groups socketed by the player, and a character has %d skill slots: they cannot all be used at once. Ask the player which ones they use. To see the build without a group (not the main skill's): pob_what_if gems [{\"group\": N, \"enabled\": false}]. Groups: %s.",
-			w[2] or #rows, w[1] or 0, table.concat(rows, ", "))
+		local count, slots = w[2] or #rows, w[1] or 0
+		checks[#checks + 1] = string.format("PoB counts %d skill groups socketed by the player, and a character has %d skill slots.%s Ask the player which ones they use. To see the build without a group (not the main skill's): pob_what_if gems [{\"group\": N, \"enabled\": false}]. Groups: %s.",
+			count, slots,
+			extra > 0 and string.format(" %d of them are probably not separate gems in the game (see below): about %d slots used%s.", extra, count - extra, count - extra <= slots and ", which fits" or ", still too many") or " They cannot all be used at once.",
+			table.concat(rows, ", "))
 	end
 	-- Jewels in sockets the tree does not reach do nothing
 	local idle = {}
@@ -1035,6 +1075,17 @@ function M.summary()
 		checks[#checks + 1] = "Elemental resistances under their cap: " .. table.concat(under, ", ") .. ". Gear and passive tools keep them from dropping further but do not raise them unless asked (pob_compare_gear 'owned', pob_rank_mods for a resistance)."
 	end
 	local okPts, points = pcall(pointBudget)
+	if okPts and type(points) == "table" then
+		local unspent, asc = points.unspent or 0, (points.ascendancy_available or 0) - (points.ascendancy_used or 0)
+		if unspent > 0 or asc > 0 then
+			local how = {}
+			if unspent > 0 then how[#how + 1] = string.format("pob_optimize_tree extra_points %d", unspent) end
+			if asc > 0 then how[#how + 1] = "pob_suggest_nodes include_ascendancy (ascendancy nodes)" end
+			checks[#checks + 1] = string.format("Unspent points: %s%s%s. Spending them costs nothing: %s.",
+				unspent > 0 and string.format("%d passive", unspent) or "", (unspent > 0 and asc > 0) and " and " or "", asc > 0 and string.format("%d ascendancy", asc) or "",
+				table.concat(how, "; "))
+		end
+	end
 	return {
 		enemy = enemy, mana_sustain = manaSustain((damageSkillOutput(o))), checks = #checks > 0 and checks or nil, full_dps_skills = fullSkills,
 		passive_points = okPts and points or nil,
@@ -2222,7 +2273,8 @@ function M.rank_mods(a)
 	if not build.itemsTab:IsItemValidForSlot(blank, a.slot) then error("A " .. baseName .. " cannot go in slot '" .. a.slot .. "'", 0) end
 	local onEmpty = a.on == "empty" or not cur or cur.baseName ~= baseName
 	local startRaw = onEmpty and blank:BuildRaw() or cur:BuildRaw()
-	local ilvl, roll = a.item_level or 82, a.roll or 0.5
+	-- On the current item, the tiers it can roll are those of its own item level
+	local ilvl, roll = a.item_level or (not onEmpty and (cur.itemLevel or 0) > 1 and cur.itemLevel) or 82, a.roll or 0.5
 	return withTemp(gearConfig(a), nil, function()
 		local ctx = gearContext(a)
 		local function calc(item) return withEquips({ { item = item, slot = a.slot } }, function() return ctx.calcFunc({}, ctx.useFull) end) end
@@ -2309,7 +2361,9 @@ function M.rank_mods(a)
 			local mx, my = x.text:find("Movement Speed") ~= nil, y.text:find("Movement Speed") ~= nil
 			if mx ~= my then return my end
 			if math.abs(x.loss - y.loss) > 1e-3 * math.max(1, math.abs(b0)) then return x.loss < y.loss end
-			return (x.loss2 or 0) < (y.loss2 or 0)
+			if math.abs((x.loss2 or 0) - (y.loss2 or 0)) > 1e-3 * math.max(1, math.abs(b2)) then return (x.loss2 or 0) < (y.loss2 or 0) end
+			-- Then the affix whose loss changes least of everything else (mana, defences): rarity before maximum mana
+			return (x.impact or 0) < (y.impact or 0)
 		end
 		local weakest = {}
 		for _, r in ipairs(out) do
@@ -2321,6 +2375,8 @@ function M.rank_mods(a)
 						if okW then
 							aff.loss = b0 - (o[ctx.objective] or 0)
 							aff.loss2 = second and (b2 - (o[second] or 0)) or nil
+							aff.impact = 0
+							for _, ch in pairs(deltas(base2, o) or {}) do aff.impact = aff.impact + math.abs(ch.pct or 0) end
 							aff.breaks = breaks(o)
 							if #aff.breaks == 0 and (not best or lessLoss(aff, best)) then best = aff end
 							if not bestAny or lessLoss(aff, bestAny) then bestAny = aff end
@@ -2527,6 +2583,37 @@ function M.optimize_tree(a)
 			end
 			return false
 		end
+		-- Screening: many candidates are ranked with a calc without Full DPS (one skill instead of all, 3 to 5 times
+		-- cheaper), then the best are computed exactly. With a Full DPS objective the screen makes the skill that deals
+		-- the most Full DPS the main skill for that calc.
+		local screening, screenSkill = useFull2, nil
+		if screening and objective == "FullDPS" then
+			local o0, bestV = ctx.baseFull, 0
+			for i, src in pairs(fullDpsSources(o0)) do
+				local e = o0.SkillDPS and o0.SkillDPS[i]
+				local v = e and (e.dps or 0) * (e.count or 1) or 0
+				if src.group and v > bestV then bestV, screenSkill = v, src end
+			end
+			if not screenSkill then screening = false end
+		end
+		local function screenCalc(calc, o)
+			if not screenSkill then return calc(o, false) end
+			local g = build.skillsTab.socketGroupList[screenSkill.group]
+			local sg, sa = build.mainSocketGroup, g.mainActiveSkill
+			build.mainSocketGroup, g.mainActiveSkill = screenSkill.group, screenSkill.active_skill or sa
+			local okS, out = pcall(calc, o, false)
+			build.mainSocketGroup, g.mainActiveSkill = sg, sa
+			if not okS then error(out, 0) end
+			return out
+		end
+		local function screenValue(out) return (screenSkill and out.CombinedDPS or out[objective]) or 0 end
+		-- Constraints the screen can check (Full DPS minimums wait for the exact calc)
+		local function screenWorse(out)
+			for _, v in ipairs(violations(out, c)) do
+				if out[v.stat] ~= nil and (not startBad[v.stat] or (v.value or 0) < startBad[v.stat] - 1e-6) then return true end
+			end
+			return false
+		end
 		local unmetMin = {}
 		for stat, min in pairs(userMin) do
 			if startBad[stat] and stat ~= objective then
@@ -2623,7 +2710,7 @@ function M.optimize_tree(a)
 		if points < 0 then
 			stopped[#stopped + 1] = string.format("The allocated nodes cost %d points and only %d were freed: the plan is %d points over the tree's budget", allocCost, freed + extraN, -points)
 		end
-		local gains = {}
+		local gains, sgains = {}, {}
 		local function addable(node)
 			if node.alloc or not node.path or #node.path == 0 or node.type == "ClassStart" or node.type == "AscendClassStart"
 				or node.isAttribute or node.isMultipleChoiceOption or (not a.include_ascendancy and node.ascendancyName) then return false end
@@ -2646,20 +2733,43 @@ function M.optimize_tree(a)
 			end
 			local cands = {}
 			for _, node in pairs(spec.nodes) do
-				if addable(node) and #node.path <= points - used then cands[#cands + 1] = node end
+				-- A path to a small node further than 2 points is rarely worth its points: the greedy steps still take
+				-- small nodes one by one when they are close
+				if addable(node) and #node.path <= points - used and (node.type ~= "Normal" or #node.path <= 2) then cands[#cands + 1] = node end
 			end
 			table.sort(cands, function(x, y) return #x.path < #y.path end)
-			for _, node in ipairs(cands) do
-				local g = gains[node]
-				if (not g or g.len ~= #node.path) and timeLeft() then gainOf(node) end
-			end
-			table.sort(cands, function(x, y) return (gains[x] and gains[x].g or -math.huge) > (gains[y] and gains[y].g or -math.huge) end)
 			local best
-			for i = 1, #cands do
-				local g = gainOf(cands[i])
-				local nextG = cands[i + 1] and gains[cands[i + 1]] and gains[cands[i + 1]].g or -math.huge
-				if g > 0 and g >= nextG then best = cands[i]; break end
-				if i >= 12 or not timeLeft() then break end
+			if screening then
+				-- Relative gain per point from the screen; values of paths that did not change are kept between steps
+				local sb = screenValue(screenCalc(calc, {}))
+				for _, node in ipairs(cands) do
+					local s0 = sgains[node]
+					if (not s0 or s0.len ~= #node.path) and timeLeft() then
+						local set = {}
+						for _, p in ipairs(node.path) do set[p] = true end
+						local out = screenCalc(calc, { addNodes = set })
+						sgains[node] = { len = #node.path, g = screenWorse(out) and -math.huge or (screenValue(out) - sb) / math.max(1e-9, math.abs(sb)) / #node.path }
+					end
+				end
+				table.sort(cands, function(x, y) return (sgains[x] and sgains[x].g or -math.huge) > (sgains[y] and sgains[y].g or -math.huge) end)
+				local bestG
+				for i = 1, math.min(16, #cands) do
+					if not sgains[cands[i]] or sgains[cands[i]].g == -math.huge or not timeLeft() then break end
+					local g = gainOf(cands[i])
+					if g > 0 and (not bestG or g > bestG) then best, bestG = cands[i], g end
+				end
+			else
+				for _, node in ipairs(cands) do
+					local g = gains[node]
+					if (not g or g.len ~= #node.path) and timeLeft() then gainOf(node) end
+				end
+				table.sort(cands, function(x, y) return (gains[x] and gains[x].g or -math.huge) > (gains[y] and gains[y].g or -math.huge) end)
+				for i = 1, #cands do
+					local g = gainOf(cands[i])
+					local nextG = cands[i + 1] and gains[cands[i + 1]] and gains[cands[i + 1]].g or -math.huge
+					if g > 0 and g >= nextG then best = cands[i]; break end
+					if i >= 12 or not timeLeft() then break end
+				end
 			end
 			if not best then
 				for _, node in ipairs(cands) do
@@ -2683,13 +2793,22 @@ function M.optimize_tree(a)
 				local calc = build.calcsTab:GetMiscCalculator()
 				local base = calc({}, useFull2)
 				local b = base[objective] or 0
-				-- Leaves that free one point, cheapest first
+				-- Leaf losses and neighbour gains are ranked (screened when that is cheaper); each swap is then computed exactly
+				local function rank(o)
+					if screening then local out = screenCalc(calc, o); return screenValue(out), screenWorse(out) end
+					local out = calc(o, useFull2)
+					return out[objective] or 0, worse(out)
+				end
+				local rb = rank({})
+				local refunded = 0
+				for id in pairs(startNodes) do if not spec.allocNodes[id] then refunded = refunded + 1 end end
+				-- Leaves that free one point, cheapest first. A swap may not refund a node the tree had unless it takes back
+				-- one: the respec stays within the points the player asked to change.
 				local leaves = {}
 				for _, node in pairs(spec.allocNodes) do
 					if removable(node) and #node.depends == 1 and not node.isAttribute then
-						local o = { removeNodes = { [node] = true, [node.id] = true } }
-						local out = calc(o, useFull2)
-						if not worse(out) then leaves[#leaves + 1] = { node = node, loss = b - (out[objective] or 0) } end
+						local v, bad = rank({ removeNodes = { [node] = true, [node.id] = true } })
+						if not bad then leaves[#leaves + 1] = { node = node, loss = (rb - v) / math.max(1e-9, math.abs(rb)) } end
 					end
 					if not timeLeft() then break end
 				end
@@ -2698,8 +2817,8 @@ function M.optimize_tree(a)
 				local adds = {}
 				for _, node in pairs(spec.nodes) do
 					if addable(node) and #node.path == 1 and not node.isAttribute then
-						local out = calc({ addNodes = { [node] = true } }, useFull2)
-						if not worse(out) then adds[#adds + 1] = { node = node, gain = (out[objective] or 0) - b } end
+						local v, bad = rank({ addNodes = { [node] = true } })
+						if not bad then adds[#adds + 1] = { node = node, gain = (v - rb) / math.max(1e-9, math.abs(rb)) } end
 					end
 					if not timeLeft() then break end
 				end
@@ -2711,7 +2830,8 @@ function M.optimize_tree(a)
 						-- The added node must not hang on the removed one
 						local hangs = false
 						for _, p in ipairs(n.linked or {}) do if p == l then hangs = true end end
-						if not hangs and adds[j].gain > leaves[i].loss + 1e-6 * math.max(1, math.abs(b)) then
+						local refunds = startNodes[l.id] and not startNodes[n.id]
+						if not hangs and (not refunds or refunded < removeN) and adds[j].gain > leaves[i].loss + 1e-9 then
 							local out = calc({ addNodes = { [n] = true }, removeNodes = { [l] = true, [l.id] = true } }, useFull2)
 							if not worse(out) and (out[objective] or 0) > b + 1e-6 * math.max(1, math.abs(b)) then
 								spec:DeallocNode(l)

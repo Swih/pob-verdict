@@ -8,6 +8,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+// ManaNetPerSecond in "changes" is derived (regeneration + leech - cost per second) from unrounded values: equal within rounding
+const stat = (ks, k, v) => { if (k !== "ManaNetPerSecond") return ks[k]; const d = (ks.ManaRegenRecovery ?? 0) + (ks.ManaLeechGainRate ?? 0) - (ks.ManaPerSecondCost ?? 0); return Math.abs(d - v) <= 0.02 ? v : d; };
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 let client;
@@ -433,7 +435,7 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const eq = await call("pob_optimize_tree", { extra_points: 2, objective: "Life", equip: { item_text: "Rarity: RARE\nLife Ring\nIron Ring\n+80 to maximum Life", slot: "Ring 1" } });
   assert.ok(!eq.error && eq.equipped?.length === 1 && eq.before > ap.key_stats.Life, JSON.stringify(eq).slice(0, 400));
   assert.equal((await call("pob_summary")).key_stats.Life, ap.key_stats.Life);
-  for (const [k, c] of Object.entries(wp.results[0].changes)) assert.equal(c.after, ap.key_stats[k], `what-if of the plan and apply differ on ${k}`);
+  for (const [k, c] of Object.entries(wp.results[0].changes)) assert.equal(c.after, stat(ap.key_stats, k, c.after), `what-if of the plan and apply differ on ${k}`);
   assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
   assert.ok(!rs.error && rs.after >= rs.before, JSON.stringify(rs).slice(0, 400));
@@ -451,7 +453,7 @@ test("passive respec and two-handed weapons: plans match real changes, the build
     assert.deepEqual((await call("pob_summary")).key_stats, before, "what_if switch_attributes changed the build");
     const swa = await call("pob_apply", { switch_attributes: { [attrNode.id]: to } });
     assert.ok(!swa.error && swa.done.some((x) => /^switched /.test(x)), JSON.stringify(swa).slice(0, 300));
-    for (const [k, c] of Object.entries(sw.results[0].changes || {})) assert.equal(c.after, swa.key_stats[k], `switch what-if and apply differ on ${k}`);
+    for (const [k, c] of Object.entries(sw.results[0].changes || {})) assert.equal(c.after, stat(swa.key_stats, k, c.after), `switch what-if and apply differ on ${k}`);
     await call("pob_apply", { switch_attributes: { [attrNode.id]: /Intelligence/.test(attrNode.name) ? "int" : /Dexterity/.test(attrNode.name) ? "dex" : "str" } });
     assert.deepEqual((await call("pob_summary")).key_stats, before, "switching back restores the build");
     await call("pob_apply", { deallocate: [nearAttr.id] });
@@ -477,7 +479,7 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const wl = await call("pob_what_if", { scenarios: [{ label: "list", allocate: list }] });
   const al = await call("pob_apply", { allocate: list });
   assert.ok(!al.error, al.error);
-  for (const [k, c] of Object.entries(wl.results[0].changes)) assert.equal(al.key_stats[k], c.after, `apply and what-if of a node list differ on ${k}`);
+  for (const [k, c] of Object.entries(wl.results[0].changes)) assert.equal(stat(al.key_stats, k, c.after), c.after, `apply and what-if of a node list differ on ${k}`);
   assert.equal(al.done.filter((d) => d.startsWith("allocated")).length, wl.results[0].passive_points, JSON.stringify(al.done));
   // Keystones stay allocated unless the search is allowed to remove them
   const ks = (await call("pob_search_tree", { query: "Eldritch Battery", limit: 1 })).nodes[0] ?? (await call("pob_search_tree", { query: "Mind Over Matter", limit: 1 })).nodes[0];
@@ -611,6 +613,8 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.deepEqual((await call("pob_summary")).key_stats, before, `${f}: optimize_tree changed the build`);
     // The plan as stored (polish swaps included) gives exactly the number the search reported
     const big = await call("pob_optimize_tree", { remove_points: 6, time_budget_s: 40 });
+    // Polish swaps stay within the points the player asked to change
+    if (!big.error) assert.ok((big.remove || []).length <= 6, `${f}: remove_points 6 refunds ${(big.remove || []).length} nodes`);
     if (!big.error && big.net_added > 0) {
       const wpb = await call("pob_what_if", { full_dps: big.objective === "FullDPS", scenarios: [{ tree_plan: big.plan_id }] });
       const c = wpb.results[0].changes?.[big.objective];
