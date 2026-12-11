@@ -1,0 +1,79 @@
+{
+  "manifest_version": "0.3",
+  "name": "pob-verdict",
+  "display_name": "PoB Verdict",
+  "version": "0.29.0",
+  "description": "Min-max Path of Exile 2 builds with the Path of Building you already use: every number comes from PoB itself.",
+  "long_description": "PoB Verdict gives Claude your own Path of Building (PoE2). Load a build from a PoB code or a pobb.in link, then ask in plain words: which item to upgrade first and what it would give, which of these weapons is best against a boss while keeping resistances capped, which support gem or passive points are worth most, why a number is what it is. Every answer is computed by Path of Building's own engine, on your PC.\n\nRequires Windows and Path of Building Community (PoE2), installed normally. No account and no cookie: it never contacts pathofexile.com. Its only network requests are the build links you give it and two small files from Path of Building's public GitHub repository, once per PoB version.",
+  "author": { "name": "Swih", "url": "https://github.com/Swih" },
+  "repository": { "type": "git", "url": "https://github.com/Swih/pob-verdict" },
+  "homepage": "https://github.com/Swih/pob-verdict",
+  "documentation": "https://github.com/Swih/pob-verdict#readme",
+  "support": "https://github.com/Swih/pob-verdict/issues",
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": ["path-of-exile-2", "poe2", "path-of-building", "pob", "build", "min-max", "gaming"],
+  "server": {
+    "type": "node",
+    "entry_point": "src/server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/src/server.mjs"],
+      "env": {
+        "POB_MCP_POB_DIR": "${user_config.pob_dir}",
+        "POB_MCP_BUILDS_DIR": "${user_config.builds_dir}",
+        "POB_MCP_OFFLINE": "${user_config.offline}"
+      }
+    }
+  },
+  "user_config": {
+    "pob_dir": {
+      "type": "directory",
+      "title": "Path of Building folder (optional)",
+      "description": "Leave empty to find Path of Building (PoE2) where its installer puts it. Set it only for a custom install: the folder that holds Launch.lua and lua51.dll.",
+      "required": false
+    },
+    "builds_dir": {
+      "type": "directory",
+      "title": "Builds folder (optional)",
+      "description": "Where builds are saved when you ask for it. Leave empty for Path of Building's own Builds folder in Documents.",
+      "required": false
+    },
+    "offline": {
+      "type": "boolean",
+      "title": "Never contact GitHub",
+      "description": "Use the bundled headless files instead of fetching the ones matching your PoB version from Path of Building's GitHub. Build links you give still work.",
+      "required": false,
+      "default": false
+    }
+  },
+  "tools": [
+    { "name": "pob_load_build", "description": "Load a build from a PoB code, a pobb.in / pastebin / rentry link, a file or raw XML" },
+    { "name": "pob_new_build", "description": "Start an empty build from a class, ascendancy and level" },
+    { "name": "pob_summary", "description": "Main skill, key stats, PoB's warnings, the config the numbers assume, and assumptions to question" },
+    { "name": "pob_get_skills", "description": "Skill groups and gems, with gem levels after +level modifiers" },
+    { "name": "pob_get_items", "description": "Equipped items per slot, both weapon sets and jewels" },
+    { "name": "pob_config", "description": "Read, find or change the combat config (enemy, charges, buffs, states)" },
+    { "name": "pob_search_tree", "description": "Find passives by name or stat, with their point cost" },
+    { "name": "pob_explain", "description": "Why a number is what it is: PoB's formula and every modifier behind it, with its source" },
+    { "name": "pob_what_if", "description": "Compare up to 25 changes (passives, items, gems, config, level) without touching the build" },
+    { "name": "pob_compare_gear", "description": "Choose between items under constraints (resistance caps, spirit, life) against a chosen enemy" },
+    { "name": "pob_gear_score", "description": "Rate each equipped rare out of 100 and measure what a better copy would give" },
+    { "name": "pob_rank_uniques", "description": "Try every unique that fits a slot and rank them for this build" },
+    { "name": "pob_rank_mods", "description": "What each affix that can roll on a base is worth for this build" },
+    { "name": "pob_craft_item", "description": "Make a realistic rare (real tiers, 3 prefixes and 3 suffixes) to test as an upgrade" },
+    { "name": "pob_find_items", "description": "Search PoB's uniques and base types by name, mod text, slot or level" },
+    { "name": "pob_suggest_gems", "description": "Rank every support gem for a skill, and what each support already there is worth" },
+    { "name": "pob_suggest_nodes", "description": "Best passive points per point for any stat, each one computed in PoB" },
+    { "name": "pob_optimize_tree", "description": "Respec plan that keeps your constraints, step by step on the real tree" },
+    { "name": "pob_compare_builds", "description": "Compare with another build: stats, gems, items, passives, and what each difference is worth" },
+    { "name": "pob_apply", "description": "Change config, gems, items, passives or level, all or nothing" },
+    { "name": "pob_export", "description": "Get the PoB code, or save the build in your PoB Builds folder" },
+    { "name": "pob_status", "description": "PoB version, install path and compatibility check" }
+  ],
+  "prompts_generated": true,
+  "compatibility": {
+    "platforms": ["win32"],
+    "runtimes": { "node": ">=20.0.0" }
+  }
+}

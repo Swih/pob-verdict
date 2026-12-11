@@ -1,24 +1,38 @@
-# PoB Verdict
+<p align="center"><img src="icon.png" width="96" alt=""></p>
 
-**Settle Path of Exile 2 build decisions with the Path of Building you already use.**
+<h1 align="center">PoB Verdict</h1>
 
-PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server, packaged as a Claude Code plugin with a min-max skill. It gives an AI assistant (Claude Code, Claude Desktop or any MCP client) access to your own Path of Building (PoE2). You ask questions in plain words, and every number in the answer comes from Path of Building's own calculations.
+<p align="center"><b>Min-max your Path of Exile 2 build with the Path of Building you already use.</b><br>
+Ask in plain words. Every number in the answer is computed by Path of Building itself, on your PC.</p>
 
-Two parts work together:
-- **The MCP server** runs Path of Building and gives the assistant 21 tools: read a build, explain any number, compare gear, rank uniques and affixes, suggest gems and passives, respec the tree.
-- **The `min-max` skill** teaches the assistant the method: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation, then report with the measured gain.
+<p align="center">
+  <a href="https://github.com/Swih/pob-verdict/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Swih/pob-verdict?label=release"></a>
+  <a href="https://github.com/Swih/pob-verdict/actions/workflows/pob-canary.yml"><img alt="Tested against every new PoB release" src="https://github.com/Swih/pob-verdict/actions/workflows/pob-canary.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/Swih/pob-verdict"></a>
+</p>
 
-> *"Here are three wands I found. Which one is best against a pinnacle boss while keeping my resistances capped? If the best one breaks a cap, can the ring in my stash fix it?"*
+PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude (Desktop or Code), or any other MCP client, your own Path of Building (PoE2): 22 tools to read a build, explain any number, rate your gear, compare items, rank uniques, affixes and support gems, and respec the tree. In Claude Code it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
+
+**Sure gains first.** *"Rate my gear. What is the one upgrade that pays most?"*
 
 ```
-Objective: CombinedDPS (current 150), enemy = Pinnacle.
+Biggest sure gain: Amulet (Sun Charm, Gold Amulet, 29/100). The same affixes at their best tier give
++27.4% CombinedDPS at an average roll, +27.4% at the top roll (EHP +5.1%). On it, the affix to upgrade
+first: +1 to Level of all Spell Skills (T3 of 3, 33% of the best roll): +27.4% at the best tier's top roll.
+```
+
+Each affix also comes with what it is worth to your build, and the ones you cannot drop: here the amulet's +40 Intelligence, without which a gem's requirement is no longer met.
+
+**Decisions under constraints.** *"Here are three wands I found. Which one is best against a pinnacle boss while keeping my resistances capped? If the best one breaks a cap, can the ring in my stash fix it?"*
+
+```
 Highest raw CombinedDPS: Storm Wand (+83.5%).
 But it breaks your constraints: Cold resistance 60% is 15% under its cap.
 Best option that keeps every constraint on its own: Ember Wand (+33.4%).
-Best overall: Storm Wand together with Sapphire Ring (stash) (CombinedDPS 275), which restores the constraints.
+Best overall: Storm Wand together with Sapphire Ring (stash), which restores the constraints.
 ```
 
-The assistant then equips the winning combination and saves it as a new build. You open it in Path of Building and check the numbers yourself.
+The assistant can then equip the winning combination and save it as a new build. You open it in Path of Building and check the numbers yourself.
 
 ## Why use it
 
@@ -37,12 +51,20 @@ The assistant then equips the winning combination and saves it as a new build. Y
 
 - Windows 10 or 11
 - [Path of Building Community (PoE2)](https://pathofbuilding.community), installed normally
-- [Node.js](https://nodejs.org) 20 or later
-- An MCP client: [Claude Code](https://claude.com/claude-code), Claude Desktop, or any other
+- An MCP client: [Claude Desktop](https://claude.ai/download), [Claude Code](https://claude.com/claude-code), or any other
+- [Node.js](https://nodejs.org) 20 or later, except for the Claude Desktop extension, which uses the Node.js built into Claude Desktop
 
 ## Install
 
-### Claude Code plugin (recommended)
+### Claude Desktop: one-click extension
+
+1. Download **`pob-verdict-<version>.mcpb`** from the [latest release](https://github.com/Swih/pob-verdict/releases/latest).
+2. Double-click it, or drag it onto Claude Desktop's **Settings > Extensions** page, then select **Install**.
+3. Open a new conversation and paste a PoB code or a pobb.in link.
+
+Nothing else to install: no Node.js, no git. Path of Building is found where its installer puts it; the extension's settings let you point to another folder. To update, install the newer `.mcpb` the same way.
+
+### Claude Code: plugin with the `min-max` skill
 
 ```powershell
 claude plugin marketplace add Swih/pob-verdict
@@ -51,7 +73,7 @@ claude plugin install pob-verdict@swih
 
 This installs the MCP server and the `min-max` skill, and Claude Code installs the npm dependencies itself. If you added the server by hand before (`claude mcp add … pob`), remove that entry with `claude mcp remove pob --scope user` so it does not run twice. Update later with `claude plugin update pob-verdict@swih`.
 
-### From a clone (Claude Desktop, other MCP clients, or development)
+### Other MCP clients, or from a clone
 
 In PowerShell, in the folder where you want to keep it:
 
@@ -63,13 +85,13 @@ npm install
 
 (No git? Download the ZIP from the green **Code** button, extract it, and run `npm install` inside.)
 
-**Claude Code** without the plugin, from the same folder (you get the tools, not the skill):
+Then point your client to `node <folder>\src\server.mjs` (stdio). For example, Claude Code without the plugin (you get the tools, not the skill):
 
 ```powershell
 claude mcp add --scope user pob -- node "$PWD\src\server.mjs"
 ```
 
-**Claude Desktop**: add this to `%APPDATA%\Claude\claude_desktop_config.json` with your own path, then restart Claude Desktop:
+or Claude Desktop without the extension, in `%APPDATA%\Claude\claude_desktop_config.json`, then restart it:
 
 ```json
 {
@@ -79,9 +101,7 @@ claude mcp add --scope user pob -- node "$PWD\src\server.mjs"
 }
 ```
 
-Open a **new** conversation after installing. The first call starts the engine in about 2 seconds.
-
-To update PoB Verdict later: `git pull` then `npm install` in its folder. Path of Building itself keeps updating on its own as usual.
+Open a **new** conversation after installing. The first call starts the engine in about 2 seconds. To update a clone: `git pull`, then `npm install`. Path of Building itself keeps updating on its own as usual.
 
 ## Things to ask
 
@@ -146,7 +166,7 @@ It never contacts pathofexile.com and never asks for or reads your session cooki
 | `POB_MCP_OFFLINE=1` | Never contact GitHub; use the bundled headless files |
 | `POB_MCP_DEBUG=1` | Print Path of Building's console output to stderr |
 
-With Claude Code, add `-e NAME=value` to `claude mcp add`.
+With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop extension, the same options are in the extension's settings.
 
 ## Limitations
 
@@ -173,6 +193,7 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`.
 - Comparisons use PoB's own calculator, the one behind its item and passive tooltips. `pob_explain` reads the breakdowns of PoB's Calcs tab.
 - Results are compact JSON, also sent as MCP `structuredContent`. The server sends short instructions to the client, and every tool declares MCP annotations (read-only or not, network or not).
 - The plugin is the repository itself: `.claude-plugin/plugin.json` (manifest and server), `.claude-plugin/marketplace.json` and `skills/min-max/SKILL.md` (the method).
+- The Claude Desktop extension is built by `scripts/build-mcpb.mjs` from `manifest.json` ([MCP Bundle](https://github.com/anthropics/mcpb) format) and attached to each release. `server.json` is the entry in the [MCP Registry](https://registry.modelcontextprotocol.io), published from each release by `.github/workflows/mcp-registry.yml`.
 
 ## Development
 
@@ -181,6 +202,7 @@ npm install
 npm test                                    # end-to-end tests through a real MCP client, against your PoB
 $env:POB_MCP_TEST_CODES="a.txt;b.txt"; npm test   # add real builds (files holding a PoB code)
 npm run canary                              # run the suite against the newest PoB release
+node scripts/build-mcpb.mjs                 # build dist/pob-verdict-<version>.mcpb (Claude Desktop extension)
 node scripts/pob-canary.mjs --ref dev       # ... or against PoB's dev branch
 ```
 

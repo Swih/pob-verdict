@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { SHIM_DIR } from "./locate.mjs";
+import { SHIM_DIR, enabled } from "./locate.mjs";
 
 const FILES = ["HeadlessWrapper.lua", "_SimpleGraphic.def.lua"];
 const RAW = "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2";
@@ -28,7 +28,7 @@ export async function resolveShim(pob) {
   if (fs.existsSync(wrapperPath) && (!needsDef(fs.readFileSync(wrapperPath, "utf8")) || fs.existsSync(path.join(dir, FILES[1])))) {
     return { dir, source: "cache", version };
   }
-  if (process.env.POB_MCP_OFFLINE === "1") return { dir: SHIM_DIR, source: "bundled", note: "offline mode" };
+  if (enabled("POB_MCP_OFFLINE")) return { dir: SHIM_DIR, source: "bundled", note: "offline mode" };
   const get = async (f) => {
     const res = await fetch(`${RAW}/v${version}/src/${f}`, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(`${f}: HTTP ${res.status}`);

@@ -7,9 +7,16 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SHIM_DIR = path.join(here, "..", "pob-shim");
 
+// An environment setting, ignoring empty values and placeholders a client left unfilled ("${user_config.x}").
+export function setting(name) {
+  const v = process.env[name];
+  return v && !v.includes("${") ? v : undefined;
+}
+export const enabled = (name) => /^(1|true|yes)$/i.test(setting(name) ?? "");
+
 function candidates() {
   const list = [];
-  if (process.env.POB_MCP_POB_DIR) list.push(process.env.POB_MCP_POB_DIR);
+  if (setting("POB_MCP_POB_DIR")) list.push(setting("POB_MCP_POB_DIR"));
   const appdata = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
   list.push(path.join(appdata, "Path of Building Community (PoE2)"));
   if (process.env.PROGRAMDATA) list.push(path.join(process.env.PROGRAMDATA, "Path of Building Community (PoE2)"));
@@ -42,6 +49,6 @@ export function locatePob() {
 
 // Where PoB keeps the player's saved builds (used only when the user asks to save).
 export function buildsDir() {
-  if (process.env.POB_MCP_BUILDS_DIR) return process.env.POB_MCP_BUILDS_DIR;
+  if (setting("POB_MCP_BUILDS_DIR")) return setting("POB_MCP_BUILDS_DIR");
   return path.join(os.homedir(), "Documents", "Path of Building (PoE2)", "Builds");
 }
