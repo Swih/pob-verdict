@@ -1,0 +1,41 @@
+# Runs the whole test suite against each new Path of Building (PoE2) release and against PoB's dev branch,
+# and opens an issue when PoB changes something this server relies on.
+name: PoB canary
+on:
+  schedule: [{ cron: "17 */6 * * *" }]
+  workflow_dispatch:
+  push: { branches: [main] }
+permissions: { contents: write, issues: write }
+jobs:
+  canary:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: { ref: [latest-release, dev] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - name: Test against PoB ${{ matrix.ref }}
+        shell: bash
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          # Scheduled runs skip releases already tested; pushes and manual runs always test
+          FORCE=""; [ "$GITHUB_EVENT_NAME" != "schedule" ] && FORCE="--force"
+          if [ "${{ matrix.ref }}" = "dev" ]; then node scripts/pob-canary.mjs --ref dev; else node scripts/pob-canary.mjs $FORCE; fi
+      - name: Record the newly tested release
+        if: success() && matrix.ref == 'latest-release'
+        shell: bash
+        run: |
+          git diff --quiet pob-compat.json && exit 0
+          git config user.name "pob-canary"; git config user.email "pob-canary@users.noreply.github.com"
+          git commit -am "Canary: record tested PoB release" && git push
+      - name: Open an issue on failure
+        if: failure()
+        shell: bash
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          title="PoB ${{ matrix.ref }} breaks the server"
+          gh issue list --state open --search "$title in:title" --json number --jq length | grep -q '^0$' || exit 0
+          gh issue create --title "$title" --body "The canary failed against Path of Building PoE2 (${{ matrix.ref }}). Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

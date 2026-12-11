@@ -1,0 +1,13 @@
+{
+  "tested": {
+    "v0.23.1": {
+      "ok": true,
+      "date": "2026-12-11",
+      "via": "installed copy"
+    },
+    "v0.24.0": {
+      "ok": true,
+      "date": "2026-12-11"
+    }
+  }
+}

@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+// MCP server (stdio) for Path of Building PoE2. Local only: it drives the player's own PoB install,
+// never asks for a POESESSID cookie and never calls pathofexile.com trade or account endpoints.
+import fs from "node:fs";
+import path from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { Engine } from "./engine.mjs";
+import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
+import { buildsDir } from "./locate.mjs";
+
+const VERSION = "0.1.0";
+const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
+const engine = new Engine({ log });
+const server = new McpServer({ name: "pob-verdict", version: VERSION });
+
+const MAX_TEXT = 60_000; // keep tool results small enough for any context window
+function reply(obj) {
+  let text = JSON.stringify(obj, null, 1);
+  if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + "\n…(truncated)";
+  return { content: [{ type: "text", text }] };
+}
+function fail(e) {
+  return { isError: true, content: [{ type: "text", text: String(e?.message || e) }] };
+}
+const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {
+  try { return reply(await fn(args ?? {})); } catch (e) { return fail(e); }
+});
+const RO = { readOnlyHint: true, openWorldHint: false };
+
+const equipItem = z.object({
+  item_text: z.string().max(10_000).describe("Item as copied in game with Ctrl+C, or PoB item text"),
+  slot: z.string().optional().describe("Slot name, e.g. 'Weapon 1', 'Body Armour', 'Ring 2'. Default: the item's natural slot"),
+});
+const gearOption = equipItem.extend({ label: z.string().optional().describe("Short name, e.g. 'axe from the stash'") });
+const scenario = z.object({
+  label: z.string().optional().describe("Short name shown in the result"),
+  allocate: z.array(z.number().int()).optional().describe("Passive node ids to add (the path to them is added too)"),
+  deallocate: z.array(z.number().int()).optional().describe("Allocated node ids to remove (nodes that depend on them go too)"),
+  equip: equipItem.optional(),
+});
+
+tool("pob_status", {
+  title: "Path of Building status",
+  description: "Shows which Path of Building install is used, its version, and whether a build is loaded. Starts the engine if needed (a few seconds).",
+  annotations: RO,
+}, async () => {
+  const info = await engine.start();
+  const st = await engine.call("status");
+  return {
+    server: VERSION, pob_version: info.version, pob_dir: info.root, layout: info.layout, engine_start_ms: info.startMs,
+    headless_files: info.shim, compatibility: info.compat, ...st,
+    ...(info.compat?.compatible === false ? { warning: "This Path of Building version changed internals this server relies on: results may fail. Update pob-verdict." } : {}),
+  };
+});
+
+tool("pob_load_build", {
+  title: "Load a build",
+  description: "Loads a PoE2 build into Path of Building from a PoB code, a pobb.in / pastebin / rentry link, a local .xml or code file, or raw XML. Returns the build summary. Replaces the current build.",
+  inputSchema: {
+    code: z.string().optional().describe("Path of Building export code"),
+    url: z.string().optional().describe("https link to pobb.in, pastebin.com or rentry.co"),
+    file: z.string().optional().describe("Path to a .xml build or a text file holding a code"),
+    xml: z.string().optional().describe("Raw PoB XML"),
+    name: z.string().optional().describe("Name for this build in the conversation"),
+  },
+  annotations: { readOnlyHint: false, openWorldHint: true },
+}, async ({ code, url, file, xml, name }) => {
+  const given = [code, url, file, xml].filter(Boolean).length;
+  if (given !== 1) throw new Error("Give exactly one of: code, url, file, xml.");
+  let source = xml;
+  if (code) source = decodeCode(code);
+  if (url) source = decodeCode(await fetchCode(url));
+  if (file) source = readBuildFile(file);
+  if (!/<PathOfBuilding2\b/.test(source)) throw new Error("Not a PoE2 Path of Building build.");
+  return engine.call("load_xml", { xml: source, name: name || (url ? url : file ? path.basename(file) : "build") });
+});
+
+tool("pob_new_build", {
+  title: "Start a new build",
+  description: "Creates an empty build with a class, optional ascendancy and level. Replaces the current build.",
+  inputSchema: {
+    class: z.string().describe("Witch, Sorceress, Ranger, Huntress, Warrior, Mercenary, Monk, Druid"),
+    ascendancy: z.string().optional(),
+    level: z.number().int().min(1).max(100).optional(),
+    name: z.string().optional(),
+  },
+}, async (a) => engine.call("new_build", a));
+
+tool("pob_summary", {
+  title: "Build summary",
+  description: "Class, level, main skill, key stats (DPS, life, ES, EHP, max hits, resistances…), PoB's own sidebar lines and warnings, and active config. Start here before giving advice.",
+  annotations: RO,
+}, async () => engine.call("summary"));
+
+tool("pob_get_skills", {
+  title: "Skill groups",
+  description: "Lists the build's skill groups with gems, which one is the main skill, and which count toward Full DPS. Use an index with pob_apply main_skill to change the main skill.",
+  annotations: RO,
+}, async () => engine.call("skills"));
+
+tool("pob_get_items", {
+  title: "Equipped items",
+  description: "Lists equipped items per slot with their full text.",
+  annotations: RO,
+}, async () => engine.call("items"));
+
+tool("pob_search_tree", {
+  title: "Search the passive tree",
+  description: "Finds passive nodes by name or stat text (e.g. 'life', 'critical', 'Raw Power'). Returns ids, stats and the point cost to reach unallocated nodes, cheapest first.",
+  inputSchema: {
+    query: z.string().describe("Case-insensitive text matched against node names and stat lines"),
+    type: z.enum(["Normal", "Notable", "Keystone", "Socket"]).optional(),
+    include_allocated: z.boolean().optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("search_tree", a));
+
+tool("pob_what_if", {
+  title: "Compare changes without applying them",
+  description: "Evaluates up to 25 scenarios (allocate/remove passives, equip an item) against the current build with PoB's calculator, and returns only the stats that change. Nothing is modified. Use this to compare options before pob_apply.",
+  inputSchema: {
+    scenarios: z.array(scenario).min(1).max(25),
+    full_dps: z.boolean().optional().describe("Also compute Full DPS (all skills); slower"),
+  },
+  annotations: RO,
+}, async (a) => engine.call("what_if", a, { timeoutMs: 120_000 }));
+
+tool("pob_apply", {
+  title: "Change the build",
+  description: "Applies changes to the loaded build: equip an item, allocate or remove passives, add a skill group, set the main skill or the level. Returns what changed. Use pob_export to get the new code.",
+  inputSchema: {
+    equip: z.union([equipItem, z.array(equipItem).max(10)]).optional().describe("One item or a list (e.g. a weapon and the ring that keeps resistances capped)"),
+    allocate: z.array(z.number().int()).optional(),
+    attribute: z.enum(["str", "dex", "int"]).optional().describe("Choice for attribute nodes allocated on the way (default str)"),
+    deallocate: z.array(z.number().int()).optional(),
+    add_skill: z.string().optional().describe("Skill group in PoB paste format, e.g. 'Fireball 20/0  1' (one gem per line: Name level/quality  count)"),
+    main_skill: z.number().int().min(1).optional().describe("Index from pob_get_skills"),
+    level: z.number().int().min(1).max(100).optional(),
+  },
+}, async (a) => engine.call("apply", a));
+
+tool("pob_compare_gear", {
+  title: "Decide between items under constraints",
+  description: "Answers questions like 'which of these 3 weapons is best against a boss while keeping my resistances capped, and if the best one breaks a cap, can a ring I own fix it?'. Every option is computed by Path of Building under the same combat config. Returns a verdict, why the raw winner may lose, and the best fix from the owned items. Nothing is changed.",
+  inputSchema: {
+    candidates: z.array(gearOption).min(1).max(12).describe("The items to choose between (usually for the same slot)"),
+    owned: z.array(gearOption).max(12).optional().describe("Items the player already has, tried in other slots to fix a broken constraint"),
+    objective: z.string().optional().describe("PoB output to maximise: FullDPS (default when the build has it), CombinedDPS, TotalEHP, Life…"),
+    enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Evaluate every option against this enemy (PoB's 'Is the enemy a Boss?'); default: the build's own config"),
+    constraints: z.object({
+      res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
+      chaos_cap: z.boolean().optional(),
+      keep_spirit: z.boolean().optional().describe("Unreserved Spirit must stay >= 0 (default true)"),
+      min: z.record(z.string(), z.number()).optional().describe("Minimums on PoB outputs, e.g. {\"Life\": 3000, \"TotalEHP\": 20000}"),
+    }).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("compare_gear", a, { timeoutMs: 180_000 }));
+
+tool("pob_suggest_nodes", {
+  title: "Best passive points",
+  description: "Ranks reachable passive nodes by gain per point for one stat, by actually computing each path in PoB. Read-only.",
+  inputSchema: {
+    metric: z.string().optional().describe("PoB output name: CombinedDPS (default), FullDPS, Life, EnergyShield, TotalEHP, Mana, Spirit, Armour, Evasion…"),
+    max_cost: z.number().int().min(1).max(10).optional().describe("Max points to reach a node (default 5)"),
+    notables_only: z.boolean().optional(),
+    include_ascendancy: z.boolean().optional(),
+    limit: z.number().int().min(1).max(30).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("suggest_nodes", a, { timeoutMs: 120_000 }));
+
+tool("pob_export", {
+  title: "Export the build",
+  description: "Returns the current build as a Path of Building code (paste it in PoB: Import/Export > Import from code). Optionally saves it to the player's PoB Builds folder when the user asks for it.",
+  inputSchema: {
+    save_as: z.string().optional().describe("File name to save in the PoB Builds folder (only when the user asked to save)"),
+    overwrite: z.boolean().optional(),
+  },
+}, async ({ save_as, overwrite }) => {
+  const { xml } = await engine.call("export");
+  const out = { code: encodeCode(xml) };
+  if (save_as) {
+    const name = save_as.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\.xml$/i, "").slice(0, 100);
+    const dir = buildsDir();
+    if (!fs.existsSync(dir)) throw new Error(`PoB Builds folder not found: ${dir} (set POB_MCP_BUILDS_DIR)`);
+    const file = path.join(dir, name + ".xml");
+    if (fs.existsSync(file) && !overwrite) throw new Error(`${file} already exists; ask the user before overwriting.`);
+    fs.writeFileSync(file, xml, "utf8");
+    out.saved_to = file;
+    out.note = "Open it in Path of Building from the build list.";
+  }
+  return out;
+});
+
+server.registerPrompt("audit_build", {
+  title: "Audit my build",
+  description: "Step-by-step audit of the loaded build: defences, damage, quick wins.",
+  argsSchema: { focus: z.string().optional().describe("What matters most to the player (bossing, mapping, budget, hardcore…)") },
+}, ({ focus }) => ({
+  messages: [{
+    role: "user",
+    content: {
+      type: "text",
+      text: `Audit my Path of Exile 2 build with the Path of Building tools.${focus ? ` Priority: ${focus}.` : ""}
+1. pob_summary: read the main skill, the warnings and the config. Say if the DPS shown depends on optimistic config.
+2. Defences first: resistances vs cap, max hits per element, EHP, spirit left. Point out the single biggest weakness.
+3. Damage: pob_get_skills to check the main skill and supports; pob_suggest_nodes for CombinedDPS and for Life or EnergyShield.
+4. Check every recommendation with pob_what_if before stating a number. Never invent numbers.
+5. End with the 3 best changes ranked by impact, each with its measured gain, and ask before applying anything with pob_apply.`,
+    },
+  }],
+}));
+
+server.registerPrompt("decide_gear", {
+  title: "Which item should I use?",
+  description: "Pick between items you found, under your constraints (capped resistances, spirit, minimum life), against a given enemy.",
+  argsSchema: {
+    items: z.string().describe("The candidate items, pasted as copied in game (Ctrl+C), separated by blank lines"),
+    owned: z.string().optional().describe("Items you already own that could compensate (e.g. rings), same format"),
+    enemy: z.string().optional().describe("None, Boss, Pinnacle or Uber"),
+  },
+}, ({ items, owned, enemy }) => ({
+  messages: [{
+    role: "user",
+    content: {
+      type: "text",
+      text: `Help me choose between these items for my Path of Exile 2 build, using the Path of Building tools.
+Candidates:
+${items}
+${owned ? `\nItems I already own that could compensate:\n${owned}\n` : ""}
+1. pob_summary first: check a build is loaded and read the main skill and config.
+2. Call pob_compare_gear once with every candidate${owned ? " and the owned items" : ""}${enemy ? `, enemy "${enemy}"` : ""}, keeping my resistances capped.
+3. Explain the verdict in plain words: which item wins on raw damage, whether it breaks a constraint and exactly which one, and what the best combination is. Quote only numbers returned by the tools.
+4. Ask before applying anything. If I agree, use pob_apply with the chosen items, then pob_export with save_as so I can open the variant in Path of Building and check it myself.`,
+    },
+  }],
+}));
+
+process.on("SIGINT", () => { engine.close(); process.exit(0); });
+process.stdin.on("close", () => { engine.close(); process.exit(0); });
+await server.connect(new StdioServerTransport());
+log(`v${VERSION} ready on stdio`);

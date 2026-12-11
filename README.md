@@ -1,0 +1,153 @@
+# PoB Verdict
+
+**Settle Path of Exile 2 build decisions with the Path of Building you already use.**
+
+PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives an AI assistant (Claude Code, Claude Desktop or any MCP client) access to your own Path of Building (PoE2). You ask questions in plain words, and every number in the answer comes from Path of Building's own calculations.
+
+> *"Here are three wands I found. Which one is best against a pinnacle boss while keeping my resistances capped? If the best one breaks a cap, can the ring in my stash fix it?"*
+
+```
+Objective: CombinedDPS (current 150), enemy = Pinnacle.
+Highest raw CombinedDPS: Storm Wand (+83.5%).
+But it breaks your constraints: Cold resistance 60% is 15% under its cap.
+Best option that keeps every constraint on its own: Ember Wand (+33.4%).
+Best overall: Storm Wand together with Sapphire Ring (stash) (CombinedDPS 275), which restores the constraints.
+```
+
+The assistant then equips the winning combination and saves it as a new build. You open it in Path of Building and check the numbers yourself.
+
+## Why use it
+
+- **Real PoB numbers.** It runs the Path of Building installed on your PC with PoB's own engine. Nothing is reimplemented or guessed.
+- **Decisions, not stat dumps.** It compares several items under the same combat config and your constraints (capped resistances, spirit, minimum life…). It shows why the raw DPS winner can be the wrong choice, and which item you already own fixes it.
+- **Always in sync with PoB.** Path of Building updates itself, and PoB Verdict follows:
+  - it fetches the matching headless files for your PoB version;
+  - it restarts on the new version when PoB updates;
+  - it checks at startup that everything it uses still exists;
+  - a canary tests every new PoB release (and PoB's dev branch) every 6 hours.
+- **Private and respectful of GGG's terms.** No account, no `POESESSID`, no request to pathofexile.com, no trade search, no telemetry.
+
+## Requirements
+
+- Windows 10 or 11
+- [Path of Building Community (PoE2)](https://pathofbuilding.community), installed normally
+- [Node.js](https://nodejs.org) 20 or later
+- An MCP client: [Claude Code](https://claude.com/claude-code), Claude Desktop, or any other
+
+## Install
+
+**Claude Code**, one command:
+
+```powershell
+claude mcp add --scope user pob -- cmd /c npx -y github:Swih/pob-verdict
+```
+
+**Claude Desktop**: add this to `%APPDATA%\Claude\claude_desktop_config.json`, then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "pob": { "command": "cmd", "args": ["/c", "npx", "-y", "github:Swih/pob-verdict"] }
+  }
+}
+```
+
+<details>
+<summary>From a local clone instead</summary>
+
+```powershell
+git clone https://github.com/Swih/pob-verdict
+cd pob-verdict
+npm install
+claude mcp add --scope user pob -- node "$PWD\src\server.mjs"
+```
+</details>
+
+Open a **new** conversation after installing. The first call starts the engine in about 2 seconds.
+
+## Things to ask
+
+- *"Load https://pobb.in/… and audit my build. Defences first."*
+- *"Compare these items for my weapon slot against a pinnacle boss, keeping resistances capped."* Paste the items as copied in game with Ctrl+C.
+- *"What are my 5 best passive points for more Energy Shield, within 4 points?"*
+- *"If I swap Raw Power for the life cluster next to it, what do I gain and lose?"*
+- *"Equip the winner and save the build as 'boss variant'."* It then shows up in Path of Building's build list.
+
+Two prompts are included: **`decide_gear`** (choose between items) and **`audit_build`** (a guided review).
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `pob_load_build` | Load a PoB code, a pobb.in / pastebin / rentry link, a `.xml` file or raw XML |
+| `pob_new_build` | Start from a class, ascendancy and level |
+| `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, active config |
+| `pob_get_skills` / `pob_get_items` | Skill groups and gems, equipped items |
+| `pob_search_tree` | Find passives by name or stat, with their point cost |
+| `pob_compare_gear` | Choose between items under constraints against a chosen enemy, and find the owned item that restores a broken cap |
+| `pob_what_if` | Compare up to 25 passive or item changes without applying them |
+| `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB |
+| `pob_apply` | Equip items, allocate or remove passives, add skills, set the main skill or level |
+| `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
+| `pob_status` | PoB version, install path and compatibility check |
+
+Comparison tools never change your build. Changes happen only through `pob_apply`. Nothing is written to disk unless you ask for a save, and an existing file is never overwritten without confirmation.
+
+## Privacy and network
+
+PoB Verdict runs entirely on your PC. It makes only two kinds of network request:
+- it downloads the build links **you** give it (pobb.in, pastebin.com, rentry.co);
+- it downloads two small files from Path of Building's public GitHub repository, once per PoB version.
+
+It never contacts pathofexile.com and never asks for or reads your session cookie. Set `POB_MCP_OFFLINE=1` to skip GitHub as well.
+
+## Configuration (optional)
+
+| Variable | Use |
+|---|---|
+| `POB_MCP_POB_DIR` | Use another PoB (PoE2) install folder, or a git checkout of PathOfBuilding-PoE2 |
+| `POB_MCP_BUILDS_DIR` | Where saved builds go (default: `Documents\Path of Building (PoE2)\Builds`) |
+| `POB_MCP_OFFLINE=1` | Never contact GitHub; use the bundled headless files |
+| `POB_MCP_DEBUG=1` | Print Path of Building's console output to stderr |
+
+With Claude Code, add `-e NAME=value` to `claude mcp add`.
+
+## Limitations
+
+- Windows only, like Path of Building. Path of Exile 2 only.
+- Weapon swap sets, and two-handed weapons replacing a shield, are not handled yet in `pob_compare_gear`.
+- `pob_suggest_nodes` skips attribute nodes (Str/Dex/Int choice) as targets.
+- DPS depends on PoB's config (enemy, charges, buffs). `pob_summary` shows the active config, and `pob_compare_gear` can set the enemy for you.
+
+## Troubleshooting
+
+- **"Path of Building (PoE2) not found"**: install it, or set `POB_MCP_POB_DIR` to its folder (the one with `Launch.lua` and `lua51.dll`).
+- **Compatibility warning in `pob_status`**: a new PoB version changed something PoB Verdict uses. Update PoB Verdict: with the `npx` install, restarting your client is enough.
+- **Tools don't appear**: open a new conversation, and check that `claude mcp list` shows `pob` as connected.
+
+## How it works
+
+- `src/server.mjs` is the MCP server (stdio). It starts `src/engine-worker.mjs` in a separate process.
+- The worker loads your PoB's own `lua51.dll` (LuaJIT) through [koffi](https://koffi.dev), runs PoB's `HeadlessWrapper.lua`, then `src/lua/bridge.lua`.
+- PoB's console output never reaches the MCP channel. A crash or a hang only restarts the worker, which reloads the current build.
+- Comparisons use PoB's own calculator, the one behind its item and passive tooltips.
+
+## Development
+
+```powershell
+npm install
+npm test                                    # end-to-end tests through a real MCP client, against your PoB
+$env:POB_MCP_TEST_CODES="a.txt;b.txt"; npm test   # add real builds (files holding a PoB code)
+npm run canary                              # run the suite against the newest PoB release
+node scripts/pob-canary.mjs --ref dev       # ... or against PoB's dev branch
+```
+
+`pob-compat.json` lists the PoB versions the suite has passed on. Issues and pull requests are welcome.
+
+## Credits and license
+
+MIT © Swih. See [LICENSE](LICENSE).
+
+Built on [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) (MIT). `pob-shim/` contains two of its headless files, unmodified, with its license.
+
+PoB Verdict is a fan project. It is not affiliated with or endorsed by Path of Building Community or Grinding Gear Games. Path of Exile is a trademark of Grinding Gear Games.

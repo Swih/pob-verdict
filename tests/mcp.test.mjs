@@ -1,0 +1,164 @@
+// End-to-end: spawns the real server over stdio with the official MCP client and drives the player's PoB.
+// Needs Path of Building (PoE2) installed (or POB_MCP_POB_DIR). Extra real builds: POB_MCP_TEST_CODES="a.txt;b.txt".
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+let client;
+
+async function call(name, args = {}) {
+  const res = await client.callTool({ name, arguments: args });
+  const text = res.content?.[0]?.text ?? "";
+  if (res.isError) return { error: text };
+  return JSON.parse(text.replace(/\n…\(truncated\)$/, ""));
+}
+
+const buildsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob-mcp-builds-"));
+process.env.POB_MCP_BUILDS_DIR = buildsDir; // never write into the player's real PoB folder during tests
+
+before(async () => {
+  client = new Client({ name: "pob-mcp-test", version: "0" });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [path.join(root, "src", "server.mjs")], cwd: root, stderr: "ignore", env: { ...process.env },
+  }));
+});
+after(async () => { await client?.close(); fs.rmSync(buildsDir, { recursive: true, force: true }); });
+
+test("lists the curated tools and the audit prompt", async () => {
+  const { tools } = await client.listTools();
+  const names = tools.map((t) => t.name).sort();
+  assert.deepEqual(names, ["pob_apply", "pob_compare_gear", "pob_export", "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build",
+    "pob_search_tree", "pob_status", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
+  const { prompts } = await client.listPrompts();
+  assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
+});
+
+test("status finds PoB and starts the engine", async () => {
+  const s = await call("pob_status");
+  assert.ok(!s.error, s.error);
+  assert.match(String(s.pob_version), /^\d+\.\d+/);
+  assert.ok(s.tree_version);
+  assert.equal(s.compatibility.compatible, true, `missing: ${s.compatibility.missing}`);
+  if (s.layout === "installed") assert.match(s.headless_files.source, /^(cache|downloaded)$/, `headless files must match the installed PoB version: ${JSON.stringify(s.headless_files)}`);
+});
+
+test("summary without a build gives a clear error", async () => {
+  const s = await call("pob_summary");
+  assert.match(s.error, /No build loaded/);
+});
+
+let code;
+test("new build, apply changes, what-if, suggestions, export/import roundtrip", async () => {
+  const nb = await call("pob_new_build", { class: "Sorceress", level: 90, name: "test" });
+  assert.equal(nb.class, "Sorceress");
+  assert.ok(nb.key_stats.Life > 1000);
+
+  const ap = await call("pob_apply", {
+    add_skill: "Fireball 20/0  1", main_skill: 1,
+    equip: { item_text: "Rarity: RARE\nTest Wand\nWithered Wand\n80% increased Spell Damage" },
+  });
+  assert.ok(!ap.error, ap.error);
+  assert.ok(ap.changes.CombinedDPS.after > ap.changes.CombinedDPS.before);
+  assert.equal(ap.main_skill.skill, "Fireball");
+
+  const robe = "Rarity: RARE\nTest Robe\nRevered Vestments\n+120 to maximum Life\n+40% to Fire Resistance";
+  const wi = await call("pob_what_if", { scenarios: [{ label: "robe", equip: { item_text: robe } }, { label: "bad", allocate: [999999] }] });
+  assert.ok(wi.results[0].changes.Life.diff >= 120, "flat +120 life, scaled by the build's % increased life");
+  assert.ok(wi.results[0].changes.FireResist.diff === 40);
+  assert.match(wi.results[1].error, /Unknown passive node/);
+  const unchanged = await call("pob_summary");
+  assert.equal(unchanged.key_stats.Life, nb.key_stats.Life, "what-if must not change the build");
+
+  const sug = await call("pob_suggest_nodes", { metric: "CombinedDPS", max_cost: 4, limit: 3 });
+  assert.ok(sug.results.length > 0 && sug.results[0].gain > 0);
+
+  const found = await call("pob_search_tree", { query: "spell damage", limit: 2 });
+  const id = found.nodes[0].id;
+  const ap2 = await call("pob_apply", { allocate: [id] });
+  assert.ok(ap2.done.some((d) => d.includes(String(id))));
+
+  const ex = await call("pob_export", { save_as: "test variant" });
+  code = ex.code;
+  assert.ok(fs.readFileSync(ex.saved_to, "utf8").includes("<PathOfBuilding2"));
+  assert.match((await call("pob_export", { save_as: "test variant" })).error, /already exists/);
+  assert.ok(code.length > 500);
+
+  const before = await call("pob_summary");
+  const re = await call("pob_load_build", { code, name: "roundtrip" });
+  assert.deepEqual(re.key_stats, before.key_stats, "roundtrip must keep every key stat");
+});
+
+test("compare_gear: raw DPS winner breaks a resist cap, an owned ring fixes it, numbers match a real equip", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "gear decision" });
+  const setup = await call("pob_apply", {
+    add_skill: "Fireball 20/0  1", main_skill: 1,
+    equip: [
+      { item_text: "Rarity: RARE\nCap Robe\nRevered Vestments\n+150% to all Elemental Resistances" },
+      { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n20% increased Spell Damage" },
+    ],
+  });
+  assert.ok(!setup.error, setup.error);
+  const capped = await call("pob_summary");
+  for (const r of ["FireResist", "ColdResist", "LightningResist"]) assert.equal(capped.key_stats[r], 75, `${r} must start capped`);
+
+  const res = await call("pob_compare_gear", {
+    candidates: [
+      { label: "Wand A", item_text: "Rarity: RARE\nWand A\nWithered Wand\n60% increased Spell Damage" },
+      { label: "Wand B", item_text: "Rarity: RARE\nWand B\nWithered Wand\n120% increased Spell Damage\n-40% to Cold Resistance" },
+    ],
+    owned: [{ label: "Cold ring", item_text: "Rarity: RARE\nCold Ring\nSapphire Ring\n+45% to Cold Resistance", slot: "Ring 1" }],
+  });
+  assert.ok(!res.error, res.error);
+  const [a, b] = res.results;
+  assert.ok(b.objective_value > a.objective_value, "B has more raw DPS");
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, false);
+  assert.equal(b.violations[0].stat, "ColdResist");
+  assert.equal(b.best_fix.with, "Cold ring");
+  assert.equal(b.best_fix.ok, true);
+  assert.match(res.verdict, /Highest raw .*Wand B.*breaks your constraints.*Cold.*Best option .*Wand A.*Best overall: Wand B together with Cold ring/s);
+
+  const unchanged = await call("pob_summary");
+  assert.deepEqual(unchanged.key_stats, capped.key_stats, "compare_gear must not change the build");
+
+  const ap = await call("pob_apply", { equip: [
+    { item_text: "Rarity: RARE\nWand B\nWithered Wand\n120% increased Spell Damage\n-40% to Cold Resistance" },
+    { item_text: "Rarity: RARE\nCold Ring\nSapphire Ring\n+45% to Cold Resistance", slot: "Ring 1" },
+  ] });
+  assert.equal(ap.key_stats[res.objective], b.best_fix.objective_value, "compare_gear must predict exactly what equipping gives");
+  assert.equal(ap.key_stats.ColdResist, 75);
+});
+
+test("bad inputs are refused cleanly", async () => {
+  assert.match((await call("pob_load_build", { code: "not a code!!" })).error, /does not look like/);
+  assert.match((await call("pob_load_build", { url: "https://example.com/x" })).error, /Supported links/);
+  assert.match((await call("pob_load_build", {})).error, /exactly one/);
+  assert.match((await call("pob_apply", { equip: { item_text: "garbage" } })).error, /could not parse/);
+});
+
+test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.env.POB_MCP_TEST_CODES }, async () => {
+  for (const f of process.env.POB_MCP_TEST_CODES.split(";")) {
+    const s = await call("pob_load_build", { file: f });
+    assert.ok(!s.error, `${f}: ${s.error}`);
+    assert.ok(s.key_stats.Life > 0 && s.sidebar.length > 10, f);
+    const sk = await call("pob_get_skills");
+    assert.ok(sk.groups.length > 0);
+    const it = await call("pob_get_items");
+    assert.ok(it.items.length > 0);
+    const sug = await call("pob_suggest_nodes", { metric: "Life", max_cost: 3, limit: 3 });
+    assert.ok(!sug.error, sug.error);
+    // Re-wearing an equipped item must give exactly the base value (no stale cache), Full DPS included
+    const worn = it.items.find((i) => /^Ring/.test(i.slot)) || it.items[0];
+    const cg = await call("pob_compare_gear", { candidates: [{ label: "same", item_text: worn.text, slot: worn.slot }], constraints: { res_cap: false } });
+    assert.ok(!cg.error, cg.error);
+    assert.equal(cg.results[0].objective_value, cg.base_value, `${f}: ${cg.objective} drifted when re-equipping ${worn.slot}`);
+    const sum = await call("pob_summary");
+    if (cg.objective === "FullDPS") assert.ok(Math.abs(cg.base_value - sum.key_stats.FullDPS) / sum.key_stats.FullDPS < 0.001, `${f}: FullDPS ${cg.base_value} vs sidebar ${sum.key_stats.FullDPS}`);
+  }
+});

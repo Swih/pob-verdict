@@ -1,0 +1,25 @@
+{
+  "name": "pob-verdict",
+  "version": "0.1.0",
+  "description": "Settle Path of Exile 2 build decisions with the Path of Building you already use. Local MCP server: no account, no cookies, no trade requests.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "repository": { "type": "git", "url": "git+https://github.com/Swih/pob-verdict.git" },
+  "homepage": "https://github.com/Swih/pob-verdict#readme",
+  "keywords": ["path-of-exile-2", "poe2", "path-of-building", "pob", "mcp", "model-context-protocol", "claude"],
+  "bin": { "pob-verdict": "src/server.mjs" },
+  "main": "src/server.mjs",
+  "engines": { "node": ">=20" },
+  "os": ["win32"],
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test --test-concurrency=1",
+    "canary": "node scripts/pob-canary.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "koffi": "3.5.0",
+    "zod": "4.6.7"
+  }
+}
