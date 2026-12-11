@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.16.0";
+const VERSION = "0.17.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -218,6 +218,7 @@ tool("pob_compare_gear", {
       res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
       chaos_cap: z.boolean().optional(),
       keep_spirit: z.boolean().optional().describe("Unreserved Spirit must stay >= 0 (default true)"),
+      requirements: z.boolean().optional().describe("Strength, Dexterity and Intelligence must stay at the requirements of the items and gems (default true)"),
       min: z.record(z.string(), z.number()).optional().describe("Minimums on PoB outputs, e.g. {\"Life\": 3000, \"TotalEHP\": 20000}"),
     }).optional(),
   },
@@ -272,6 +273,7 @@ tool("pob_rank_uniques", {
       res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
       chaos_cap: z.boolean().optional(),
       keep_spirit: z.boolean().optional().describe("Unreserved Spirit must stay >= 0 (default true)"),
+      requirements: z.boolean().optional().describe("Strength, Dexterity and Intelligence must stay at the requirements of the items and gems (default true)"),
       min: z.record(z.string(), z.number()).optional().describe("Minimums on PoB outputs, e.g. {\"Life\": 3000}"),
     }).optional(),
     max_level: z.number().int().min(1).max(100).optional().describe("Highest level requirement (default: the character's level)"),
@@ -322,6 +324,7 @@ tool("pob_optimize_tree", {
       res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
       chaos_cap: z.boolean().optional(),
       keep_spirit: z.boolean().optional().describe("Unreserved Spirit must stay >= 0 (default true)"),
+      requirements: z.boolean().optional().describe("Strength, Dexterity and Intelligence must stay at the requirements of the items and gems (default true)"),
       min: z.record(z.string(), z.number()).optional().describe("Minimums on PoB outputs, e.g. {\"Life\": 3000}"),
     }).optional(),
     defence_tolerance_pct: z.number().min(0).max(100).optional().describe("How much Life, Energy Shield and EHP may drop, in % (default 0; 100 = ignore defences)"),

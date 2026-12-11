@@ -495,7 +495,7 @@ local function manaSustain(o)
 end
 -- Mana of the main skill, unless it is a small part of Full DPS (a "Load" skill): its mana says nothing about the damage
 local function mainSkillMana(o) if smallMainSkill(o) then return nil end return manaSustain(o) end
-local calcsEnvFor, modSourceName, withTemp
+local calcsEnvFor, modSourceName, withTemp, unmetRequirements
 -- Output of the skill that deals the damage: the main skill, or the biggest Full DPS skill when the main skill is a small part
 local function damageSkillOutput(o)
 	local mainG = build.skillsTab.socketGroupList[build.mainSocketGroup]
@@ -809,6 +809,7 @@ function M.selfcheck()
 	if build then
 		need(build.calcsTab and type(build.calcsTab.GetMiscCalculator) == "function", "calcsTab:GetMiscCalculator")
 		need(build.calcsTab and type(build.calcsTab.mainOutput) == "table", "calcsTab.mainOutput")
+		need(build.calcsTab and type(build.calcsTab.mainOutput) == "table" and build.calcsTab.mainOutput.ReqStrString ~= nil and type(build.calcsTab.mainOutput.Str) == "number", "output ReqStr / Str (attribute requirements)")
 		need(build.spec and type(build.spec.AllocNode) == "function" and type(build.spec.DeallocNode) == "function", "spec:AllocNode/DeallocNode")
 		need(build.spec and type(build.spec.SelectClass) == "function" and build.spec.tree and build.spec.tree.classes, "spec:SelectClass / tree.classes")
 		need(build.itemsTab and type(build.itemsTab.CreateDisplayItemFromRaw) == "function" and type(build.itemsTab.IsItemValidForSlot) == "function", "itemsTab item parsing")
@@ -1239,7 +1240,14 @@ function M.what_if(a)
 				out = out.out
 				local d = deltas(base, out)
 				local ms = mainSkillMana(out)
+				-- Attribute requirements the scenario breaks (an item or gem the character could no longer use)
+				local reqBefore, reqNew = {}, {}
+				for _, r in ipairs(unmetRequirements(base)) do reqBefore[r.stat] = r.value end
+				for _, r in ipairs(unmetRequirements(out)) do
+					if not reqBefore[r.stat] or r.value < reqBefore[r.stat] then reqNew[#reqNew + 1] = r.text end
+				end
 				return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, ascendancy_points = (ascCost or 0) > 0 and ascCost or nil,
+					unmet_requirements = #reqNew > 0 and reqNew or nil,
 					points_refunded = freed > 0 and freed or nil, over_budget = overBudget,
 					nodes_added = addedNames and #addedNames > 0 and addedNames or nil, nodes_removed = #removedNames > 0 and removedNames or nil,
 					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
@@ -1508,6 +1516,17 @@ withEquips = function(equips, fn, info)
 end
 
 local RES = { "Fire", "Cold", "Lightning" }
+local ATTR_NAMES = { Str = "Strength", Dex = "Dexterity", Int = "Intelligence" }
+unmetRequirements = function(out)
+	local list = {}
+	for _, at in ipairs({ "Str", "Dex", "Int" }) do
+		local req, have = tonumber(out["Req" .. at]) or 0, tonumber(out[at]) or 0
+		if req > have then
+			list[#list + 1] = { stat = at, value = num(have), required = num(req), text = string.format("%s %d is under the %d an item or gem needs", ATTR_NAMES[at], have, req) }
+		end
+	end
+	return list
+end
 local function violations(out, c)
 	local v = {}
 	if c.res_cap ~= false then
@@ -1522,6 +1541,10 @@ local function violations(out, c)
 	end
 	if c.keep_spirit ~= false and (out.SpiritUnreserved or 0) < 0 then
 		v[#v + 1] = { stat = "SpiritUnreserved", value = num(out.SpiritUnreserved), text = "Not enough Spirit for the reserved skills" }
+	end
+	-- Attribute requirements of the items and gems (PoB's highest requirement per attribute)
+	if c.requirements ~= false then
+		for _, r in ipairs(unmetRequirements(out)) do v[#v + 1] = r end
 	end
 	for stat, min in pairs(c.min or {}) do
 		if (out[stat] or 0) < min then v[#v + 1] = { stat = stat, value = num(out[stat]), required = min, text = string.format("%s %.0f is below the minimum %.0f", stat, out[stat] or 0, min) } end

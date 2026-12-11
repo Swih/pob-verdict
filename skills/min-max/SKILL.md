@@ -42,6 +42,7 @@ Gains do not add up: "increased" modifiers add to each other, "more" multipliers
 
 Before quoting a gain, check what it rests on:
 - `conditional` nodes (crit recently, enemy ignited, on full life…) count as active only if the config says so: `conditions` names the option (or a threshold such as `enemyDistance`, 10 units = 1 metre) and `met: false` means PoB does not count that stat now. `assumed: true` means it is met only through PoB's default (2 m): ask, a ranged build rarely fights that close. Ask the player whether the condition holds in their fights. `not_in_config` conditions come from the build itself (a mark it applies, the weapon it wields). `gain_pct_without_enemy_conditions` (nodes) and `without_enemy_conditions.gain_pct` (respec) give the gain once the enemy states of the config are off: when it is much smaller than `gain_pct`, the gain rests on them. Say so, or plan under the config the player really has.
+- Attribute requirements: `unmet_requirements` (what-if) and a violation on Str, Dex or Int (gear and respec tools, constraint `requirements`) mean an item or gem the character could no longer use.
 - Mana: compare `ManaPerSecondCost` with `ManaRegenRecovery` (both in `changes`). A plan that raises the cost or cuts regeneration (Mind Over Matter, for one) can leave a skill that cannot be cast nonstop.
 
 ## 5. Report

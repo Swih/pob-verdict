@@ -483,6 +483,12 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   // The what-if names every node it takes: the target and its path
   assert.ok(ob.results[0].nodes_added?.includes(far.name) && ob.results[0].nodes_added.length === far.path_cost, JSON.stringify(ob.results[0]));
   await call("pob_apply", { level: 90 });
+  // An item the character lacks the Strength for: the what-if says so, and gear tools treat it as a broken constraint
+  const maul = { item_text: "Rarity: NORMAL\nAnvil Maul", slot: "Weapon 1" };
+  const heavy = await call("pob_what_if", { scenarios: [{ label: "maul", equip: maul }] });
+  assert.match(heavy.results[0].unmet_requirements?.[0] ?? "", /^Strength \d+ is under the \d+ an item or gem needs/, JSON.stringify(heavy.results[0]).slice(0, 300));
+  const heavyGear = await call("pob_compare_gear", { candidates: [{ label: "maul", ...maul }] });
+  assert.ok(heavyGear.results[0].violations?.some((v) => v.stat === "Str"), JSON.stringify(heavyGear.results[0]).slice(0, 300));
   // Typed rune lines count like the runes PoB writes
   const jacket = "Rarity: RARE\nRune Jacket\nSleek Jacket\n+50 to maximum Life";
   const runes = await call("pob_what_if", { scenarios: [
