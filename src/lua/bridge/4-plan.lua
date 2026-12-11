@@ -3,6 +3,38 @@
 -- Passive tree respec: free the points that are worth least, then spend them (and any extra points) where they are
 -- worth most, step by step on the real tree, each step computed in PoB. Greedy with lazy re-evaluation, so it is
 -- fast enough on endgame builds; it finds good respecs, not a proven optimum.
+-- A tree given as nodes to take and nodes to free (the exact optimizer's answer), set as is: no path search.
+-- PoB drops the nodes it cannot connect to the class start: then the tree is refused.
+local function applySelection(spec, sel)
+	local freedN, addedN = 0, 0
+	for _, id in ipairs(sel.remove or {}) do
+		local n = spec.nodes[tonumber(id)]
+		if n and n.alloc then
+			if n.isAttribute then spec.hashOverrides[n.id] = nil end
+			spec:DeallocSingleNode(n)
+			freedN = freedN + 1
+		end
+	end
+	for _, id in ipairs(sel.add or {}) do
+		local n = spec.nodes[tonumber(id)]
+		if not n then error("Unknown node id " .. tostring(id), 0) end
+		if not n.alloc then
+			n.alloc, n.allocMode = true, 0
+			spec.allocNodes[n.id] = n
+			if n.isAttribute then spec:SwitchAttributeNode(n.id, spec.attributeIndex or 1) end
+			addedN = addedN + 1
+		end
+	end
+	local want = {}
+	for id, n in pairs(spec.allocNodes) do want[id] = n end
+	spec:BuildAllDependsAndPaths()
+	-- PoB drops nodes it cannot connect to the class start: the tree asked for must survive whole
+	local dropped = {}
+	for id, n in pairs(want) do if not spec.allocNodes[id] then dropped[#dropped + 1] = tostring(n.dn) .. " (" .. id .. ")" end end
+	if #dropped > 0 then error("PoB cannot connect this tree to the class start; it drops " .. #dropped .. " nodes: " .. table.concat(dropped, ", ", 1, math.min(#dropped, 12)), 0) end
+	return freedN, addedN
+end
+
 function M.optimize_tree(a)
 	needBuild()
 	local spec = build.spec
@@ -126,7 +158,16 @@ function M.optimize_tree(a)
 
 		-- 0. Nodes the player wants (a jewel socket, a notable): taken first with their path, then kept.
 		-- By default as many points are freed as they cost, so the plan fits the points the tree had.
-		local forced, allocCost = {}, 0
+		local forced, allocCost, freed, stopped, points, used, swaps = {}, 0, 0, {}, 0, 0, 0
+		if a.selection then
+			-- The exact optimizer's tree, computed and reported like the greedy one
+			freed, used = applySelection(spec, a.selection)
+			points = freed + extraN
+			for _, id in ipairs(a.allocate or {}) do
+				local node = spec.nodes[tonumber(id)]
+				if node and node.alloc then forced[#forced + 1] = node.dn end
+			end
+		else
 		for _, id in ipairs(a.allocate or {}) do
 			local node = spec.nodes[tonumber(id)]
 			if not node then error("Unknown node id " .. tostring(id) .. " (pob_search_tree finds ids)", 0) end
@@ -142,7 +183,7 @@ function M.optimize_tree(a)
 		if forcing and a.remove_points == nil then removeN = allocCost end
 
 		-- 1. Free points: lowest loss per point first; constraints must not get worse.
-		local freed, est, est2 = 0, {}, {}
+		local est, est2 = {}, {}
 		-- Removing a node also frees the nodes that hang on it (node.depends): none of them may be kept,
 		-- and keystones stay unless allowed (PoB often gives them no value, yet they define the build)
 		local function removable(node)
@@ -155,7 +196,6 @@ function M.optimize_tree(a)
 			return true
 		end
 		local first = true
-		local stopped = {}
 		while freed < removeN and timeLeft() do
 			local calc = miscCalc()
 			local base = calc({}, useFull2)
@@ -221,7 +261,7 @@ function M.optimize_tree(a)
 		end
 
 		-- 2. Spend points: best gain per point, re-evaluating nodes whose path changed and the current leaders.
-		local points, used = freed + extraN - allocCost, 0
+		points, used = freed + extraN - allocCost, 0
 		if points < 0 then
 			stopped[#stopped + 1] = string.format("The allocated nodes cost %d points and only %d were freed: the plan is %d points over the tree's budget", allocCost, freed + extraN, -points)
 		end
@@ -309,7 +349,6 @@ function M.optimize_tree(a)
 
 		-- 3. Polish: one-point swaps between an allocated leaf and a node next to the tree, while one raises the objective.
 		-- The greedy steps cannot undo an early choice; this catches the cheap cases.
-		local swaps = 0
 		if removeN > 0 then
 			for _ = 1, 4 do
 				if not timeLeft() then break end
@@ -370,6 +409,7 @@ function M.optimize_tree(a)
 			end
 		end
 
+		end
 		local calc = miscCalc()
 		local reportFull = useFull2 or ctx.fullBuild
 		local out = calc({}, reportFull)
@@ -438,7 +478,9 @@ function M.optimize_tree(a)
 			depends_on_config = #dependsOn > 0 and dependsOn or nil,
 			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
 			gain_pct = ctx.b0 ~= 0 and objective ~= "ManaNetPerSecond" and num(gain / math.abs(ctx.b0) * 100) or nil,
-			points_freed = freed, points_spent = used + allocCost, polish_swaps = swaps > 0 and swaps or nil, points_unspent = math.max(0, points - used), net_removed = #netRemove, net_added = #netAdd,
+			points_freed = freed, points_spent = used + allocCost,
+			-- What PoE2 charges to refund the passives this plan removes (PoB's table at the build's level)
+			respec_gold = #netRemove > 0 and data.goldRespecPrices and data.goldRespecPrices[build.characterLevel] and #netRemove * data.goldRespecPrices[build.characterLevel] or nil, polish_swaps = swaps > 0 and swaps or nil, points_unspent = math.max(0, points - used), net_removed = #netRemove, net_added = #netAdd,
 			allocated = #forced > 0 and forced or nil, allocate_cost = allocCost > 0 and allocCost or nil, over_budget = points < 0 and -points or nil,
 			remove = netRemove, add = netAdd, plan_id = treePlanSeq, constraints_ok = #v == 0, no_new_violations = not worse(out), violations = #v > 0 and v or nil, changes = deltas(reportBase, out),
 			stopped = #stopped > 0 and stopped or nil,
@@ -450,7 +492,7 @@ function M.optimize_tree(a)
 				gain_pct = offBefore ~= 0 and num((offAfter - offBefore) / math.abs(offBefore) * 100) or nil } or nil,
 			keystones_taken = #keystones > 0 and keystones or nil, keystones_removed = #keystonesOut > 0 and keystonesOut or nil, gems = a.gems,
 			note = (timeLeft() and "" or "Time budget reached: the search stopped early. ") ..
-				"Greedy search computed in PoB, then one-point swaps while one helps (polish_swaps): a good respec, not a proven optimum. Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
+				(a.selection and "" or "Greedy search computed in PoB, then one-point swaps while one helps (polish_swaps): a good respec, not a proven optimum. ") .. "Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
 				"Between nodes of equal value for the objective, the one that keeps more of 'protected' wins; protect_tolerance_pct makes it a floor. Allocated keystones are kept unless allow_keystone_removal. " ..
 				"constraints_ok: every constraint holds after the plan; no_new_violations: none is worse than at the start (violations marked 'already' were broken before the plan and are not fixed by it). 'stopped' says why fewer points were freed or spent than asked. Nodes marked conditional depend on a config condition: 'conditions' names the option and whether the config meets it (met). " ..
 				"without_enemy_conditions repeats the objective with the enemy states of the config off: a smaller gain there means the plan rests on them. Keystones change the rules of the game: read their drawbacks before recommending one. " ..
@@ -469,6 +511,410 @@ function M.optimize_tree(a)
 	recalc()
 	if not ok then error(res, 0) end
 	return res
+end
+
+-- An attribute node not yet taken reads "+5 to any Attribute", which PoB values at nothing; once taken it gives the
+-- chosen attribute. Measure it as taken: switch it for the call, then put its stats back exactly.
+local NODE_FIELDS = { "dn", "sd", "mods", "modKey", "modList", "keystoneMod", "overlay", "icon", "activeEffectImage", "reminderText" }
+local function asTaken(spec, n, fn)
+	if not (n.isAttribute and not n.alloc) then return fn() end
+	local saved, override = {}, spec.hashOverrides[n.id]
+	for _, k in ipairs(NODE_FIELDS) do saved[k] = n[k] end
+	spec:SwitchAttributeNode(n.id, spec.attributeIndex or 1)
+	if spec.hashOverrides[n.id] then spec:ReplaceNode(n, spec.hashOverrides[n.id]) end
+	local ok, r = pcall(fn)
+	for _, k in ipairs(NODE_FIELDS) do n[k] = saved[k] end
+	spec.hashOverrides[n.id] = override
+	if not ok then error(r, 0) end
+	return r
+end
+
+-- The exact optimizer's model (solved by the server with HiGHS): every node within reach of the tree, what it is
+-- worth alone (an allocated node: what removing it costs; another: what adding it gives), its links, and the floors
+-- the plan must keep. Values are measured in PoB around a tree (the current one, or a plan given in 'around').
+-- Nothing is changed.
+function M.tree_model(a)
+	needBuild()
+	local spec = build.spec
+	local state = spec:CreateUndoState()
+	local prevMode, prevAttr = spec.allocMode, spec.attributeIndex
+	local start = {}
+	for id in pairs(spec.allocNodes) do start[id] = true end
+	local equips = a.equip and override({ equip = a.equip }).equips or nil
+	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function() local function run()
+		spec.allocMode = 0
+		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
+		local ctx = gearContext(a)
+		local objective, c = ctx.objective, ctx.c
+		local useFull = ctx.useFull or (c.min and c.min.FullDPS ~= nil)
+		local function val(out, st)
+			if st == "ManaNetPerSecond" then return (out.ManaRegenRecovery or 0) + (out.ManaLeechGainRate or 0) - (out.ManaPerSecondCost or 0) end
+			return tonumber(out[st]) or 0
+		end
+		-- Floors, from the tree the player has: defences within defence_tolerance_pct, constraints that hold stay held,
+		-- the others get no worse. Resistances use PoB's total before the cap, which adds up node by node.
+		local s0 = miscCalc()({}, useFull)
+		local stats, floors = {}, {}
+		local function floor(st, f) if floors[st] == nil or f > floors[st] then if floors[st] == nil then stats[#stats + 1] = st end floors[st] = f end end
+		local tol = a.defence_tolerance_pct or 0
+		if tol < 100 then
+			for _, st in ipairs({ "Life", "EnergyShield", "TotalEHP" }) do
+				local v0 = val(s0, st)
+				if v0 > 0 then floor(st, v0 * (1 - tol / 100)) end
+			end
+		end
+		if c.res_cap ~= false then for _, e in ipairs(RES) do floor(e .. "ResistTotal", val(s0, e .. "Resist")) end end
+		if c.chaos_cap then floor("ChaosResistTotal", val(s0, "ChaosResist")) end
+		if c.keep_spirit ~= false and s0.SpiritUnreserved then floor("SpiritUnreserved", math.min(0, val(s0, "SpiritUnreserved"))) end
+		if c.requirements ~= false then
+			for _, at in ipairs({ "Str", "Dex", "Int" }) do
+				local req = tonumber(s0["Req" .. at]) or 0
+				if req > 0 then floor(at, math.min(req, val(s0, at))) end
+			end
+		end
+		for st, m in pairs(c.min or {}) do floor(st, math.min(m, val(s0, st))) end
+		if a.protect and a.protect_tolerance_pct then floor(a.protect, val(s0, a.protect) * (1 - a.protect_tolerance_pct / 100)) end
+		-- Linearize around a plan the server found
+		if a.around then applySelection(spec, a.around) end
+		local now = {}
+		for id in pairs(spec.allocNodes) do now[id] = true end
+		local keep, avoid = {}, {}
+		for _, id in ipairs(a.keep or {}) do keep[tonumber(id)] = true end
+		for _, id in ipairs(a.allocate or {}) do keep[tonumber(id)] = true end
+		for _, id in ipairs(a.avoid or {}) do avoid[tonumber(id)] = true end
+		-- Nodes the plan may not take; allocated ones stay as they are
+		local function outside(n)
+			return n.ascendancyName or n.type == "AscendClassStart" or n.type == "Mastery" or n.isMultipleChoiceOption or n.isMultipleChoice
+				or n.unlockConstraint or n.type == "ClassStart" or not n.linked
+		end
+		-- Nodes the player wants are paid for by freeing as many points as their shortest paths cost, unless told otherwise
+		local removeCap = a.remove_points
+		if removeCap == nil and a.allocate and #a.allocate > 0 then
+			removeCap = 0
+			for _, id in ipairs(a.allocate) do
+				local n = spec.nodes[tonumber(id)]
+				if not n then error("Unknown node id " .. tostring(id) .. " (pob_search_tree finds ids)", 0) end
+				if not n.alloc then removeCap = removeCap + (n.path and #n.path or 0) end
+			end
+		end
+		-- Region: the tree plus every node within max_distance of it
+		local reach = math.min(a.max_distance or 10, (a.extra_points or 0) + (removeCap or 0))
+		local dist, queue = {}, {}
+		for id, n in pairs(spec.allocNodes) do if not n.ascendancyName and n.type ~= "AscendClassStart" then dist[id] = 0; queue[#queue + 1] = n end end
+		local qi = 1
+		while queue[qi] do
+			local n = queue[qi]; qi = qi + 1
+			if dist[n.id] < reach then
+				for _, l in ipairs(n.linked) do
+					if dist[l.id] == nil and not outside(l) and not avoid[l.id] then dist[l.id] = dist[n.id] + 1; queue[#queue + 1] = l end
+				end
+			end
+		end
+		for _, id in ipairs(a.allocate or {}) do
+			if not dist[tonumber(id)] then error("Node " .. tostring(id) .. " is further than max_distance from the tree: raise max_distance", 0) end
+		end
+		local calc = miscCalc()
+		local base = calc({}, useFull)
+		local b = val(base, objective)
+		local scale = math.max(1e-9, math.abs(b))
+		local t0, budget, unmeasured = os.clock(), a.time_budget_s or 60, 0
+		local nodes = {}
+		for id, d in pairs(dist) do
+			local n = spec.nodes[id]
+			local isStart = start[id] and true or false
+			-- Fixed in the plan: the class start, weapon set passives, kept nodes, keystones unless allowed, and the
+			-- whole tree when no point may be freed
+			local fixed = (n.alloc and (outside(n) or (n.allocMode or 0) ~= 0)) or keep[id]
+				or (isStart and ((removeCap or 0) == 0 or (n.type == "Keystone" and not a.allow_keystone_removal) or n.isFreeAllocate))
+			local row = { id = id, s = isStart and 1 or 0, a = n.alloc and 1 or 0, f = fixed and 1 or 0, ws = n.alloc and (n.allocMode or 0) or 0,
+				-- r 2: the class start; r 1: a node that stands without a path (in an intuitive leap radius, or free) but
+				-- that PoB does not let other nodes connect through
+				r = n.type == "ClassStart" and 2 or ((n.isFreeAllocate or (n.intuitiveLeapLikesAffecting and #n.intuitiveLeapLikesAffecting > 0)) and 1 or 0),
+				c = n.isFreeAllocate and 0 or 1, v = 0, d = {}, l = {} }
+			for _, l in ipairs(n.linked) do if dist[l.id] then row.l[#row.l + 1] = l.id end end
+			-- A keystone the plan may not take stays out
+			if not (n.type == "Keystone" and not n.alloc and not a.allow_keystone_removal and not keep[id]) then
+				if not fixed and n.sd and #n.sd > 0 then
+					if os.clock() - t0 < budget then
+						local o = n.alloc and { removeNodes = { [n] = true, [n.id] = true } } or { addNodes = { [n] = true } }
+						local out = asTaken(spec, n, function() return calc(o, useFull) end)
+						local sign = n.alloc and -1 or 1
+						row.v = sign * (val(out, objective) - b) / scale
+						for k, st in ipairs(stats) do row.d[k] = sign * (val(out, st) - val(base, st)) end
+					else unmeasured = unmeasured + 1 end
+				end
+				nodes[#nodes + 1] = row
+			end
+		end
+		local baseStats = {}
+		for k, st in ipairs(stats) do baseStats[k] = val(base, st) end
+		local fl = {}
+		for k, st in ipairs(stats) do fl[k] = floors[st] end
+		return { objective = objective, base = b, stats = stats, base_stats = baseStats, floors = fl, nodes = nodes,
+			extra_points = a.extra_points or 0, remove_points = removeCap or 0, reach = reach, unmeasured = unmeasured > 0 and unmeasured or nil,
+			seconds = math.floor((os.clock() - t0) * 10 + 0.5) / 10 }
+	end
+	if equips then return withEquips(equips, run) end
+	return run() end)
+	spec.allocMode, spec.attributeIndex = prevMode, prevAttr
+	spec:RestoreUndoState(state)
+	recalc()
+	if not ok then error(res, 0) end
+	return res
+end
+
+-- Points from quests, by the area level of the act where they are earned (PoB's quest table)
+local function questPointsAt(level)
+	local qp = 0
+	for _, act in ipairs(build.acts or {}) do if (act.level or 0) <= level then qp = math.max(qp, act.questPoints or 0) end end
+	return qp
+end
+-- The character level at which the n-th passive point is available
+local function levelForPoint(n)
+	for lvl = 1, 100 do if lvl - 1 + questPointsAt(lvl) >= n then return lvl end end
+	return 100
+end
+
+-- Leveling plan: the order to take this build's passives in, from the class start, best value per point first and
+-- always connected; then the ascendancy in pairs (one trial each), gems and uniques by level requirement, and the
+-- quest rewards. Values are measured with the build's gear and gems at its level: they rank the passives, they do not
+-- predict the damage while leveling. Nothing is changed.
+function M.leveling(a)
+	needBuild()
+	local spec = build.spec
+	local state = spec:CreateUndoState()
+	local targets, ascTargets, setNodes, setList = {}, {}, 0, {}
+	for id, n in pairs(spec.allocNodes) do
+		if n.ascendancyName then
+			if n.type ~= "AscendClassStart" and not n.isFreeAllocate then ascTargets[id] = n end
+		elseif n.type ~= "ClassStart" then
+			if (n.allocMode or 0) ~= 0 then setNodes = setNodes + 1; setList[#setList + 1] = { n, n.allocMode } else targets[id] = n end
+		end
+	end
+	local ok, res = pcall(withTemp, gearConfig(a), nil, function()
+		local objective = a.objective or "CombinedDPS"
+		local useFull = objective == "FullDPS"
+		local finalOut = miscCalc()({}, useFull)
+		if type(finalOut[objective]) ~= "number" then error("Unknown objective '" .. tostring(objective) .. "'", 0) end
+		local fObj, fEhp = finalOut[objective] or 0, finalOut.TotalEHP or 0
+		-- Everything but the class starts goes; attribute choices stay in hashOverrides and come back with their node
+		for id, n in pairs(spec.allocNodes) do
+			if n.type ~= "ClassStart" and n.type ~= "AscendClassStart" then n.alloc, n.allocMode = false, 0; spec.allocNodes[id] = nil end
+		end
+		spec:BuildAllDependsAndPaths()
+		local t0, budget = os.clock(), a.time_budget_s or 60
+		local function plan(pool, isAsc)
+			local steps, taken, cache = {}, 0, {}
+			local remaining = 0
+			for _ in pairs(pool) do remaining = remaining + 1 end
+			while remaining > 0 do
+				-- Paths from the allocated nodes through nodes of the plan only
+				local prev, dist, q = {}, {}, {}
+				for id, n in pairs(spec.allocNodes) do if (n.ascendancyName and true or false) == isAsc then dist[id] = 0; q[#q + 1] = n end end
+				local qi = 1
+				while q[qi] do
+					local n = q[qi]; qi = qi + 1
+					for _, l in ipairs(n.linked or {}) do
+						if pool[l.id] and not l.alloc and dist[l.id] == nil then dist[l.id] = dist[n.id] + 1; prev[l.id] = n; q[#q + 1] = l end
+					end
+				end
+				-- Passives a jewel lets you take without a path (From Nothing, Intuitive Leap): one point each
+				for id in pairs(pool) do
+					local n = spec.nodes[id]
+					if dist[id] == nil and not n.alloc and (n.isFreeAllocate or (n.intuitiveLeapLikesAffecting and #n.intuitiveLeapLikesAffecting > 0)) then dist[id] = 1 end
+				end
+				local calc = miscCalc()
+				local base = calc({}, useFull)
+				local bObj, bEhp = base[objective] or 0, base.TotalEHP or 0
+				local function pathOf(id)
+					local path, cur = {}, spec.nodes[id]
+					while cur and not cur.alloc do table.insert(path, 1, cur); cur = prev[cur.id] end
+					return path
+				end
+				local function value(out)
+					local g = ((out[objective] or 0) - bObj) / math.max(1e-9, math.abs(fObj))
+					if a.objective == nil or a.balanced ~= false then g = g + ((out.TotalEHP or 0) - bEhp) / math.max(1e-9, math.abs(fEhp)) end
+					return g
+				end
+				local function eval(id)
+					local path = pathOf(id)
+					local set = {}
+					for _, p in ipairs(path) do set[p] = true end
+					local out = calc({ addNodes = set }, useFull)
+					cache[id] = { len = #path, v = value(out) / #path, out = out }
+					return cache[id]
+				end
+				local cands = {}
+				for id in pairs(pool) do
+					if not spec.nodes[id].alloc and dist[id] and dist[id] <= (a.look_ahead or 6) then cands[#cands + 1] = id end
+				end
+				-- Only long paths left (a jewel socket far out): the nearest node
+				if #cands == 0 then
+					for id in pairs(pool) do
+						if not spec.nodes[id].alloc and dist[id] and (#cands == 0 or dist[id] < dist[cands[1]] or (dist[id] == dist[cands[1]] and id < cands[1])) then cands = { id } end
+					end
+				end
+				if #cands == 0 then break end
+				for _, id in ipairs(cands) do
+					if (not cache[id] or cache[id].len ~= dist[id]) and os.clock() - t0 < budget then eval(id) end
+				end
+				table.sort(cands, function(x, y)
+					local vx, vy = cache[x] and cache[x].v or -math.huge, cache[y] and cache[y].v or -math.huge
+					if vx ~= vy then return vx > vy end
+					return x < y
+				end)
+				-- Values change as the tree grows: the leaders are measured again before one is taken
+				local best
+				for i = 1, math.min(6, #cands) do
+					if os.clock() - t0 >= budget then break end
+					local c = eval(cands[i])
+					if not best or c.v > cache[best].v then best = cands[i] end
+				end
+				best = best or cands[1]
+				local path = pathOf(best)
+				local names = {}
+				for _, p in ipairs(path) do
+					p.alloc = true; p.allocMode = 0; spec.allocNodes[p.id] = p
+					names[#names + 1] = p.dn
+					remaining = remaining - 1
+				end
+				spec:BuildAllDependsAndPaths()
+				taken = taken + #path
+				local out = cache[best] and cache[best].out or calc({}, useFull)
+				local step = { points = taken, take = names, toward = spec.nodes[best].dn,
+					[objective .. "_pct_of_final"] = fObj ~= 0 and num((out[objective] or 0) / fObj * 100) or nil,
+					ehp_pct_of_final = fEhp ~= 0 and num((out.TotalEHP or 0) / fEhp * 100) or nil }
+				if isAsc then step.trial = math.ceil(taken / 2) else step.level = levelForPoint(taken) end
+				steps[#steps + 1] = step
+				for id in pairs(cache) do if spec.nodes[id].alloc then cache[id] = nil end end
+			end
+			return steps, remaining
+		end
+		local passives, unplaced = plan(targets, false)
+		-- Ascendancy last, on the whole tree, weapon set passives included
+		for id, n in pairs(targets) do if not n.alloc then n.alloc = true; spec.allocNodes[id] = n end end
+		for _, e in ipairs(setList) do e[1].alloc = true; e[1].allocMode = e[2]; spec.allocNodes[e[1].id] = e[1] end
+		spec:BuildAllDependsAndPaths()
+		local asc = plan(ascTargets, true)
+		-- Gems and uniques by the level they need
+		local gems = {}
+		for gi, g in ipairs(build.skillsTab.socketGroupList) do
+			for _, gem in ipairs(g.gemList or {}) do
+				local ge = gem.gemData and gem.gemData.grantedEffect
+				local lv = ge and ge.levels and ge.levels[gem.level or 1]
+				if ge then
+					local req = lv and lv.levelRequirement
+					gems[#gems + 1] = { gem = gemName(gem), group = gi, support = ge.support or nil, level = gem.level, required_level = (req or 0) > 0 and req or nil }
+				end
+			end
+		end
+		table.sort(gems, function(x, y) if (x.required_level or 0) ~= (y.required_level or 0) then return (x.required_level or 0) < (y.required_level or 0) end return x.gem < y.gem end)
+		local uniques = {}
+		for _, e in ipairs(equippedItems()) do
+			if e.item.rarity == "UNIQUE" or e.item.rarity == "RELIC" then
+				uniques[#uniques + 1] = { name = e.item.title or e.item.name, slot = e.slot, required_level = e.item.requirements and e.item.requirements.level or 0 }
+			end
+		end
+		table.sort(uniques, function(x, y) return x.required_level < y.required_level end)
+		local rewards = {}
+		for _, q in ipairs(data.questRewards or {}) do
+			if q.Stat then rewards[#rewards + 1] = { act = q.Act, area = q.Area, area_level = q.AreaLevel, reward = q.Stat } end
+		end
+		local limit = a.limit or 80
+		local cut = #passives > limit
+		while #passives > limit do table.remove(passives) end
+		return {
+			objective = objective, balanced = (a.objective == nil or a.balanced ~= false) or nil,
+			passives = passives, passives_cut = cut or nil, ascendancy = #asc > 0 and asc or nil,
+			weapon_set_passives_left_out = setNodes > 0 and setNodes or nil, passives_not_placed = unplaced > 0 and unplaced or nil,
+			gems = gems, uniques = #uniques > 0 and uniques or nil, quest_rewards = rewards,
+			time_budget_reached = os.clock() - t0 >= budget or nil,
+			note = "Order to take the build's passives in from the class start, always connected: each step takes the path toward the node worth most per point (" .. objective ..
+				((a.objective == nil or a.balanced ~= false) and " and EHP, each as a share of the final build" or "") .. "). level: the character level with that many points, counting the quest points PoB gives by act (area level). " ..
+				"The *_pct_of_final columns are measured with the build's final gear, gems and level: they rank the passives, they do not predict leveling damage. Ascendancy: two points per trial. " ..
+				"Gems: required_level of the gem at its level in the build (PoB has none for supports). quest_rewards come from PoB's quest table. Nothing was changed.",
+		}
+	end)
+	spec:RestoreUndoState(state)
+	recalc()
+	if not ok then error(res, 0) end
+	return res
+end
+
+-- PoE2 rules and constants as this PoB computes them, from the game data PoB carries: quote these, not PoE1 knowledge
+function M.mechanics(a)
+	local g, ch, mo, mi = data.gameConstants or {}, data.characterConstants or {}, data.monsterConstants or {}, data.misc or {}
+	local facts = {}
+	local function add(topic, fact, value, source)
+		if type(value) ~= "number" then return end
+		if a.topic and a.topic ~= topic then return end
+		facts[#facts + 1] = { topic = topic, fact = fact, value = num(value), source = source }
+	end
+	local div = function(x, d) return type(x) == "number" and x / d or nil end
+	add("defence", "Base maximum elemental resistance (%)", ch["base_maximum_all_resistances_%"], "characterConstants")
+	add("defence", "Highest maximum resistance modifiers can reach (%)", mi.MaxResistCap, "misc.MaxResistCap")
+	add("defence", "Lowest resistance (%)", mi.ResistFloor, "misc.ResistFloor")
+	add("defence", "Base maximum block chance (%)", ch["object_inherent_base_maximum_block_%_from_ot"], "characterConstants")
+	add("defence", "Block chance cap (%)", mi.BlockChanceCap, "misc.BlockChanceCap")
+	add("defence", "Chance to evade cap (%)", mi.EvadeChanceCap, "gameConstants DefaultMaxEvadeChancePercent")
+	add("defence", "Share of a deflected hit's damage prevented (%)", mi.DeflectEffect, "gameConstants BasePercentDamageDeflected")
+	add("defence", "Deflection chance cap (%)", mi.DeflectionChanceCap, "misc.DeflectionChanceCap")
+	add("defence", "Physical damage reduction cap (%)", mi.DamageReductionCap, "characterConstants maximum_physical_damage_reduction_%")
+	add("defence", "Armour vs a hit: reduction % = armour / (armour + this x damage) x 100", mi.ArmourRatio, "misc.ArmourRatio, CalcDefence armourReductionF")
+	add("defence", "Energy shield recharge (% of maximum per second)", div(ch["energy_shield_recharge_rate_per_minute_%"], 60), "characterConstants")
+	add("defence", "Energy shield recharge delay (s)", mi.EnergyShieldRechargeDelay, "misc.EnergyShieldRechargeDelay")
+	add("defence", "Mana regeneration (% of maximum per second)", div(mi.ManaRegenBase, 0.01), "characterConstants")
+	add("offence", "Base critical hit damage bonus (%)", ch["base_critical_hit_damage_bonus"], "characterConstants")
+	add("offence", "Unarmed base critical hit chance (%)", div(ch["unarmed_base_critical_strike_chance"], 100), "characterConstants")
+	add("offence", "Accuracy starts losing effect at (units; 10 = 1 m)", mi.AccuracyFalloffStart, "misc.AccuracyFalloffStart")
+	add("offence", "Accuracy falloff ends at (units)", mi.AccuracyFalloffEnd, "misc.AccuracyFalloffEnd")
+	add("offence", "Accuracy at maximum distance (% less)", mi.MaxAccuracyRangePenalty, "characterConstants")
+	add("ailments", "Ignite: damage per second, % of the hit's fire damage", div(mi.IgnitePercentBase, 0.01), "gameConstants IgniteHitDamagePercentPerMinute")
+	add("ailments", "Ignite base duration (s)", mi.IgniteDurationBase, "gameConstants BaseIgniteDuration")
+	add("ailments", "Bleeding: damage per second, % of the hit's physical damage", div(mi.BleedPercentBase, 0.01), "gameConstants")
+	add("ailments", "Bleeding base duration (s)", mi.BleedDurationBase, "gameConstants")
+	add("ailments", "Poison: damage per second, % of the hit's damage", div(mi.PoisonPercentBase, 0.01), "gameConstants")
+	add("ailments", "Poison base duration (s)", mi.PoisonDurationBase, "gameConstants")
+	add("ailments", "Freeze duration on enemies (s)", g.FreezeDuration, "gameConstants FreezeDuration")
+	add("ailments", "Freeze duration on players (s)", g.FreezeDurationPlayer, "gameConstants FreezeDurationPlayer")
+	add("stun", "Heavy stun base duration on players (s)", div(ch["base_heavy_stun_duration_ms"], 1000), "characterConstants")
+	add("stun", "Heavy stun base duration on enemies (s)", div(mo["base_heavy_stun_duration_ms"], 1000), "monsterConstants")
+	add("stun", "Light stun base duration (s)", mi.StunBaseDuration, "characterConstants")
+	add("stun", "Light stun minimum chance (%)", g.LightStunMinimumChance, "gameConstants")
+	add("enemy", "Enemy base maximum resistance (%)", mo["base_maximum_all_resistances_%"], "monsterConstants")
+	add("enemy", "Enemy base critical hit damage bonus (%)", mo["base_critical_hit_damage_bonus"], "monsterConstants")
+	add("enemy", "Highest enemy level PoB computes", mi.MaxEnemyLevel, "misc.MaxEnemyLevel")
+	local level = build and build.characterLevel
+	if data.goldRespecPrices and level then add("respec", "Gold to refund one passive at level " .. level .. " (ascendancy: x" .. (g.AscendancyRespecCost or 5) .. ")", data.goldRespecPrices[level], "goldRespecPrices") end
+	local out = { facts = facts }
+	if not a.topic or a.topic == "progression" then
+		local penalty
+		for _, v in ipairs(configVars()) do
+			if v.var == "resistancePenalty" and v.list then
+				penalty = {}
+				for _, o in ipairs(v.list) do penalty[#penalty + 1] = strip(o.label) end
+			end
+		end
+		out.resistance_penalty = penalty
+		local rewards = {}
+		for _, q in ipairs(data.questRewards or {}) do
+			if q.Stat then rewards[#rewards + 1] = string.format("Act %s, %s (area level %s): %s", tostring(q.Act), tostring(q.Area), tostring(q.AreaLevel), q.Stat) end
+		end
+		out.quest_rewards = rewards
+	end
+	-- Any constant by name, as the game data names it
+	if a.query and a.query ~= "" then
+		local qq, found = a.query:lower(), {}
+		for tname, t in pairs({ gameConstants = g, characterConstants = ch, monsterConstants = mo, misc = mi }) do
+			for k, v in pairs(t) do
+				if type(v) == "number" and tostring(k):lower():find(qq, 1, true) then found[#found + 1] = { table = tname, name = k, value = num(v) } end
+			end
+		end
+		table.sort(found, function(x, y) return x.name < y.name end)
+		out.constants = found
+	end
+	out.note = "Path of Exile 2 as this Path of Building computes it, from the game data PoB carries (its version: pob_status). PoE2 differs from PoE1 on many of these: quote these values, not PoE1 knowledge. 'query' finds any constant by name (freeze, stun, armour…). pob_explain shows how a number of the build is computed."
+	return out
 end
 
 -- Explain one PoB output: the calculation PoB shows on hover (Calcs tab breakdown) and every modifier behind it,

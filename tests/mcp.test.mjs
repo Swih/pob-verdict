@@ -38,14 +38,14 @@ test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
-    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_load_build", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
+    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_leveling", "pob_load_build", "pob_mechanics", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
   // Definitions go with every request: keep them lean
   const defs = JSON.stringify(tools);
   assert.ok(!defs.includes("9007199254740991") && !defs.includes("$schema"), "no SDK filler in the tool definitions");
-  assert.ok(defs.length < 34_000, `tool definitions grew to ${defs.length} characters`);
+  assert.ok(defs.length < 36_000, `tool definitions grew to ${defs.length} characters`);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -733,6 +733,72 @@ test("meta: a pasted snapshot is matched to PoB's data and the build; what it la
   assert.ok((m.unknown ?? []).length === 0 || !m.unknown.includes("Staff"));
   assert.deepEqual((await call("pob_summary")).key_stats, before, "the comparison leaves the build as it was");
   assert.match((await call("pob_meta", { snapshot: "nothing useful here", league: "Standard" })).error ?? "", /No 'name {2}percentage' pairs/);
+});
+
+test("sync: a build saved in PoB is read again before the next call, never over changes made here", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "sync" });
+  const saved = await call("pob_export", { save_as: "sync-test" });
+  const loaded = await call("pob_load_build", { saved: "sync-test" });
+  assert.match(loaded.synced_with ?? "", /sync-test\.xml/);
+  const level0 = (await call("pob_summary")).level;
+  // The player changes the level in PoB and saves
+  const saveInPob = (level, bumpS) => {
+    const xml = fs.readFileSync(saved.saved_to, "utf8").replace(/(<Build\b[^>]*\blevel=")\d+"/, `$1${level}"`);
+    fs.writeFileSync(saved.saved_to, xml);
+    const t = new Date(Date.now() + bumpS * 1000);
+    fs.utimesSync(saved.saved_to, t, t);
+  };
+  saveInPob(level0 - 10, 10);
+  const s1 = await call("pob_summary");
+  assert.match(s1.synced ?? "", /saved in Path of Building/);
+  assert.equal(s1.level, level0 - 10);
+  assert.equal((await call("pob_summary")).synced, undefined, "read once per save");
+  // A change made here is not overwritten by the next save in PoB
+  await call("pob_apply", { level: level0 - 5 });
+  saveInPob(level0 - 20, 20);
+  const s2 = await call("pob_summary");
+  assert.match(s2.sync_warning ?? "", /changes not saved there/);
+  assert.equal(s2.level, level0 - 5);
+  assert.equal((await call("pob_load_build", { saved: "latest" })).level ?? (await call("pob_summary")).level, level0 - 20);
+  assert.match((await call("pob_load_build", { saved: "no such build" })).error ?? "", /No saved builds match .*sync-test/);
+});
+
+test("exact respec: HiGHS on PoB's node values, checked in PoB, never worse than greedy, plan applies as computed", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "exact" });
+  const before = (await call("pob_summary")).key_stats;
+  const r = await call("pob_optimize_tree", { extra_points: 4, method: "exact", objective: "CombinedDPS" });
+  assert.equal(r.method, "exact", JSON.stringify(r).slice(0, 400));
+  assert.ok(r.after >= r.compared.greedy_after - 1e-6, `${r.after} < greedy ${r.compared.greedy_after}`);
+  assert.ok(r.compared.exact_rounds >= 1 && r.compared.model.nodes > 0);
+  assert.ok(r.add.length > 0 && r.add.length <= 4 && r.no_new_violations);
+  assert.deepEqual((await call("pob_summary")).key_stats, before, "the search leaves the build as it was");
+  const wi = await call("pob_what_if", { scenarios: [{ tree_plan: r.plan_id }] });
+  assert.ok(Math.abs((wi.results[0].changes?.CombinedDPS?.after ?? 0) - r.after) < 0.5, JSON.stringify(wi.results[0].changes?.CombinedDPS));
+  assert.match((await call("pob_optimize_tree", { extra_points: 2, method: "exact", include_ascendancy: true })).error ?? "", /main tree only/);
+});
+
+test("mechanics come from PoB's game data, not from memory", async () => {
+  const m = await call("pob_mechanics", { topic: "defence" });
+  assert.ok(m.facts.length > 5 && m.facts.every((f) => f.topic === "defence" && typeof f.value === "number"));
+  assert.ok(m.facts.some((f) => /maximum elemental resistance/.test(f.fact) && f.value === 75));
+  const all = await call("pob_mechanics", { query: "freeze" });
+  assert.ok(all.quest_rewards.length > 5 && all.resistance_penalty.length > 2);
+  assert.ok(all.constants.length > 0 && all.constants.every((c) => /freeze/i.test(c.name)));
+});
+
+test("leveling plan: every step stays connected and the build comes back intact", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "leveling" });
+  const before = (await call("pob_summary")).key_stats;
+  const l = await call("pob_leveling", { limit: 200 });
+  assert.ok(l.passives.length > 5, JSON.stringify(l).slice(0, 400));
+  assert.ok(l.passives.every((s, i, t) => s.take.length > 0 && (i === 0 || s.points > t[i - 1].points && s.level >= t[i - 1].level)));
+  const tree = (await call("pob_search_tree", { allocated: true, limit: 300 }));
+  const allocated = tree.nodes ?? tree.results ?? [];
+  if (allocated.length) assert.ok(l.passives.at(-1).points >= allocated.filter((n) => !n.ascendancy).length - 30);
+  // The full tree, all passives taken: the last step reaches the final build
+  assert.ok(Math.abs(l.passives.at(-1).CombinedDPS_pct_of_final - 100) < 0.5, String(l.passives.at(-1).CombinedDPS_pct_of_final));
+  assert.ok(l.gems.length > 0 && l.quest_rewards.length > 0);
+  assert.deepEqual((await call("pob_summary")).key_stats, before, "planning leaves the build as it was");
 });
 
 test("charms: an equipped charm PoB does not count is named", async () => {

@@ -22,7 +22,7 @@ const [name, json] = args;
 if (!name) { console.error("usage: pob-cli.mjs list | <tool> [json args] | batch '[{tool,args}…]' [--build file] [--json]"); process.exit(2); }
 
 const client = new Client({ name: "pob-cli", version: "1" });
-await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(here, "..", "src", "server.mjs")], stderr: "ignore" }));
+await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(here, "..", "src", "server.mjs")], env: { ...process.env }, stderr: "ignore" }));
 try {
   if (name === "list") {
     const { tools } = await client.listTools();

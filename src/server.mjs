@@ -10,8 +10,9 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 import { parseSnapshot } from "./meta.mjs";
+import { exactTree } from "./tree-ilp.mjs";
 
-const VERSION = "0.31.0";
+const VERSION = "0.32.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -21,6 +22,7 @@ Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, the
 - DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config.
 - pob_explain shows PoB's own formula and the modifiers behind any stat, with their source; pob_worth what each piece of the build is worth. Use them to explain before recommending.
 - pob_meta reads build statistics the player pastes from poe.ninja: never fetch them yourself.
+- PoE2 is not PoE1: for a rule or a constant (caps, ailments, stun, quest rewards), use pob_mechanics, not memory.
 - Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first. pob_undo takes a change back.
 - Lead with gains you are sure of: pob_gear_score rates each equipped rare and measures a better copy of it, which changes nothing else in the build. Gem, passive and config changes depend on what the player can change: present them as options with their condition.
 - Gains do not add up: test the final combination in one pob_what_if scenario before quoting it.
@@ -60,8 +62,37 @@ function shortenNote(name, obj) {
   }
   return out;
 }
+// Sync with Path of Building: a build loaded from a file (or saved there) is read again when the player saves it in
+// PoB, before the next tool call. Changes made here and not saved are never overwritten: a warning says so instead.
+const sync = { file: null, mtimeMs: 0, name: null, dirty: false };
+function watchFile(file, name) {
+  try { sync.mtimeMs = fs.statSync(file).mtimeMs; Object.assign(sync, { file, name, dirty: false }); } catch { sync.file = null; }
+}
+const CHANGES = new Set(["pob_apply", "pob_undo"]);
+async function syncBefore(name) {
+  if (!sync.file || name === "pob_load_build" || name === "pob_new_build" || name === "pob_status") return null;
+  let st;
+  try { st = fs.statSync(sync.file); } catch { return null; }
+  if (st.mtimeMs === sync.mtimeMs) return null;
+  const when = new Date(st.mtimeMs).toLocaleTimeString();
+  if (sync.dirty) {
+    sync.mtimeMs = st.mtimeMs; // warned once per save
+    return { sync_warning: `${path.basename(sync.file)} was saved in Path of Building at ${when}, but this session has changes not saved there: the results below do not include PoB's version. pob_load_build saved="${sync.name}" takes PoB's version (these changes are lost; pob_undo brings them back), pob_export save_as keeps these.` };
+  }
+  let xml;
+  try { xml = readBuildFile(sync.file); } catch { return null; } // PoB may still be writing it: try again next call
+  if (!/<PathOfBuilding2\b/.test(xml)) return null;
+  await engine.call("load_xml", { xml, name: sync.name });
+  sync.mtimeMs = st.mtimeMs;
+  return { synced: `Read ${path.basename(sync.file)} again: it was saved in Path of Building at ${when}. The results below use that version.` };
+}
 const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {
-  try { return reply(shortenNote(name, await fn(args ?? {}))); } catch (e) { return fail(e); }
+  try {
+    const note = await syncBefore(name);
+    const out = await fn(args ?? {});
+    if (CHANGES.has(name) || (name === "pob_config" && args?.set)) sync.dirty = true;
+    return reply(shortenNote(name, note && out && typeof out === "object" && !Array.isArray(out) ? { ...note, ...out } : out));
+  } catch (e) { return fail(e); }
 });
 const RO = { readOnlyHint: true, openWorldHint: false };
 
@@ -111,14 +142,45 @@ const scenario = z.object({
 
 // A build given as a code, a paste link, a file or raw XML.
 const buildSource = {
+  saved: z.string().max(200).optional().describe("Build in PoB's Builds folder by name, or \"latest\"; reread when saved in PoB"),
   code: z.string().optional().describe("Path of Building export code"),
   url: z.string().optional().describe("https link to pobb.in, pastebin.com or rentry.co"),
   file: z.string().optional().describe("Path to a .xml build or a text file holding a code"),
   xml: z.string().optional().describe("Raw PoB XML"),
 };
-async function sourceXml({ code, url, file, xml }) {
-  const given = [code, url, file, xml].filter(Boolean).length;
-  if (given !== 1) throw new Error("Give exactly one of: code, url, file, xml.");
+// Builds saved in PoB's Builds folder (and its subfolders), most recent first
+function savedBuilds() {
+  const root = buildsDir(), out = [];
+  const walk = (dir, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() && depth < 3) walk(p, depth + 1);
+      else if (e.isFile() && /\.xml$/i.test(e.name)) {
+        try { out.push({ file: p, name: path.relative(root, p).replace(/\.xml$/i, "").replace(/\\/g, "/"), mtimeMs: fs.statSync(p).mtimeMs }); } catch {}
+      }
+    }
+  };
+  walk(root, 0);
+  return out.sort((x, y) => y.mtimeMs - x.mtimeMs);
+}
+function findSaved(name) {
+  const all = savedBuilds();
+  if (!all.length) throw new Error(`No saved build in ${buildsDir()} (set POB_MCP_BUILDS_DIR if PoB saves elsewhere)`);
+  if (name.toLowerCase() === "latest") return all[0];
+  const n = name.toLowerCase().replace(/\\/g, "/").replace(/\.xml$/, "");
+  const hit = all.find((b) => b.name.toLowerCase() === n) ?? all.find((b) => path.basename(b.name).toLowerCase() === n);
+  if (hit) return hit;
+  const some = all.filter((b) => b.name.toLowerCase().includes(n));
+  if (some.length === 1) return some[0];
+  const list = (some.length ? some : all).slice(0, 12).map((b) => b.name).join("; ");
+  throw new Error(`${some.length ? "Several" : "No"} saved builds match '${name}'. ${some.length ? "Matches" : "Most recent"}: ${list}`);
+}
+async function sourceXml({ saved, code, url, file, xml }) {
+  const given = [saved, code, url, file, xml].filter(Boolean).length;
+  if (given !== 1) throw new Error("Give exactly one of: saved, code, url, file, xml.");
+  if (saved) file = findSaved(saved).file;
   let source = xml;
   if (code) source = decodeCode(code);
   if (url) source = decodeCode(await fetchCode(url));
@@ -148,7 +210,12 @@ tool("pob_load_build", {
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 }, async (a) => {
   const xml = await sourceXml(a);
-  return engine.call("load_xml", { xml, name: a.name || (a.url ? a.url : a.file ? path.basename(a.file) : "build") });
+  const savedFile = a.saved ? findSaved(a.saved) : null;
+  const name = a.name || (savedFile ? savedFile.name : a.url ? a.url : a.file ? path.basename(a.file) : "build");
+  const out = await engine.call("load_xml", { xml, name });
+  if (savedFile || a.file) watchFile(savedFile ? savedFile.file : path.resolve(a.file), savedFile ? savedFile.name : name);
+  else sync.file = null;
+  return savedFile || a.file ? { ...out, synced_with: `${savedFile ? savedFile.file : path.resolve(a.file)}: read again whenever it is saved in Path of Building` } : out;
 });
 
 tool("pob_new_build", {
@@ -161,7 +228,7 @@ tool("pob_new_build", {
     name: z.string().optional(),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-}, async (a) => engine.call("new_build", a));
+}, async (a) => { sync.file = null; return engine.call("new_build", a); });
 
 tool("pob_summary", {
   title: "Build summary",
@@ -299,6 +366,30 @@ tool("pob_worth", {
   annotations: RO,
 }, async (a) => engine.call("worth", a, { timeoutMs: 240_000 }));
 
+tool("pob_leveling", {
+  title: "Leveling plan",
+  description: "Order to take this build's passives in from the class start (always connected, best value per point first, with the level each point comes at), ascendancy by trial, gems and uniques by level requirement, quest rewards. Read-only.",
+  inputSchema: {
+    objective: z.string().optional().describe("Default CombinedDPS, balanced with EHP"),
+    balanced: z.boolean().optional().describe("Weigh EHP as much as the objective (default true)"),
+    limit: z.number().int().min(10).max(200).optional(),
+    enemy,
+    config: configMap.optional(),
+    time_budget_s: z.number().min(10).max(170).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("leveling", a, { timeoutMs: ((a.time_budget_s ?? 60) + 60) * 1000 }));
+
+tool("pob_mechanics", {
+  title: "PoE2 rules and constants",
+  description: "PoE2 mechanics as this PoB computes them, from the game data it carries: resistance and block caps, armour formula, ES recharge, crit bonus, ailment damage and durations, stun, enemy values, resistance penalty by act, quest rewards, respec gold. Quote these, not PoE1 knowledge.",
+  inputSchema: {
+    topic: z.enum(["defence", "offence", "ailments", "stun", "enemy", "respec", "progression"]).optional(),
+    query: z.string().max(40).optional().describe("Any game constant by name, e.g. freeze, stun"),
+  },
+  annotations: RO,
+}, async (a) => engine.call("mechanics", a));
+
 tool("pob_meta", {
   title: "Compare with what other players use",
   description: "Build statistics the player copied from poe.ninja (fetches nothing): which popular uniques, supports, keystones and anoints this build lacks, each measured in PoB. Read-only.",
@@ -418,7 +509,7 @@ tool("pob_craft_item", {
 
 tool("pob_optimize_tree", {
   title: "Respec the passive tree",
-  description: "Respec: frees the passive points worth least for the objective and spends them (plus extra_points) where worth most, each step computed in PoB. Constraints hold at every step; Life, ES and EHP may not drop by default. Returns the nodes to remove and add and a plan_id for pob_apply tree_plan. Greedy, not a proven optimum.",
+  description: "Respec: frees the passive points worth least for the objective and spends them (plus extra_points) where worth most, computed in PoB. Constraints hold; Life, ES and EHP may not drop by default. Returns the nodes to remove and add and a plan_id for pob_apply tree_plan.",
   inputSchema: {
     equip: equipList.optional().describe("Items to plan around (worn during the search)"),
     remove_points: z.number().int().min(0).max(40).optional().describe("Points to free and spend again"),
@@ -435,9 +526,15 @@ tool("pob_optimize_tree", {
     allow_keystone_removal: z.boolean().optional().describe("Default false (PoB often values keystones at 0)"),
     include_ascendancy: z.boolean().optional(),
     attribute: z.enum(["str", "dex", "int"]).optional().describe("For attribute nodes on new paths (default: current choice)"),
+    method: z.enum(["greedy", "exact"]).optional().describe("exact: integer program (HiGHS) on PoB's node values, checked in PoB; slower"),
+    time_budget_s: z.number().min(10).max(240).optional(),
   },
   annotations: RO,
-}, async (a) => engine.call("optimize_tree", a, { timeoutMs: 120_000 }));
+}, async (a) => {
+  if (a.method !== "exact") return engine.call("optimize_tree", a, { timeoutMs: Math.max(120, (a.time_budget_s ?? 60) + 60) * 1000 });
+  if (a.include_ascendancy) throw new Error("method exact plans the main tree only: drop include_ascendancy, or use method greedy");
+  return exactTree(engine, a, { timeoutMs: 240_000 });
+});
 
 tool("pob_undo", {
   title: "Undo the last change",
@@ -505,6 +602,7 @@ tool("pob_export", {
     const file = path.join(dir, name + ".xml");
     if (fs.existsSync(file) && !overwrite) throw new Error(`${file} already exists; ask the user before overwriting.`);
     fs.writeFileSync(file, xml, "utf8");
+    watchFile(file, name);
     out.saved_to = file;
     out.note = "Open it in Path of Building from the build list.";
   }

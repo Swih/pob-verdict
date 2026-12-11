@@ -1124,6 +1124,14 @@ function M.selfcheck()
 		need(okItem and item and item.base and type(item.BuildRaw) == "function" and type(item.GetModSpawnWeight) == "function" and item.affixes, "Item constructor / affixes")
 		need(okItem and item and type(item.UpdateRunes) == "function", "Item:UpdateRunes")
 		need(type(build.itemsTab.sockets) == "table", "itemsTab.sockets (jewel sockets)")
+		-- Exact tree search and leveling plan
+		need(build.spec and type(build.spec.ReplaceNode) == "function" and type(build.spec.DeallocSingleNode) == "function" and type(build.spec.hashOverrides) == "table", "spec:ReplaceNode / DeallocSingleNode / hashOverrides")
+		local classStart = false
+		for _, n in pairs(build.spec and build.spec.nodes or {}) do if n.type == "ClassStart" and type(n.linked) == "table" then classStart = true; break end end
+		need(classStart, "ClassStart nodes and node.linked (tree paths)")
+		need(build.calcsTab.mainOutput and type(build.calcsTab.mainOutput.FireResistTotal) == "number", "output.FireResistTotal (uncapped resistance)")
+		need(type(data) == "table" and type(data.questRewards) == "table" and type(data.goldRespecPrices) == "table", "data.questRewards / goldRespecPrices")
+		need(type(data) == "table" and type(data.gameConstants) == "table" and type(data.characterConstants) == "table" and type(data.monsterConstants) == "table" and type(data.misc) == "table", "data.gameConstants / characterConstants / monsterConstants / misc")
 		if build.calcsTab and build.calcsTab.GetMiscCalculator then
 			local calcFunc = miscCalc()
 			need(type(calcFunc) == "function" and pcall(calcFunc, {}), "misc calculator call")
