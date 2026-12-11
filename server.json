@@ -7,12 +7,12 @@
     "url": "https://github.com/Swih/pob-verdict",
     "source": "github"
   },
-  "version": "0.32.0",
+  "version": "0.33.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Swih/pob-verdict/releases/download/v0.32.0/pob-verdict-0.32.0.mcpb",
-      "fileSha256": "ee8de78ddf6873720209a3e422952a18c02e11b5d9b54f694d5bba532948735f",
+      "identifier": "https://github.com/Swih/pob-verdict/releases/download/v0.33.0/pob-verdict-0.33.0.mcpb",
+      "fileSha256": "7e6136881c2b992716db60da6f6d79be7077f6751dda91a37b1ddc3e6750ab21",
       "transport": {
         "type": "stdio"
       }

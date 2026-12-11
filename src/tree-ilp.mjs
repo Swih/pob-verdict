@@ -40,7 +40,7 @@ export function prune(model) {
 }
 
 // The model as CPLEX LP text. x<id> = the node is in the final tree.
-export function buildLp(model, { floorMargin = {} } = {}) {
+export function buildLp(model, { floorMargin = {}, changeCost = 1e-7 } = {}) {
   const byId = new Map(model.nodes.map((n) => [n.id, n]));
   const isVar = (n) => !n.f;
   const x = (n) => "x" + n.id;
@@ -101,9 +101,9 @@ export function buildLp(model, { floorMargin = {} } = {}) {
     if (terms.length) rows.push(`floor_${k}:${sum(terms)} >= ${num(rhs)}`);
     else if (rhs > 1e-9) rows.push(`floor_${k}: 0 dummy >= ${num(rhs)}`); // cannot be met: infeasible, said by the solver
   });
-  // Objective: values relative to the objective; a tiny cost per change keeps the plan from moving nodes for nothing
-  const eps = 1e-7;
-  const obj = vars.map((n) => [(n.v ?? 0) + (n.s ? eps : -eps), x(n)]);
+  // Objective: values relative to the objective; a cost per change keeps the plan from moving nodes for nothing
+  // (tiny for a respec; for a repair, a node moves only if needed or worth more than that share of the objective)
+  const obj = vars.map((n) => [(n.v ?? 0) + (n.s ? changeCost : -changeCost), x(n)]);
   return [
     "Maximize",
     ` obj:${sum(obj)}`,
@@ -169,42 +169,59 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
   const t0 = Date.now();
   const budgetS = a.time_budget_s ?? 90;
   const left = () => budgetS - (Date.now() - t0) / 1000;
-  const { method, ...base } = a;
-  const greedy = await engine.call("optimize_tree", { ...base, time_budget_s: Math.max(10, Math.min(60, budgetS / 3)) }, { timeoutMs });
-  const better = (r, than) => r && r.no_new_violations !== false && (!than || (r.after ?? -Infinity) > (than.after ?? -Infinity) + 1e-9 * Math.max(1, Math.abs(than.after ?? 0)));
-  let best = greedy.no_new_violations === false ? null : greedy, bestFrom = best ? "greedy" : null;
+  const { method, repair, ...base } = a;
+  // The greedy search never raises a broken constraint: a repair goes straight to the exact search
+  const greedy = repair ? null : await engine.call("optimize_tree", { ...base, time_budget_s: Math.max(10, Math.min(60, budgetS / 3)) }, { timeoutMs });
+  // A repair counts only once every constraint holds; otherwise a plan may break nothing new
+  const valid = (r) => r && (repair ? r.constraints_ok === true : r.no_new_violations !== false);
+  const better = (r, than) => valid(r) && (!than || (r.after ?? -Infinity) > (than.after ?? -Infinity) + 1e-9 * Math.max(1, Math.abs(than.after ?? 0)));
+  let best = valid(greedy) ? greedy : null, bestFrom = best ? "greedy" : null;
   const tried = new Set();
   const margins = {};
   // The tree the values are measured around next: the best one checked so far (greedy's first, once a round lost to it)
   const ids = (list) => (list ?? []).map((n) => n.id).filter((id) => id != null);
-  let bestSel = best && (greedy.add?.length || greedy.remove?.length) ? { add: ids(greedy.add), remove: ids(greedy.remove) } : null;
+  let bestSel = best && (greedy?.add?.length || greedy?.remove?.length) ? { add: ids(greedy.add), remove: ids(greedy.remove) } : null;
   if (bestSel) tried.add(key(bestSel));
-  let around, rounds = 0, lastStatus, modelInfo, exactBest, lastViolations;
+  let around, rounds = 0, lastStatus, modelInfo, exactBest, lastViolations, broken, attribute, outOfReach, bestStatus;
+  const statuses = [];
   while (left() > 5 && rounds < 6) {
     rounds++;
-    const model = await engine.call("tree_model", { ...base, around, time_budget_s: Math.max(5, left() - 5) }, { timeoutMs });
+    const model = await engine.call("tree_model", { ...base, repair, around, time_budget_s: Math.max(5, left() - 5) }, { timeoutMs });
+    broken ??= model.broken;
+    // A target the passives within reach cannot give even all together: say so, gear has to do it
+    if (repair && !outOfReach) {
+      outOfReach = [];
+      for (const b of model.broken ?? []) {
+        const k = model.stats.indexOf(b.stat);
+        if (k < 0) continue;
+        const avail = model.nodes.filter((n) => !n.f && !n.s).reduce((t, n) => t + Math.max(0, n.d[k] ?? 0), 0);
+        if (avail < b.target - b.value - 1e-6) outOfReach.push({ stat: b.stat, missing: +(b.target - b.value).toFixed(2), passives_within_reach_give: +avail.toFixed(2), reach: model.reach });
+      }
+    }
+    attribute ??= model.attribute; // the attribute nodes' choice the model measured: the plan is checked with it
     if (process.env.POB_MCP_DEBUG_LP) (await import("node:fs")).writeFileSync(process.env.POB_MCP_DEBUG_LP + `.model${rounds}.json`, JSON.stringify(model));
     const ts = Date.now();
-    const sol = await solveModel(model, { floorMargin: margins, timeLimit: Math.max(2, Math.min(20, left() - 3)) });
+    const sol = await solveModel(model, { floorMargin: margins, changeCost: repair ? 2e-3 : undefined, timeLimit: Math.max(2, Math.min(repair ? 40 : 20, left() - 3)) });
     modelInfo ??= { nodes: model.nodes.length, after_pruning: sol.nodes, reach: model.reach, measure_s: model.seconds, solve_s: (Date.now() - ts) / 1000, unmeasured: model.unmeasured };
     lastStatus = sol.status;
+    statuses.push(sol.status);
     if (!sol.add) break;
     const k = key(sol);
     if (tried.has(k)) break; // the values around this tree lead back to it: done
     tried.add(k);
     let r;
     try {
-      r = await engine.call("optimize_tree", { ...base, selection: { add: sol.add, remove: sol.remove } }, { timeoutMs });
+      r = await engine.call("optimize_tree", { ...base, ...(attribute && !base.attribute ? { attribute } : {}), selection: { add: sol.add, remove: sol.remove } }, { timeoutMs });
     } catch (e) {
       lastViolations = [String(e.message ?? e).slice(0, 300)];
       break;
     }
     if (process.env.POB_MCP_DEBUG_LP) (await import("node:fs")).writeFileSync(process.env.POB_MCP_DEBUG_LP + `.sel${rounds}.json`, JSON.stringify({ sol, after: r.after, violations: r.violations, add: r.add, remove: r.remove }));
-    if (r.no_new_violations === false) {
-      lastViolations = (r.violations ?? []).filter((v) => !v.already).map((v) => v.text);
+    if (!valid(r)) {
+      lastViolations = (r.violations ?? []).filter((v) => repair || !v.already).map((v) => v.text);
       // A floor the linear values missed: ask for the shortfall more next time, around the same tree
       for (const v of r.violations ?? []) {
-        if (v.already) continue;
+        if (v.already && !repair) continue;
         const st = /Resist$/.test(v.stat) ? v.stat + "Total" : v.stat;
         const short = (v.required ?? 0) - (v.value ?? 0);
         margins[st] = (margins[st] ?? 0) + Math.max(Math.abs(short), 1e-3 * Math.max(1, Math.abs(v.required ?? 0)));
@@ -212,18 +229,40 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
       continue;
     }
     if (better(r, exactBest)) exactBest = r;
-    if (better(r, best)) { best = r; bestFrom = "exact"; bestSel = { add: sol.add, remove: sol.remove }; }
+    if (better(r, best)) { best = r; bestFrom = "exact"; bestSel = { add: sol.add, remove: sol.remove }; bestStatus = sol.status; }
     around = bestSel ?? { add: sol.add, remove: sol.remove };
   }
-  const result = best ?? greedy;
+  const result = best ?? greedy ?? { note: "" };
+  const repairInfo = repair ? {
+    broken_at_start: broken ?? [],
+    nothing_to_repair: broken?.length ? undefined : true,
+    repaired: !broken?.length ? undefined : best ? best.constraints_ok === true : false,
+    out_of_reach: outOfReach?.length ? outOfReach : undefined,
+    costly: best && (best.gain_pct ?? 0) < -5 ? `This repair costs ${(-best.gain_pct).toFixed(1)}% of ${best.objective}: compare with a gear fix first (pob_gear_score, pob_rank_mods for the missing stat)` : undefined,
+    why_not: best ? undefined : outOfReach?.length
+      ? "The passives within reach cannot give what is missing (out_of_reach): fix it with gear (pob_gear_score, pob_compare_gear, pob_rank_mods), or with more points"
+      : /infeasible/i.test(lastStatus ?? "")
+      ? "No tree within these points reaches every target: allow more remove_points or extra_points, a larger defence_tolerance_pct, or fix part of it with gear"
+      : `No checked tree met every target (${lastStatus ?? "no solution"}): try more time_budget_s or points`,
+  } : undefined;
+  // What the plan kept is worth: the solver is exact only on its linear model, and only when it finished
+  const guarantee = bestFrom === "exact"
+    ? (bestStatus === "Optimal"
+      ? "Solver finished: optimal for the linear model (node values measured around one tree, added up), then checked in PoB. Not proven best in PoB itself, where node values interact."
+      : "Solver stopped at its time limit: the best tree it had found, not proven optimal even for the linear model; checked in PoB.")
+    : bestFrom === "greedy"
+    ? "From the greedy search: no solver plan beat it once checked in PoB."
+    : "No plan kept.";
   return {
     ...result,
     method: "exact",
-    chosen: bestFrom ?? "greedy",
-    compared: { greedy_after: greedy.after, greedy_gain_pct: greedy.gain_pct, exact_after: exactBest?.after, exact_gain_pct: exactBest?.gain_pct, exact_rounds: rounds, solver_status: lastStatus, exact_broke: exactBest ? undefined : lastViolations, model: modelInfo, seconds: (Date.now() - t0) / 1000 },
-    note: (bestFrom === "exact"
-      ? "Exact search: HiGHS found the best tree for the node values PoB measured (connected, within the points and floors), then PoB checked it and the search repeated around it. "
-      : "Exact search: the greedy tree stayed best once checked in PoB (node values interact, so the linear optimum can lose to it). ") +
-      "The greedy result is in 'compared'. " + (result.note ?? ""),
+    chosen: bestFrom ?? (repair ? "none: no plan repairs it" : "greedy"),
+    guarantee,
+    repair: repairInfo,
+    compared: { greedy_after: greedy?.after, greedy_gain_pct: greedy?.gain_pct, exact_after: exactBest?.after, exact_gain_pct: exactBest?.gain_pct, exact_rounds: rounds, solver_status: lastStatus, solver_rounds: statuses.length ? statuses : undefined, exact_broke: exactBest ? undefined : lastViolations, model: modelInfo, seconds: (Date.now() - t0) / 1000 },
+    note: (repair ? "Repair: every constraint broken now (a resistance under its cap, an attribute requirement, Spirit below 0, a minimum) must hold after the plan, keeping the others and the most of the objective. Attribute nodes are taken with the choice the repair needs most, unless 'attribute' is given. " : "") + (bestFrom === "exact"
+      ? "Exact search: HiGHS solved for the best tree under the node values PoB measured (connected, within the points and floors), PoB checked it and the search repeated around it; 'guarantee' says what that proves. "
+      : repair ? "" : "Exact search: the greedy tree stayed best once checked in PoB (node values interact, so the linear optimum can lose to it). ") +
+      (repair ? "" : "The greedy result is in 'compared'. ") + (result.note ?? ""),
   };
 }

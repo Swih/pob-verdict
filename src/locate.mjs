@@ -16,7 +16,8 @@ export const enabled = (name) => /^(1|true|yes)$/i.test(setting(name) ?? "");
 
 function candidates() {
   const list = [];
-  if (setting("POB_MCP_POB_DIR")) list.push(setting("POB_MCP_POB_DIR"));
+  // Absolute: the engine runs from PoB's own folder, where a relative path would point elsewhere
+  if (setting("POB_MCP_POB_DIR")) list.push(path.resolve(setting("POB_MCP_POB_DIR")));
   const appdata = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
   list.push(path.join(appdata, "Path of Building Community (PoE2)"));
   if (process.env.PROGRAMDATA) list.push(path.join(process.env.PROGRAMDATA, "Path of Building Community (PoE2)"));

@@ -38,14 +38,14 @@ test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
-    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_leveling", "pob_load_build", "pob_mechanics", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
+    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_leveling", "pob_load_build", "pob_mechanics", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_orb_value", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
   // Definitions go with every request: keep them lean
   const defs = JSON.stringify(tools);
   assert.ok(!defs.includes("9007199254740991") && !defs.includes("$schema"), "no SDK filler in the tool definitions");
-  assert.ok(defs.length < 36_000, `tool definitions grew to ${defs.length} characters`);
+  assert.ok(defs.length < 33_000, `tool definitions grew to ${defs.length} characters`);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -396,6 +396,13 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   // A ring with 3 prefixes: a prefix ranked for it says what it gives in place of the weakest one
   const ring = await call("pob_craft_item", { base: "Iron Ring", mods: ["to maximum Life", "to maximum Mana", "to Accuracy Rating"] });
   assert.ok(!ring.error && ring.prefixes.length === 3, ring.error || JSON.stringify(ring.prefixes));
+  // Its trade link: the same base, each affix at least this roll (life as a total)
+  const rq = JSON.parse(decodeURIComponent(ring.trade_search.split("?q=")[1]));
+  assert.ok(ring.trade_search.startsWith("https://www.pathofexile.com/trade2/search/Standard?q="));
+  assert.equal(rq.query.type, "Iron Ring");
+  const life = Number(ring.item_text.match(/\+(\d+) to maximum Life/)[1]);
+  assert.ok(rq.query.stats[0].filters.some((f) => f.id === "pseudo.pseudo_total_life" && f.value.min === life), JSON.stringify(rq.query.stats));
+  assert.equal(rq.query.stats[0].filters.length, 3);
   assert.ok(!(await call("pob_apply", { equip: { item_text: ring.item_text, slot: "Ring 1" } })).error);
   const rr = await call("pob_rank_mods", { slot: "Ring 1", objective: "Life", limit: 40 });
   const full = rr.results.filter((r) => r.no_free_affix);
@@ -763,6 +770,62 @@ test("sync: a build saved in PoB is read again before the next call, never over 
   assert.match((await call("pob_load_build", { saved: "no such build" })).error ?? "", /No saved builds match .*sync-test/);
 });
 
+test("a refused change leaves the build and the undo history as they were", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "keep" });
+  await call("pob_apply", { level: 77 });
+  // The same build: PoB writes its XML in its own order, so compare what it computes, not the code's bytes
+  const state = async () => { const s = await call("pob_summary"); return JSON.stringify([s.name, s.class, s.ascendancy, s.level, s.key_stats]); };
+  const was = await state();
+  assert.match((await call("pob_new_build", { class: "Nope", level: 1 })).error ?? "", /Unknown class/);
+  assert.equal(await state(), was);
+  assert.match((await call("pob_new_build", { class: "Sorceress", ascendancy: "Nope" })).error ?? "", /Unknown ascendancy/);
+  assert.equal(await state(), was);
+  assert.match((await call("pob_config", { set: { noSuchOption: true } })).error ?? "", /noSuchOption/);
+  assert.equal(await state(), was);
+  assert.equal((await call("pob_undo")).undone, "apply", "the undo history did not move");
+  assert.notEqual((await call("pob_summary")).level, 77);
+});
+
+test("undo goes back to the file the earlier build was synced with", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "files" });
+  const a = (await call("pob_export", { save_as: "undo-a" })).saved_to;
+  const b = (await call("pob_export", { save_as: "undo-b" })).saved_to;
+  const saveInPob = (file, level, bumpS) => {
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/(<Build\b[^>]*\blevel=")\d+"/, `$1${level}"`));
+    const t = new Date(Date.now() + bumpS * 1000);
+    fs.utimesSync(file, t, t);
+  };
+  saveInPob(a, 60, 1); saveInPob(b, 50, 1);
+  await call("pob_load_build", { saved: "undo-a" });
+  await call("pob_load_build", { saved: "undo-b" });
+  const back = await call("pob_undo");
+  assert.equal(back.summary.level, 60);
+  saveInPob(a, 61, 10);
+  const s1 = await call("pob_summary");
+  assert.match(s1.synced ?? "", /undo-a\.xml/, JSON.stringify(s1).slice(0, 300));
+  assert.equal(s1.level, 61);
+  saveInPob(b, 51, 20);
+  const s2 = await call("pob_summary");
+  assert.equal(s2.synced, undefined);
+  assert.equal(s2.sync_warning, undefined);
+  assert.equal(s2.level, 61);
+});
+
+test("a build too long for one result: the export code goes to a file, the result stays valid", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "notes" });
+  const file = (await call("pob_export", { save_as: "notes-test" })).saved_to;
+  let words = "", seed = 7;
+  while (words.length < 120_000) { seed = (seed * 48271) % 2147483647; words += String.fromCharCode(97 + (seed % 26)) + (seed % 7 === 0 ? " " : ""); }
+  let xml = fs.readFileSync(file, "utf8");
+  xml = /<Notes>[\s\S]*?<\/Notes>|<Notes\/>/.test(xml) ? xml.replace(/<Notes>[\s\S]*?<\/Notes>|<Notes\/>/, `<Notes>${words}</Notes>`) : xml.replace("</PathOfBuilding2>", `<Notes>${words}</Notes></PathOfBuilding2>`);
+  await call("pob_load_build", { xml, name: "long notes" });
+  const ex = await call("pob_export");
+  assert.ok(!ex.error && ex.code === undefined && ex.code_length > 58_000, JSON.stringify(ex).slice(0, 300));
+  assert.equal(fs.readFileSync(ex.code_file, "utf8").length, ex.code_length);
+  fs.rmSync(ex.code_file, { force: true });
+  await call("pob_undo");
+});
+
 test("exact respec: HiGHS on PoB's node values, checked in PoB, never worse than greedy, plan applies as computed", async () => {
   await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "exact" });
   const before = (await call("pob_summary")).key_stats;
@@ -770,11 +833,56 @@ test("exact respec: HiGHS on PoB's node values, checked in PoB, never worse than
   assert.equal(r.method, "exact", JSON.stringify(r).slice(0, 400));
   assert.ok(r.after >= r.compared.greedy_after - 1e-6, `${r.after} < greedy ${r.compared.greedy_after}`);
   assert.ok(r.compared.exact_rounds >= 1 && r.compared.model.nodes > 0);
+  assert.ok(r.compared.solver_rounds?.length >= 1 && /^(Solver|From the greedy)/.test(r.guarantee ?? ""), r.guarantee);
   assert.ok(r.add.length > 0 && r.add.length <= 4 && r.no_new_violations);
   assert.deepEqual((await call("pob_summary")).key_stats, before, "the search leaves the build as it was");
   const wi = await call("pob_what_if", { scenarios: [{ tree_plan: r.plan_id }] });
   assert.ok(Math.abs((wi.results[0].changes?.CombinedDPS?.after ?? 0) - r.after) < 0.5, JSON.stringify(wi.results[0].changes?.CombinedDPS));
   assert.match((await call("pob_optimize_tree", { extra_points: 2, method: "exact", include_ascendancy: true })).error ?? "", /main tree only/);
+});
+
+test("repair: a minimum missed at the start is met by the plan, checked in PoB", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "repair" });
+  const before = (await call("pob_summary")).key_stats;
+  const target = Math.round(before.Life) + 40;
+  const r = await call("pob_optimize_tree", { remove_points: 6, repair: true, constraints: { min: { Life: target } }, time_budget_s: 60 });
+  assert.deepEqual(r.repair.broken_at_start.map((b) => b.stat), ["Life"], JSON.stringify(r.repair));
+  assert.equal(r.repair.repaired, true, JSON.stringify(r.compared));
+  assert.equal(r.constraints_ok, true);
+  assert.ok(r.changes.Life.after >= target, JSON.stringify(r.changes.Life));
+  assert.ok(r.remove.length <= 6);
+  assert.deepEqual((await call("pob_summary")).key_stats, before, "planning leaves the build as it was");
+});
+
+test("orb value: chances from PoB's mod weights, each result measured, the build untouched", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "orbs" });
+  const before = (await call("pob_summary")).key_stats;
+  const ring = "Rarity: RARE\nTest Loop\nIron Ring\nItem Level: 80\n+60 to maximum Life\n+30% to Fire Resistance";
+  const ex = await call("pob_orb_value", { slot: "Ring 1", orb: "exalted", item: ring, limit: 40 });
+  assert.ok(ex.results_computed > 5 && !ex.unmeasured_chance_pct, JSON.stringify(ex).slice(0, 300));
+  const total = ex.best_outcomes.reduce((t, o) => t + o.chance_pct, 0);
+  assert.ok(total > 0 && total <= 100.01, String(total));
+  assert.ok(ex.best_outcomes.every((o, i, l) => i === 0 || o.best_tier_gain_pct <= l[i - 1].best_tier_gain_pct + 1e-9));
+  assert.ok(ex.best_outcomes.every((o) => !/maximum Life|Fire Resistance/.test(o.mod) || o.type), "a group already on the item does not roll again");
+  assert.ok(ex.chance_useful_pct >= 0 && ex.chance_useful_pct <= 100);
+  const ch = await call("pob_orb_value", { slot: "Ring 1", orb: "chaos", item: ring });
+  assert.equal(ch.removals.length, 2);
+  assert.ok(ch.removals.every((r) => Math.abs(r.chance_pct - 50) < 0.01));
+  assert.ok(ch.removals.some((r) => r.removal_alone_ehp_pct < 0), "losing the life affix costs EHP");
+  assert.match((await call("pob_orb_value", { slot: "Ring 1", orb: "transmute", item: ring })).error ?? "", /needs a normal item/);
+  assert.deepEqual((await call("pob_summary")).key_stats, before);
+});
+
+test("meta on a group of builds: counted across the builds given, the build itself has everything", async () => {
+  const code = fs.readFileSync(path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), "utf8").trim();
+  await call("pob_load_build", { code, name: "group" });
+  const r = await call("pob_meta", { builds: [code, code], measure: 0 });
+  assert.match(r.source, /2 builds the player gave/);
+  assert.equal(r.you_lack.length, 0, JSON.stringify(r.you_lack).slice(0, 300));
+  assert.ok(r.you_have.length > 3 && r.you_have.every((x) => x.pct === 100));
+  assert.ok(r.you_have.some((x) => x.kind === "support") && r.you_have.some((x) => x.section === "main_skills"));
+  assert.match((await call("pob_meta", { builds: [code, code], snapshot: "x 50%" })).error ?? "", /either snapshot/);
+  assert.match((await call("pob_meta", { snapshot: "Fireball 50%" })).error ?? "", /league is needed/);
 });
 
 test("mechanics come from PoB's game data, not from memory", async () => {

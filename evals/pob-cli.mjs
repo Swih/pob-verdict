@@ -18,8 +18,10 @@ const bi = args.indexOf("--build");
 const buildFile = bi >= 0 ? args.splice(bi, 2)[1] : path.join(here, "fixtures", "fireball-sorceress.txt");
 const ji = args.indexOf("--json");
 const asJson = ji >= 0 && args.splice(ji, 1).length > 0;
-const [name, json] = args;
-if (!name) { console.error("usage: pob-cli.mjs list | <tool> [json args] | batch '[{tool,args}…]' [--build file] [--json]"); process.exit(2); }
+const [name, rawJson] = args;
+// @file reads the arguments from a file (long build codes do not fit a Windows command line)
+const json = rawJson?.startsWith("@") ? fs.readFileSync(rawJson.slice(1), "utf8") : rawJson;
+if (!name) { console.error("usage: pob-cli.mjs list | <tool> [json args | @file] | batch '[{tool,args}…]' [--build file] [--json]"); process.exit(2); }
 
 const client = new Client({ name: "pob-cli", version: "1" });
 await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(here, "..", "src", "server.mjs")], env: { ...process.env }, stderr: "ignore" }));

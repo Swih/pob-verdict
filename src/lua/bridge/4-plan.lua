@@ -143,7 +143,7 @@ function M.optimize_tree(a)
 				if type(pv) == "number" and pv >= min then
 					unmetMin[#unmetMin + 1] = string.format("%s is %.1f with the items to equip (%.1f without them, minimum %.1f): the equip breaks it. The search will not lower it further, but does not try to raise it: to find the nodes that restore it, run pob_optimize_tree with the same equip and objective %s, then compare the plans with pob_what_if (same equip).", stat, startBad[stat], pv, min, stat)
 				else
-					unmetMin[#unmetMin + 1] = string.format("%s is %.1f, already below the minimum %.1f: the search will not lower it further, but does not try to raise it (make it the objective for that)", stat, startBad[stat], min)
+					unmetMin[#unmetMin + 1] = string.format("%s is %.1f, already below the minimum %.1f: the search will not lower it further, but does not try to raise it (repair: true fixes it)", stat, startBad[stat], min)
 				end
 			end
 		end
@@ -494,7 +494,7 @@ function M.optimize_tree(a)
 			note = (timeLeft() and "" or "Time budget reached: the search stopped early. ") ..
 				(a.selection and "" or "Greedy search computed in PoB, then one-point swaps while one helps (polish_swaps): a good respec, not a proven optimum. ") .. "Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
 				"Between nodes of equal value for the objective, the one that keeps more of 'protected' wins; protect_tolerance_pct makes it a floor. Allocated keystones are kept unless allow_keystone_removal. " ..
-				"constraints_ok: every constraint holds after the plan; no_new_violations: none is worse than at the start (violations marked 'already' were broken before the plan and are not fixed by it). 'stopped' says why fewer points were freed or spent than asked. Nodes marked conditional depend on a config condition: 'conditions' names the option and whether the config meets it (met). " ..
+				"constraints_ok: every constraint holds after the plan; no_new_violations: none is worse than at the start (violations marked 'already' were broken before the plan and are not fixed by it; repair: true fixes them). 'stopped' says why fewer points were freed or spent than asked. Nodes marked conditional depend on a config condition: 'conditions' names the option and whether the config meets it (met). " ..
 				"without_enemy_conditions repeats the objective with the enemy states of the config off: a smaller gain there means the plan rests on them. Keystones change the rules of the game: read their drawbacks before recommending one. " ..
 				"remove and add are net lists (a node freed and taken back is not listed): net_removed and net_added count them, and pob_what_if tree_plan reports net_added as passive_points. " ..
 				"New points count for both weapon sets; weapon set passives are left alone. " ..
@@ -563,16 +563,27 @@ function M.tree_model(a)
 				if v0 > 0 then floor(st, v0 * (1 - tol / 100)) end
 			end
 		end
-		if c.res_cap ~= false then for _, e in ipairs(RES) do floor(e .. "ResistTotal", val(s0, e .. "Resist")) end end
-		if c.chaos_cap then floor("ChaosResistTotal", val(s0, "ChaosResist")) end
-		if c.keep_spirit ~= false and s0.SpiritUnreserved then floor("SpiritUnreserved", math.min(0, val(s0, "SpiritUnreserved"))) end
+		-- repair: a constraint broken now gets its target as the floor (the cap, the requirement, 0 Spirit, the minimum)
+		local broken, chosenAttr = {}, nil
+		local function hold(st, now, want)
+			if a.repair and now < want - 1e-6 then broken[#broken + 1] = { stat = st, value = num(now), target = num(want) } end
+			floor(st, a.repair and want or math.min(want, now))
+		end
+		local function resist(e) hold(e .. "ResistTotal", val(s0, e .. "Resist"), val(s0, e .. "Resist") + val(s0, "Missing" .. e .. "Resist")) end
+		if c.res_cap ~= false then for _, e in ipairs(RES) do resist(e) end end
+		if c.chaos_cap then resist("Chaos") end
+		if c.keep_spirit ~= false and s0.SpiritUnreserved then hold("SpiritUnreserved", val(s0, "SpiritUnreserved"), 0) end
 		if c.requirements ~= false then
+			local short, worst = 0, nil
 			for _, at in ipairs({ "Str", "Dex", "Int" }) do
 				local req = tonumber(s0["Req" .. at]) or 0
-				if req > 0 then floor(at, math.min(req, val(s0, at))) end
+				if req > 0 then hold(at, val(s0, at), req) end
+				if req - val(s0, at) > short then short, worst = req - val(s0, at), at end
 			end
+			-- Attribute nodes to take are measured with the choice the repair needs most
+			if a.repair and worst and not a.attribute then spec.attributeIndex = attributeIndex(worst) or spec.attributeIndex; chosenAttr = worst end
 		end
-		for st, m in pairs(c.min or {}) do floor(st, math.min(m, val(s0, st))) end
+		for st, m in pairs(c.min or {}) do hold(st, val(s0, st), m) end
 		if a.protect and a.protect_tolerance_pct then floor(a.protect, val(s0, a.protect) * (1 - a.protect_tolerance_pct / 100)) end
 		-- Linearize around a plan the server found
 		if a.around then applySelection(spec, a.around) end
@@ -651,7 +662,7 @@ function M.tree_model(a)
 		local fl = {}
 		for k, st in ipairs(stats) do fl[k] = floors[st] end
 		return { objective = objective, base = b, stats = stats, base_stats = baseStats, floors = fl, nodes = nodes,
-			extra_points = a.extra_points or 0, remove_points = removeCap or 0, reach = reach, unmeasured = unmeasured > 0 and unmeasured or nil,
+			extra_points = a.extra_points or 0, remove_points = removeCap or 0, reach = reach, unmeasured = unmeasured > 0 and unmeasured or nil, broken = #broken > 0 and broken or nil, attribute = chosenAttr,
 			seconds = math.floor((os.clock() - t0) * 10 + 0.5) / 10 }
 	end
 	if equips then return withEquips(equips, run) end

@@ -16,6 +16,7 @@ export class Engine {
     this.child = null; this.ready = null; this.queue = Promise.resolve(); this.seq = 0; this.pending = new Map();
     this.lastXml = null; this.lastName = null; this.info = null;
     this.history = []; // builds before each change, for pob_undo
+    this.tag = null; // the caller's state for the current build (the file it is synced with), restored by undo
   }
 
   start() {
@@ -110,16 +111,20 @@ export class Engine {
         await this.#send("load_xml", { xml: this.lastXml, name: this.lastName }, this.callTimeoutMs);
       }
       const res = await this.#send(fn, args, timeoutMs);
+      const mutating = MUTATING.has(fn) || (fn === "config" && args.set);
       if (!res.ok) {
-        // A failed change may have been half applied: go back to the last good build
-        if (fn === "apply" && this.lastXml && this.child) await this.#send("load_xml", { xml: this.lastXml, name: this.lastName }, this.callTimeoutMs);
+        // A refused change (a bad class, an item PoB cannot read…) may have been half applied, or may have started
+        // a new build: go back to the last good one, so the build and the undo history stay as they were
+        if (mutating && this.lastXml && this.child) {
+          try { await this.#send("load_xml", { xml: this.lastXml, name: this.lastName }, this.callTimeoutMs); } catch {}
+        }
         throw Object.assign(new Error(res.error), { traceback: res.traceback });
       }
-      if (MUTATING.has(fn) || (fn === "config" && args.set)) {
+      if (mutating) {
         const snap = await this.#send("export", {}, this.callTimeoutMs);
         if (snap.ok) {
           if (record && this.lastXml) {
-            this.history.push({ xml: this.lastXml, name: this.lastName, undoes: fn === "config" ? "config set" : fn });
+            this.history.push({ xml: this.lastXml, name: this.lastName, tag: this.tag, undoes: fn === "config" ? "config set" : fn });
             if (this.history.length > UNDO_STEPS) this.history.shift();
           }
           this.lastXml = snap.result.xml; this.lastName = args.name ?? this.lastName;
@@ -137,6 +142,7 @@ export class Engine {
     if (!prev) throw new Error("Nothing to undo: no change was made to a build in this session.");
     try {
       const summary = await this.call("load_xml", { xml: prev.xml, name: prev.name }, { record: false });
+      this.tag = prev.tag;
       return { undone: prev.undoes, undo_steps_left: this.history.length, summary };
     } catch (e) { this.history.push(prev); throw e; }
   }

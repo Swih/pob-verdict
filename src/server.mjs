@@ -2,6 +2,7 @@
 // MCP server (stdio) for Path of Building PoE2. Local only: it drives the player's own PoB install,
 // never asks for a POESESSID cookie and never calls pathofexile.com trade or account endpoints.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -10,9 +11,10 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 import { parseSnapshot } from "./meta.mjs";
+import { readBuild, groupEntries } from "./group.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 
-const VERSION = "0.32.0";
+const VERSION = "0.33.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -21,7 +23,7 @@ Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, the
 - Every number must come from these tools; PoB is the reference. Never invent or estimate a number.
 - DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config.
 - pob_explain shows PoB's own formula and the modifiers behind any stat, with their source; pob_worth what each piece of the build is worth. Use them to explain before recommending.
-- pob_meta reads build statistics the player pastes from poe.ninja: never fetch them yourself.
+- pob_meta reads build statistics the player pastes from poe.ninja, or builds the player gives: never fetch poe.ninja yourself.
 - PoE2 is not PoE1: for a rule or a constant (caps, ailments, stun, quest rewards), use pob_mechanics, not memory.
 - Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first. pob_undo takes a change back.
 - Lead with gains you are sure of: pob_gear_score rates each equipped rare and measures a better copy of it, which changes nothing else in the build. Gem, passive and config changes depend on what the player can change: present them as options with their condition.
@@ -32,9 +34,37 @@ const server = new McpServer({ name: "pob-verdict", version: VERSION }, { instru
 const MAX_TEXT = 60_000; // keep tool results small enough for any context window
 // Compact JSON (a third fewer tokens than indented). The same object goes in structuredContent, which clients
 // such as Claude Code give the model as exact fields instead of the text.
+// Too long: halve the longest list, then cut the longest text, until it fits; the result stays valid JSON
+function fit(obj) {
+  let text = JSON.stringify(obj);
+  if (text.length <= MAX_TEXT || !obj || typeof obj !== "object" || Array.isArray(obj)) return text.length <= MAX_TEXT ? obj : { truncated: `Result too long (${text.length} characters).` };
+  const out = structuredClone(obj);
+  const cut = [];
+  for (let i = 0; i < 40 && text.length > MAX_TEXT; i++) {
+    let best = null;
+    const walk = (o, p) => {
+      for (const [k, v] of Object.entries(o)) {
+        if (v && typeof v === "object") {
+          const n = JSON.stringify(v).length;
+          if (Array.isArray(v) && v.length > 1 && (!best || n > best.n)) best = { o, k, n, p: p + k };
+          walk(v, p + k + ".");
+        } else if (typeof v === "string" && v.length > 2000 && (!best || v.length > best.n)) best = { o, k, n: v.length, p: p + k, str: true };
+      }
+    };
+    walk(out, "");
+    if (!best) break;
+    const v = best.o[best.k];
+    if (best.str) best.o[best.k] = v.slice(0, Math.max(1000, v.length - (text.length - MAX_TEXT) - 200)) + "…";
+    else best.o[best.k] = v.slice(0, Math.ceil(v.length / 2));
+    if (!cut.includes(best.p)) cut.push(best.p);
+    out.truncated = `Too long for one result: cut ${cut.join(", ")}. Ask for less (limit, a query or a filter).`;
+    text = JSON.stringify(out);
+  }
+  return text.length <= MAX_TEXT ? out : { truncated: `Result too long (${text.length} characters). Ask for less (limit, a query or a filter).` };
+}
 function reply(obj) {
+  obj = fit(obj);
   const text = JSON.stringify(obj);
-  if (text.length > MAX_TEXT) return { content: [{ type: "text", text: text.slice(0, MAX_TEXT) + "\n…(truncated)" }] };
   const res = { content: [{ type: "text", text }] };
   if (obj && typeof obj === "object" && !Array.isArray(obj)) res.structuredContent = obj;
   return res;
@@ -68,7 +98,7 @@ const sync = { file: null, mtimeMs: 0, name: null, dirty: false };
 function watchFile(file, name) {
   try { sync.mtimeMs = fs.statSync(file).mtimeMs; Object.assign(sync, { file, name, dirty: false }); } catch { sync.file = null; }
 }
-const CHANGES = new Set(["pob_apply", "pob_undo"]);
+const CHANGES = new Set(["pob_apply"]);
 async function syncBefore(name) {
   if (!sync.file || name === "pob_load_build" || name === "pob_new_build" || name === "pob_status") return null;
   let st;
@@ -91,43 +121,47 @@ const tool = (name, config, fn) => server.registerTool(name, config, async (args
     const note = await syncBefore(name);
     const out = await fn(args ?? {});
     if (CHANGES.has(name) || (name === "pob_config" && args?.set)) sync.dirty = true;
+    // Each build in the undo history keeps the file it was synced with: pob_undo goes back to that file
+    engine.tag = { ...sync };
     return reply(shortenNote(name, note && out && typeof out === "object" && !Array.isArray(out) ? { ...note, ...out } : out));
   } catch (e) { return fail(e); }
 });
 const RO = { readOnlyHint: true, openWorldHint: false };
 
 const equipItem = z.object({
-  item_text: z.string().max(10_000).optional().describe("Item text (in-game Ctrl+C, or PoB)"),
-  unique: z.string().max(100).optional().describe("Or a unique by name (average rolls)"),
-  slot: z.string().optional().describe("e.g. 'Weapon 1', 'Ring 2' (default: the item's own slot)"),
+  item_text: z.string().max(10_000).optional().describe("Ctrl+C text (game or PoB)"),
+  unique: z.string().max(100).optional().describe("Or a unique's name"),
+  slot: z.string().optional().describe("Default: its own slot"),
 });
 // A list of items; a single item is accepted too (one schema instead of two in the definitions)
 const equipList = z.preprocess((v) => (v && typeof v === "object" && !Array.isArray(v) ? [v] : v), z.array(equipItem).max(10));
 const gearOption = equipItem.extend({ label: z.string().optional() });
 const configMap = z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))
   .describe("PoB config by var (pob_config), e.g. {\"enemyIsBoss\": \"Pinnacle\"}; \"default\" resets one");
+// Elsewhere than pob_config set: a short pointer
+const configOpt = configMap.optional().describe("PoB config vars (pob_config)");
 const gemChange = z.object({
-  group: z.number().int().min(1).describe("Skill group (pob_get_skills)"),
-  replace: z.string().optional().describe("Gem to swap out, with 'with'"),
+  group: z.number().int().min(1).describe("Skill group"),
+  replace: z.string().optional().describe("Gem to swap for 'with'"),
   with: z.string().optional(),
   add: z.string().optional(),
-  remove: z.string().optional().describe("With 'add': swapped in place"),
-  gem: z.string().optional().describe("Gem changed in place (level, quality, enabled)"),
+  remove: z.string().optional().describe("With add: replaced"),
+  gem: z.string().optional().describe("Gem to change (level, quality, enabled)"),
   level: z.number().int().min(1).max(40).optional(),
   quality: z.number().int().min(0).max(30).optional(),
-  enabled: z.boolean().optional().describe("With 'gem': that gem; alone: the whole group (not the main skill's)"),
+  enabled: z.boolean().optional().describe("With gem: that gem; alone: the group"),
 });
 const switchAttributes = z.record(z.string(), z.enum(["str", "dex", "int"])).describe("Allocated attribute nodes to switch, free: {\"46554\": \"str\"}");
-const enemy = z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Default: the build's config");
-const objective = z.string().optional().describe("PoB output to raise (default FullDPS if used, else CombinedDPS)");
+const enemy = z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional();
+const objective = z.string().optional().describe("PoB output to raise (default FullDPS or CombinedDPS)");
 const constraints = z.object({
-  res_cap: z.boolean().optional().describe("Elemental resistances stay capped (default true)"),
+  res_cap: z.boolean().optional(),
   chaos_cap: z.boolean().optional(),
-  keep_spirit: z.boolean().optional().describe("Spirit stays >= 0 (default true)"),
-  requirements: z.boolean().optional().describe("Attributes meet item and gem requirements (default true)"),
-  min: z.record(z.string(), z.number()).optional().describe("Minimums on PoB outputs, e.g. {\"Life\": 3000}"),
-}).optional();
-const weaponSet = z.number().int().min(1).max(2).optional().describe("Allocate on this weapon set (PoE2 weapon set passives)");
+  keep_spirit: z.boolean().optional(),
+  requirements: z.boolean().optional(),
+  min: z.record(z.string(), z.number()).optional().describe("PoB outputs, e.g. {\"Life\": 3000}"),
+}).optional().describe("Default: elemental resistances capped, Spirit >= 0, attribute requirements met");
+const weaponSet = z.number().int().min(1).max(2).optional().describe("Weapon set for these passives");
 const scenario = z.object({
   label: z.string().optional(),
   allocate: z.array(z.number().int()).optional().describe("Node ids to add, with their paths (passive_points: the total cost)"),
@@ -137,7 +171,7 @@ const scenario = z.object({
   equip: equipList.optional().describe("One item or several"),
   tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree"),
   gems: z.array(gemChange).max(10).optional(),
-  config: configMap.optional().describe("Config for this scenario only: its gain then includes the config change (the top-level config compares under another config)"),
+  config: configOpt.describe("This scenario only: its gain includes the config change"),
 });
 
 // A build given as a code, a paste link, a file or raw XML.
@@ -228,7 +262,7 @@ tool("pob_new_build", {
     name: z.string().optional(),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-}, async (a) => { sync.file = null; return engine.call("new_build", a); });
+}, async (a) => { const out = await engine.call("new_build", a); sync.file = null; return out; });
 
 tool("pob_summary", {
   title: "Build summary",
@@ -238,14 +272,14 @@ tool("pob_summary", {
 
 tool("pob_explain", {
   title: "Why a number is what it is",
-  description: "Explains one PoB output like PoB's Calcs tab: its formula and every modifier behind it with its source (node, item, gem, config). For damage, also the related outputs to follow the chain (TotalDPS -> AverageHit -> Speed). Read-only.",
+  description: "Explains one PoB output like PoB's Calcs tab: its formula and every modifier behind it with its source. For damage, also the related outputs to follow the chain (TotalDPS -> AverageHit -> Speed). Read-only.",
   inputSchema: {
     stat: z.string().max(60).describe("PoB output, e.g. TotalDPS, AverageHit, Life, FireResist"),
     group: z.number().int().min(1).optional().describe("Skill group (default: the main skill)"),
     active_skill: z.number().int().min(1).optional().describe("Active skill of the group's gem, 1-based"),
     limit: z.number().int().min(1).max(100).optional().describe("Max modifiers (default 40), 'more' first"),
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
     gems: z.array(gemChange).max(10).optional().describe("e.g. a candidate support, not applied"),
   },
   annotations: RO,
@@ -265,7 +299,7 @@ tool("pob_get_items", {
 
 tool("pob_search_tree", {
   title: "Search the passive tree",
-  description: "Finds passive nodes by name or stat text, or lists the allocated tree (allocated_only). Returns ids, stats and point cost, cheapest first; 'conditions' names the config option a stat depends on and whether it is met.",
+  description: "Finds passive nodes by name or stat text, or lists the allocated tree (allocated_only): ids, stats and point cost, cheapest first; 'conditions': the config option a stat depends on and whether it is met.",
   inputSchema: {
     query: z.string().describe("Text in node names or stats"),
     type: z.enum(["Normal", "Notable", "Keystone", "Socket"]).optional(),
@@ -282,8 +316,8 @@ tool("pob_what_if", {
   inputSchema: {
     scenarios: z.array(scenario).min(1).max(25),
     full_dps: z.boolean().optional().describe("Default: if the build uses Full DPS"),
-    level: z.number().int().min(1).max(100).optional().describe("Character level for the base and every scenario (stats and point budget)"),
-    config: configMap.optional().describe("Config for the base and every scenario"),
+    level: z.number().int().min(1).max(100).optional().describe("Character level for all (stats, points)"),
+    config: configOpt.describe("Config for the base and every scenario"),
     why: z.boolean().optional().describe("Also the modifier totals that moved (why). Slower"),
   },
   annotations: RO,
@@ -304,7 +338,7 @@ tool("pob_apply", {
     main_active_skill: z.number().int().min(1).optional().describe("Which active skill of the main group's gem, 1-based"),
     level: z.number().int().min(1).max(100).optional(),
     gems: z.array(gemChange).max(20).optional(),
-    config: configMap.optional(),
+    config: configMap.optional().describe("Config to set (pob_config vars)"),
     tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree"),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -312,13 +346,13 @@ tool("pob_apply", {
 
 tool("pob_compare_gear", {
   title: "Decide between items under constraints",
-  description: "Picks the best of several items, each computed in PoB under the same config and constraints (resistance caps, spirit, requirements, minimums). When the raw winner breaks one, says why and which owned item fixes it. Nothing is changed.",
+  description: "Picks the best of several items, each computed in PoB under the same config and constraints. When the raw winner breaks one, says why and which owned item fixes it. Nothing is changed.",
   inputSchema: {
     candidates: z.array(gearOption).min(1).max(12).describe("Items to choose between, usually for one slot"),
     owned: z.array(gearOption).max(12).optional().describe("Items the player has, tried in other slots to fix a broken constraint"),
     objective,
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
     constraints,
   },
   annotations: RO,
@@ -326,12 +360,12 @@ tool("pob_compare_gear", {
 
 tool("pob_weapon_sets", {
   title: "Weapon set passives",
-  description: "PoE2 weapon sets: passives each set uses and the free ones, the build computed with each set active (skill, Spirit, defences), what each set's own nodes are worth, and where free points are worth most. Read-only.",
+  description: "PoE2 weapon sets: passives each set uses and the free ones, the build with each set active (skill, Spirit, defences), each set's nodes' worth, and where free points are worth most. Read-only.",
   inputSchema: {
     objective: z.string().optional().describe("PoB output to compare (default CombinedDPS of each set's skill)"),
     spend: z.boolean().optional().describe("Plan the free passives (default true)"),
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
     time_budget_s: z.number().min(5).max(120).optional(),
   },
   annotations: RO,
@@ -347,7 +381,7 @@ tool("pob_jewel_sockets", {
     limit: z.number().int().min(1).max(30).optional(),
     objective,
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
   },
   annotations: RO,
 }, async (a) => engine.call("jewel_sockets", a, { timeoutMs: 180_000 }));
@@ -360,7 +394,7 @@ tool("pob_worth", {
     kinds: z.array(z.enum(["items", "skills", "supports", "passives", "config"])).optional().describe("Default: all"),
     limit: z.number().int().min(1).max(60).optional(),
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
     time_budget_s: z.number().min(5).max(180).optional(),
   },
   annotations: RO,
@@ -368,13 +402,13 @@ tool("pob_worth", {
 
 tool("pob_leveling", {
   title: "Leveling plan",
-  description: "Order to take this build's passives in from the class start (always connected, best value per point first, with the level each point comes at), ascendancy by trial, gems and uniques by level requirement, quest rewards. Read-only.",
+  description: "Order to take this build's passives in from the class start (connected, best value per point first, level of each point), ascendancy by trial, gems and uniques by level, quest rewards. Read-only.",
   inputSchema: {
     objective: z.string().optional().describe("Default CombinedDPS, balanced with EHP"),
     balanced: z.boolean().optional().describe("Weigh EHP as much as the objective (default true)"),
     limit: z.number().int().min(10).max(200).optional(),
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
     time_budget_s: z.number().min(10).max(170).optional(),
   },
   annotations: RO,
@@ -382,7 +416,7 @@ tool("pob_leveling", {
 
 tool("pob_mechanics", {
   title: "PoE2 rules and constants",
-  description: "PoE2 mechanics as this PoB computes them, from the game data it carries: resistance and block caps, armour formula, ES recharge, crit bonus, ailment damage and durations, stun, enemy values, resistance penalty by act, quest rewards, respec gold. Quote these, not PoE1 knowledge.",
+  description: "PoE2 mechanics from PoB's game data: resistance and block caps, armour, ES recharge, crit, ailments, stun, enemy values, resistance penalty by act, quest rewards, respec gold. Quote these, not PoE1 knowledge.",
   inputSchema: {
     topic: z.enum(["defence", "offence", "ailments", "stun", "enemy", "respec", "progression"]).optional(),
     query: z.string().max(40).optional().describe("Any game constant by name, e.g. freeze, stun"),
@@ -392,23 +426,37 @@ tool("pob_mechanics", {
 
 tool("pob_meta", {
   title: "Compare with what other players use",
-  description: "Build statistics the player copied from poe.ninja (fetches nothing): which popular uniques, supports, keystones and anoints this build lacks, each measured in PoB. Read-only.",
+  description: "Statistics the player copied from poe.ninja (fetches nothing), or builds the player gives: the uniques, supports, keystones and anoints they use that this build lacks, each measured in PoB. Read-only.",
   inputSchema: {
-    snapshot: z.string().max(100_000).describe("Text copied from the builds page"),
-    league: z.string().max(60).describe("Ask; never guess"),
+    snapshot: z.string().max(100_000).optional().describe("Text copied from the builds page"),
+    builds: z.array(z.string().max(200_000)).min(2).max(20).optional().describe("Or: PoB codes or pobb.in/pastebin/rentry links the player gave"),
+    league: z.string().max(60).optional().describe("Snapshot: ask; never guess"),
     filters: z.string().max(120).optional().describe("Set on the page, e.g. 'Gemling Legionnaire, Twister'"),
     population: z.number().int().min(1).optional().describe("Characters counted, if not in the snapshot"),
     min_pct: z.number().min(0).max(100).optional().describe("Default 30"),
     measure: z.number().int().min(0).max(15).optional().describe("How many to measure (default 6)"),
     objective,
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
   },
-  annotations: RO,
+  annotations: { ...RO, openWorldHint: true },
 }, async (a) => {
-  const snap = parseSnapshot(a.snapshot);
-  const { snapshot, ...rest } = a;
-  return engine.call("meta", { ...rest, entries: snap.entries, population: a.population ?? snap.population }, { timeoutMs: 180_000 });
+  const { snapshot, builds, ...rest } = a;
+  if (!!snapshot === !!builds) throw new Error("Give either snapshot (copied from poe.ninja) or builds (codes or links the player gave)");
+  if (snapshot) {
+    if (!a.league) throw new Error("league is needed with a snapshot: ask the player which league the page shows");
+    const snap = parseSnapshot(snapshot);
+    return engine.call("meta", { ...rest, entries: snap.entries, population: a.population ?? snap.population }, { timeoutMs: 180_000 });
+  }
+  const read = [];
+  for (const b of builds) {
+    const s = b.trim();
+    const xml = decodeCode(/^https?:\/\//i.test(s) ? await fetchCode(s) : s);
+    if (!/<PathOfBuilding2\b/.test(xml)) throw new Error(`Not a PoE2 Path of Building build: ${s.slice(0, 60)}`);
+    read.push(readBuild(xml));
+  }
+  const g = groupEntries(read);
+  return engine.call("meta", { ...rest, entries: g.entries, node_counts: g.node_counts, population: g.population, classes: g.classes }, { timeoutMs: 180_000 });
 });
 
 tool("pob_suggest_nodes", {
@@ -418,7 +466,7 @@ tool("pob_suggest_nodes", {
     metric: z.string().optional().describe("PoB output (default CombinedDPS; FullDPS, Life, TotalEHP, Spirit…)"),
     max_cost: z.number().int().min(1).max(10).optional().describe("Max points per node (default 5)"),
     enemy,
-    config: configMap.optional(),
+    config: configOpt,
     gems: z.array(gemChange).max(10).optional().describe("To rank under, e.g. a planned support"),
     notables_only: z.boolean().optional(),
     include_ascendancy: z.boolean().optional(),
@@ -431,7 +479,7 @@ tool("pob_suggest_nodes", {
 const gearGoal = {
   objective,
   enemy,
-  config: configMap.optional(),
+  config: configOpt,
   time_budget_s: z.number().min(1).max(110).optional(),
 };
 
@@ -454,7 +502,7 @@ tool("pob_rank_uniques", {
   description: "Ranks every unique that fits a slot in place of the current item, each computed in PoB under the constraints and config of pob_compare_gear; also the stronger ones that break a constraint, and why. Nothing is changed.",
   inputSchema: {
     slot: z.string().describe("e.g. 'Body Armour', 'Amulet'"),
-    any_weapon_type: z.boolean().optional().describe("Weapon slots: also other weapon types (the skills may not work)"),
+    any_weapon_type: z.boolean().optional().describe("Also other weapon types"),
     ...gearGoal,
     constraints,
     max_level: z.number().int().min(1).max(100).optional().describe("Default: the character's level"),
@@ -466,7 +514,7 @@ tool("pob_rank_uniques", {
 
 tool("pob_rank_mods", {
   title: "What each affix, anoint or rune is worth",
-  description: "Ranks what each affix that can roll on the base (best tier at the item level) adds to the current item, or an empty base, for this build: 'what to look for on my next ring?'. kind 'anoints': every notable an amulet can be anointed with; 'runes': every rune or soul core for one socket. Nothing is changed.",
+  description: "Ranks what each affix that can roll on the base (best tier at the item level) adds to the current item or an empty base: 'what to look for on my next ring?'. kind 'anoints': every amulet anoint; 'runes': every rune or soul core for a socket. Nothing is changed.",
   inputSchema: {
     slot: z.string().describe("e.g. 'Ring 1', 'Gloves'"),
     kind: z.enum(["affixes", "anoints", "runes"]).optional().describe("Default 'affixes'"),
@@ -474,17 +522,37 @@ tool("pob_rank_mods", {
     base: z.string().optional().describe("Default: the slot's item base"),
     on: z.enum(["current", "empty"]).optional().describe("Default 'current' item"),
     item_level: z.number().int().min(1).max(100).optional().describe("Default: the item's (82 on an empty base)"),
-    roll: z.number().min(0).max(1).optional().describe("0 lowest, 0.5 average (default), 1 highest"),
-    show_tiers: z.boolean().optional().describe("Every tier per group (id, level, range): trade minimums"),
+    roll: z.number().min(0).max(1).optional().describe("Default 0.5"),
+    show_tiers: z.boolean().optional().describe("Every tier per group (id, level, range)"),
     ...gearGoal,
     limit: z.number().int().min(1).max(60).optional(),
   },
   annotations: RO,
 }, async (a) => engine.call(a.kind === "anoints" || a.kind === "runes" ? "rank_augments" : "rank_mods", a, { timeoutMs: 120_000 }));
 
+tool("pob_orb_value", {
+  title: "What an orb does to an item",
+  description: "Every modifier an Exalted, Chaos, Regal, Augmentation or Transmutation orb can give the item, its chance from PoB's mod weights and its value in PoB: expected gain, chance of a useful result or a loss. No prices. Read-only.",
+  inputSchema: {
+    slot: z.string(),
+    orb: z.enum(["exalted", "chaos", "regal", "augment", "transmute"]),
+    item: z.string().max(5000).optional().describe("Ctrl+C text; default: the slot's item"),
+    only_add: z.enum(["prefix", "suffix"]).optional().describe("An omen that adds only that type"),
+    only_remove: z.enum(["prefix", "suffix", "lowest"]).optional().describe("Chaos: an omen's removal rule"),
+    min_mod_level: z.number().int().min(1).max(100).optional().describe("Greater/Perfect orbs: their minimum mod level"),
+    item_level: z.number().int().min(1).max(100).optional(),
+    roll: z.number().min(0).max(1).optional(),
+    useful_pct: z.number().min(0).max(100).optional().describe("Gain that counts as useful (default 1%)"),
+    constraints,
+    ...gearGoal,
+    limit: z.number().int().min(1).max(40).optional(),
+  },
+  annotations: RO,
+}, async (a) => engine.call("orb_value", a, { timeoutMs: ((a.time_budget_s ?? 90) + 60) * 1000 }));
+
 tool("pob_gear_score", {
   title: "Score the equipped rares",
-  description: "Rates each equipped rare: affix tiers and rolls against the best (score /100), what each affix is worth to this build, the gain of a perfect copy, and a trade search link for a better one. Slots ranked by that gain: the surest upgrades, since nothing else changes. Nothing is changed.",
+  description: "Rates each equipped rare: affix tiers and rolls against the best (score /100), each affix's worth to this build, the gain of a perfect copy and a trade search link for a better one. Slots ranked by that gain: the surest upgrades. Nothing is changed.",
   inputSchema: {
     slots: z.array(z.string()).max(12).optional().describe("Default: every gear slot of the main skill's weapon set"),
     league: z.string().optional().describe("Trade league for the links (default Standard)"),
@@ -501,15 +569,16 @@ tool("pob_craft_item", {
     base: z.string().describe("e.g. 'Sapphire Ring' (pob_find_items kind 'base')"),
     mods: z.array(z.string()).min(1).max(6).describe("Affix ids from pob_rank_mods (any tier), or text like 'maximum Life' (best tier)"),
     item_level: z.number().int().min(1).max(100).optional().describe("Default 82"),
-    roll: z.number().min(0).max(1).optional().describe("0 lowest, 0.5 average (default), 1 highest"),
+    roll: z.number().min(0).max(1).optional().describe("Default 0.5"),
     name: z.string().max(60).optional(),
+    league: z.string().max(60).optional(),
   },
   annotations: RO,
 }, async (a) => engine.call("craft_item", a));
 
 tool("pob_optimize_tree", {
   title: "Respec the passive tree",
-  description: "Respec: frees the passive points worth least for the objective and spends them (plus extra_points) where worth most, computed in PoB. Constraints hold; Life, ES and EHP may not drop by default. Returns the nodes to remove and add and a plan_id for pob_apply tree_plan.",
+  description: "Respec: frees the passive points worth least for the objective and spends them (plus extra_points) where worth most, computed in PoB. Constraints hold; by default Life, ES and EHP do not drop. Returns the nodes to remove and add, and a plan_id for pob_apply.",
   inputSchema: {
     equip: equipList.optional().describe("Items to plan around (worn during the search)"),
     remove_points: z.number().int().min(0).max(40).optional().describe("Points to free and spend again"),
@@ -518,20 +587,21 @@ tool("pob_optimize_tree", {
     constraints,
     defence_tolerance_pct: z.number().min(0).max(100).optional().describe("% Life, ES and EHP may drop (default 0; 100 ignores defences)"),
     keep: z.array(z.number().int()).optional().describe("Node ids to keep"),
-    allocate: z.array(z.number().int()).max(10).optional().describe("Node ids to take first with their path, then kept (points freed to pay for them unless remove_points)"),
+    allocate: z.array(z.number().int()).max(10).optional().describe("Node ids to take with their path, paid by freed points"),
     avoid: z.array(z.number().int()).optional().describe("Node ids never to take"),
     gems: z.array(gemChange).max(10).optional().describe("To plan under, e.g. a planned support"),
-    protect: z.string().optional().describe("Output kept high between equal choices (default with a defensive objective: the build's DPS)"),
+    protect: z.string().optional().describe("Output kept high between equal choices (default for a defensive objective: DPS)"),
     protect_tolerance_pct: z.number().min(0).max(100).optional().describe("Max % drop of the protected output (default: tie-break only)"),
     allow_keystone_removal: z.boolean().optional().describe("Default false (PoB often values keystones at 0)"),
     include_ascendancy: z.boolean().optional(),
     attribute: z.enum(["str", "dex", "int"]).optional().describe("For attribute nodes on new paths (default: current choice)"),
-    method: z.enum(["greedy", "exact"]).optional().describe("exact: integer program (HiGHS) on PoB's node values, checked in PoB; slower"),
+    method: z.enum(["greedy", "exact"]).optional().describe("exact: integer program on PoB's node values, checked in PoB; slower"),
+    repair: z.boolean().optional().describe("Exact: fix broken constraints at least cost"),
     time_budget_s: z.number().min(10).max(240).optional(),
   },
   annotations: RO,
 }, async (a) => {
-  if (a.method !== "exact") return engine.call("optimize_tree", a, { timeoutMs: Math.max(120, (a.time_budget_s ?? 60) + 60) * 1000 });
+  if (a.method !== "exact" && !a.repair) return engine.call("optimize_tree", a, { timeoutMs: Math.max(120, (a.time_budget_s ?? 60) + 60) * 1000 });
   if (a.include_ascendancy) throw new Error("method exact plans the main tree only: drop include_ascendancy, or use method greedy");
   return exactTree(engine, a, { timeoutMs: 240_000 });
 });
@@ -541,11 +611,16 @@ tool("pob_undo", {
   description: "Puts the build back as before the last pob_apply, pob_config set or build load (up to 30 steps). Returns its summary.",
   inputSchema: {},
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-}, async () => engine.undo());
+}, async () => {
+  const out = await engine.undo();
+  // Back to the file the restored build was synced with (none for a code, a link or a new build)
+  Object.assign(sync, engine.tag ?? { file: null, mtimeMs: 0, name: null, dirty: false });
+  return out;
+});
 
 tool("pob_config", {
   title: "Combat configuration",
-  description: "Reads or sets PoB's Configuration tab (charges, buffs, enemy type and state…); DPS depends heavily on it. Without 'set': the options relevant to this build and their value. With 'set': changes them and returns the stat changes (pob_what_if config tests without changing).",
+  description: "Reads or sets PoB's Configuration tab (charges, buffs, enemy…); DPS depends heavily on it. Without 'set': the options relevant to this build. With 'set': changes them and returns the stat changes (pob_what_if tests without changing).",
   inputSchema: {
     query: z.string().optional().describe("e.g. 'charge', 'shock', 'boss'"),
     changed_only: z.boolean().optional().describe("Only options changed from PoB's default, each with what it is worth"),
@@ -566,7 +641,7 @@ tool("pob_suggest_gems", {
     also_groups: z.array(z.number().int().min(1)).optional().describe("Groups that get the same change (twin_groups)"),
     metric: z.string().optional().describe("PoB output (default FullDPS when the group counts in it, else CombinedDPS)"),
     quality: z.number().int().min(0).max(30).optional().describe("Default 0"),
-    config: configMap.optional(),
+    config: configOpt,
     enemy,
     limit: z.number().int().min(1).max(30).optional(),
     time_budget_s: z.number().min(1).max(110).optional(),
@@ -576,7 +651,7 @@ tool("pob_suggest_gems", {
 
 tool("pob_compare_builds", {
   title: "Compare two builds",
-  description: "Compares the loaded build with another (code, link, file or XML): key stats, passives only in one (with their worth in the loaded build), items that differ (with their worth), skill groups and config. The loaded build stays loaded.",
+  description: "Compares the loaded build with another (code, link, file or XML): key stats, passives and items that differ (with their worth in the loaded build), skill groups and config. The loaded build stays loaded.",
   inputSchema: { ...buildSource, name: z.string().optional().describe("Name for the other build") },
   annotations: { readOnlyHint: true, openWorldHint: true },
 }, async (a) => {
@@ -594,7 +669,17 @@ tool("pob_export", {
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ save_as, overwrite }) => {
   const { xml } = await engine.call("export");
-  const out = { code: encodeCode(xml) };
+  const code = encodeCode(xml);
+  const out = { code };
+  // A build with long notes can give a code too long for one result: it goes to a file the player opens
+  if (code.length > MAX_TEXT - 2000) {
+    const dir = path.join(os.tmpdir(), "pob-verdict");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `build-code-${Date.now()}.txt`);
+    fs.writeFileSync(file, code, "utf8");
+    delete out.code;
+    Object.assign(out, { code_file: file, code_length: code.length, code_note: "The code is too long for one result: it is in code_file (open it and copy it into PoB: Import/Export > Import from code)." });
+  }
   if (save_as) {
     const name = save_as.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\.xml$/i, "").slice(0, 100);
     const dir = buildsDir();
@@ -656,13 +741,15 @@ ${owned ? `\nItems I already own that could compensate:\n${owned}\n` : ""}
 }));
 
 // Tool definitions go with every request: drop what the SDK's JSON Schemas carry that no client needs
-// (a $schema per tool, safe-integer bounds, string key types, the default task support)
+// (a $schema per tool, string key types, the default task support) and the bounds the server checks anyway:
+// lengths, and number ranges wide enough to say nothing (a range like 0 to 1 stays, it tells what the number is)
 function leanSchema(v) {
   if (Array.isArray(v)) return v.map(leanSchema);
   if (!v || typeof v !== "object") return v;
   const out = {};
+  const wide = (v.type === "number" || v.type === "integer") && !(v.minimum !== undefined && v.maximum !== undefined && v.maximum - v.minimum < 10);
   for (const [k, x] of Object.entries(v)) {
-    if (k === "$schema" || (k === "minimum" && x === Number.MIN_SAFE_INTEGER) || (k === "maximum" && x === Number.MAX_SAFE_INTEGER)) continue;
+    if (k === "$schema" || k === "maxLength" || k === "minLength" || ((k === "minimum" || k === "maximum") && wide)) continue;
     if (k === "propertyNames" && x?.type === "string" && Object.keys(x).length === 1) continue;
     out[k] = leanSchema(x);
   }

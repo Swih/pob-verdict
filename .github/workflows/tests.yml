@@ -1,0 +1,18 @@
+# Runs the whole test suite on every pull request, against a fixed Path of Building (PoE2) release, so a
+# regression is caught before it is merged. The canary keeps watching new PoB releases and PoB's dev branch.
+name: Tests
+on:
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - name: Tests against PoB v0.25.0
+        shell: bash
+        run: node scripts/pob-canary.mjs --ref v0.25.0 --force

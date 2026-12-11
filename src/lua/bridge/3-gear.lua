@@ -1264,6 +1264,209 @@ function M.rank_mods(a)
 	end)
 end
 
+-- What one orb does to an item: every modifier it can add (or, for a Chaos Orb, remove and add), its chance from
+-- PoB's mod weights (game data, one weight per tier), and what each result is worth to the build, computed in PoB.
+local ORB_RARITY = { exalted = "RARE", chaos = "RARE", regal = "MAGIC", augment = "MAGIC", transmute = "NORMAL" }
+local function withRarity(raw, rarity, baseName)
+	local lines = {}
+	for l in (raw .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
+	-- Header: rarity, then one name line (normal, magic) or two (rare, unique)
+	local old = lines[1]:match("^Rarity: (%u+)")
+	local skip = (old == "RARE" or old == "UNIQUE") and 3 or 2
+	local out = { "Rarity: " .. rarity }
+	if rarity == "RARE" then out[#out + 1] = "Orb Result" end
+	out[#out + 1] = baseName
+	for i = skip + 1, #lines do out[#out + 1] = lines[i] end
+	return table.concat(out, "\n")
+end
+function M.orb_value(a)
+	needBuild()
+	local slot = slotOrError(a.slot)
+	local cur = a.item and newItem(a.item) or (slot.selItemId and build.itemsTab.items[slot.selItemId])
+	if not cur or not cur.base then error("No item in " .. a.slot .. ": paste the item text in 'item'", 0) end
+	local orb = a.orb
+	local need = ORB_RARITY[orb]
+	if not need then error("orb must be exalted, chaos, regal, augment or transmute", 0) end
+	if cur.corrupted then error("The item is corrupted: no orb can change it", 0) end
+	if cur.rarity ~= need then error(string.format("A %s orb needs a %s item; this one is %s", orb, need:lower(), tostring(cur.rarity):lower()), 0) end
+	local blank = baseItem(cur.baseName)
+	local ilvl = a.item_level or ((cur.itemLevel or 0) > 1 and cur.itemLevel) or 82
+	local minLevel = a.min_mod_level or 0
+	local after = ({ regal = "RARE", transmute = "MAGIC" })[orb] or cur.rarity
+	local limit = after == "RARE" and (cur.type == "Jewel" and 2 or 3) or 1
+	local raw0 = cur:BuildRaw()
+	local dec = cur.rarity == "NORMAL" and { used = { Prefix = 0, Suffix = 0 }, unknown = {}, affixes = {} } or decomposeItem(cur, blank)
+	local rawAfter = after ~= cur.rarity and withRarity(raw0, after, cur.baseName) or raw0
+	if orb == "augment" and dec.used.Prefix + dec.used.Suffix ~= 1 then error("An Orb of Augmentation needs a magic item with one modifier; this one has " .. (dec.used.Prefix + dec.used.Suffix), 0) end
+	-- Fractured lines cannot be removed
+	local fracturedSig = {}
+	for _, e in ipairs(cur.explicitModLines or {}) do if e.fractured then fracturedSig[modSig(e.line)] = true end end
+	local function addable(used, keys)
+		local groups, total, order = {}, 0, {}
+		for id, mod in pairs(blank.affixes or {}) do
+			if (mod.type == "Prefix" or mod.type == "Suffix") and (not a.only_add or mod.type:lower() == a.only_add) and used[mod.type] < limit
+				and (mod.level or 0) <= ilvl and (mod.level or 0) >= minLevel and not keys[mod.type .. ":" .. tostring(mod.group)] then
+				local w = blank:GetModSpawnWeight(mod)
+				if w > 0 then
+					local k = mod.type .. ":" .. tostring(mod.group)
+					local g = groups[k]
+					if not g then g = { key = k, type = mod.type, tiers = {}, w = 0 }; groups[k] = g; order[#order + 1] = g end
+					g.tiers[#g.tiers + 1] = { id = id, mod = mod, w = w }
+					g.w = g.w + w
+					total = total + w
+				end
+			end
+		end
+		for _, g in ipairs(order) do table.sort(g.tiers, function(x, y) return (x.mod.level or 0) > (y.mod.level or 0) end) end
+		-- Most likely first, so a time budget covers the most chance
+		table.sort(order, function(x, y) if x.w ~= y.w then return x.w > y.w end return x.key < y.key end)
+		return order, total
+	end
+	local roll = a.roll or 0.5
+	return withTemp(gearConfig(a), nil, function()
+		local ctx = gearContext(a)
+		-- An item text or an item (withExtraLines makes items)
+		local function calc(it) return withEquips({ { item = type(it) == "table" and it or newItem(it), slot = a.slot } }, function() return ctx.calcFunc({}, ctx.useFull) end) end
+		local baseOut = calc(raw0)
+		local b0 = baseOut[ctx.objective] or 0
+		local startBad = {}
+		for _, v in ipairs(violations(baseOut, ctx.c)) do startBad[v.stat] = v.value or 0 end
+		local function breaks(out)
+			for _, v in ipairs(violations(out, ctx.c)) do
+				if not startBad[v.stat] or (v.value or 0) < startBad[v.stat] - 1e-6 then return v.text end
+			end
+		end
+		local function pct(out) return b0 ~= 0 and ((out[ctx.objective] or 0) - b0) / math.abs(b0) * 100 or 0 end
+		-- EHP too: an orb on defensive gear is judged on it, whatever the objective
+		local e0 = baseOut.TotalEHP or 0
+		local function ehp(out) return e0 ~= 0 and ((out.TotalEHP or 0) - e0) / math.abs(e0) * 100 or 0 end
+		local t0, budget = os.clock(), a.time_budget_s or 90
+		local useful = a.useful_pct or 1
+		local unmeasured, evaluated = 0, 0
+		-- Every tier of every group that can be added to raw; the top and bottom tiers are computed, the tiers between
+		-- are placed by their value (most stats count in proportion to their number)
+		local function adds(raw, used, keys, pFrom)
+			local order, total = addable(used, keys)
+			local rows = {}
+			for _, g in ipairs(order) do
+				local pg = pFrom * g.w / total
+				if os.clock() - t0 > budget then unmeasured = unmeasured + pg
+				else
+					local top, bot = g.tiers[1], g.tiers[#g.tiers]
+					local function eval(t)
+						local lines = modLines(t.mod, roll)
+						local ok, out = pcall(calc, withExtraLines(raw, lines, t.mod.modTags))
+						evaluated = evaluated + 1
+						if not ok then return nil end
+						return { gain = pct(out), ehp = ehp(out), breaks = breaks(out), text = table.concat(lines, " / "), mag = (lineNums(lines[1] or "")[1] or 0), out = out }
+					end
+					local et = eval(top)
+					local eb = #g.tiers > 1 and eval(bot) or et
+					if not et or not eb then unmeasured = unmeasured + pg
+					else
+						local sumGain, sumEhp, usefulP, lossP, breakP = 0, 0, 0, 0, 0
+						for _, t in ipairs(g.tiers) do
+							local m = lineNums(modLines(t.mod, roll)[1] or "")[1] or 0
+							local f = (et.mag ~= eb.mag) and (m - eb.mag) / (et.mag - eb.mag) or 1
+							local gain = eb.gain + (et.gain - eb.gain) * f
+							local eg = eb.ehp + (et.ehp - eb.ehp) * f
+							local p = pFrom * t.w / total
+							sumGain, sumEhp = sumGain + p * gain, sumEhp + p * eg
+							if gain >= useful or eg >= useful then usefulP = usefulP + p end
+							if gain < -0.01 or eg < -0.01 then lossP = lossP + p end
+							if (t == top and et.breaks) or (t == bot and eb.breaks) or (t ~= top and t ~= bot and et.breaks and eb.breaks) then breakP = breakP + p end
+						end
+						rows[#rows + 1] = { key = g.key, type = g.type, best_tier = et.text, tiers = #g.tiers, p = pg, gainSum = sumGain, ehpSum = sumEhp, best_ehp = et.ehp,
+							best_gain = et.gain, worst_gain = eb.gain, usefulP = usefulP, lossP = lossP, breakP = breakP, breaks = et.breaks or eb.breaks, changes = deltas(baseOut, et.out) }
+					end
+				end
+			end
+			return rows, total
+		end
+		local all, removals = {}, nil
+		local function keysOf(affs, without)
+			local k = {}
+			for _, x in ipairs(affs) do if x ~= without then k[x.key] = true end end
+			return k
+		end
+		if orb == "chaos" then
+			local cands = {}
+			for _, x in ipairs(dec.affixes) do
+				local fr = false
+				for sg in pairs(x.parts or {}) do if fracturedSig[sg] then fr = true end end
+				if not fr and (not a.only_remove or a.only_remove == "lowest" or x.kind:lower() == a.only_remove) then cands[#cands + 1] = x end
+			end
+			if a.only_remove == "lowest" then
+				local low
+				for _, x in ipairs(cands) do local m = blank.affixes[x.id]; x.lvl = m and m.level or 0; if not low or x.lvl < low then low = x.lvl end end
+				local keep = {}
+				for _, x in ipairs(cands) do if x.lvl == low then keep[#keep + 1] = x end end
+				cands = keep
+			end
+			if #cands == 0 then error("No modifier on this item can be removed (fractured, or none of the type asked)", 0) end
+			removals = {}
+			for _, x in ipairs(cands) do
+				local used = { Prefix = dec.used.Prefix, Suffix = dec.used.Suffix }
+				used[x.kind] = used[x.kind] - 1
+				local rawR = withoutAffix(raw0, dec, x)
+				local okR, outR = pcall(calc, rawR)
+				local rows = adds(rawR, used, keysOf(dec.affixes, x), 1 / #cands)
+				local exp, expE = 0, 0
+				for _, r in ipairs(rows) do exp, expE = exp + r.gainSum, expE + r.ehpSum; all[#all + 1] = r; r.removes = x.text end
+				removals[#removals + 1] = { removes = x.text, chance_pct = num(100 / #cands), removal_alone_pct = okR and num(pct(outR)) or nil,
+					removal_alone_ehp_pct = okR and num(ehp(outR)) or nil, removal_breaks = okR and breaks(outR) or nil,
+					expected_gain_pct = num(exp * #cands), expected_ehp_gain_pct = num(expE * #cands) }
+			end
+			table.sort(removals, function(x, y) return (x.expected_gain_pct or 0) > (y.expected_gain_pct or 0) end)
+		else
+			if dec.used.Prefix >= limit and dec.used.Suffix >= limit then error("The item has no free prefix or suffix: an orb cannot add a modifier (a Chaos Orb swaps one)", 0) end
+			if a.only_add and dec.used[a.only_add == "prefix" and "Prefix" or "Suffix"] >= limit then error("The item has no free " .. a.only_add, 0) end
+			all = adds(rawAfter, dec.used, keysOf(dec.affixes), 1)
+		end
+		local expected, expectedE, usefulP, lossP, breakP = 0, 0, 0, 0, 0
+		for _, r in ipairs(all) do expected, expectedE = expected + r.gainSum, expectedE + r.ehpSum; usefulP = usefulP + r.usefulP; lossP = lossP + r.lossP; breakP = breakP + r.breakP end
+		local measured = 1 - unmeasured
+		if #all == 0 then
+			local nAff = 0
+			for _ in pairs(blank.affixes or {}) do nAff = nAff + 1 end
+			error(string.format("No modifier PoB knows can be added to this item at item level %d%s (it has %d prefixes and %d suffixes of %d; %d modifiers in this base's pool)",
+				ilvl, minLevel > 0 and (" and modifier level " .. minLevel .. "+") or "", dec.used.Prefix, dec.used.Suffix, limit, nAff), 0)
+		end
+		-- Outcomes: by group (and removal, for a Chaos Orb), the best first; then the most likely
+		local function row(r)
+			return { mod = r.best_tier, type = r.type, tiers = r.tiers, removes = r.removes, chance_pct = num(r.p * 100),
+				best_tier_gain_pct = num(r.best_gain), lowest_tier_gain_pct = r.tiers > 1 and num(r.worst_gain) or nil, best_tier_ehp_pct = num(r.best_ehp),
+				breaks = r.breaks, changes = r.changes }
+		end
+		-- The objective first, then EHP (a defensive result under a damage objective)
+		table.sort(all, function(x, y)
+			if math.abs(x.best_gain - y.best_gain) > 1e-9 then return x.best_gain > y.best_gain end
+			if math.abs(x.best_ehp - y.best_ehp) > 1e-9 then return x.best_ehp > y.best_ehp end
+			return x.p > y.p
+		end)
+		local best = {}
+		for i = 1, math.min(a.limit or 10, #all) do best[i] = row(all[i]) end
+		local likely = {}
+		local byP = {}
+		for i, r in ipairs(all) do byP[i] = r end
+		table.sort(byP, function(x, y) return x.p > y.p end)
+		for i = 1, math.min(5, #byP) do likely[i] = { mod = byP[i].best_tier, removes = byP[i].removes, chance_pct = num(byP[i].p * 100), best_tier_gain_pct = num(byP[i].best_gain), best_tier_ehp_pct = num(byP[i].best_ehp) } end
+		return {
+			slot = a.slot, item = tostring(cur.title or cur.name), orb = orb, rarity_after = after, item_level = ilvl, min_mod_level = minLevel > 0 and minLevel or nil,
+			only_add = a.only_add, only_remove = a.only_remove, objective = ctx.objective, roll = roll,
+			expected_gain_pct = num(expected / math.max(1e-9, measured)), expected_ehp_gain_pct = num(expectedE / math.max(1e-9, measured)), chance_useful_pct = num(usefulP / math.max(1e-9, measured) * 100), useful_pct = useful,
+			chance_loss_pct = lossP > 0 and num(lossP / measured * 100) or nil, chance_breaks_constraint_pct = breakP > 0 and num(breakP / measured * 100) or nil,
+			best_outcomes = best, most_likely = likely, removals = removals,
+			unmeasured_chance_pct = unmeasured > 0 and num(unmeasured * 100) or nil, results_computed = evaluated,
+			unrecognised_lines = #(dec.unknown or {}) > 0 and dec.unknown or nil,
+			note = "Chances come from PoB's modifier weights for this base (game data): each tier has its own weight, and a modifier group already on the item cannot roll again" ..
+				(minLevel > 0 and "; tiers below min_mod_level are left out" or "") .. ". Gains are for the objective, at the roll given (default average): the best and lowest tiers of each group are computed in PoB, the tiers between are placed by their value. " ..
+				"expected_gain_pct averages every result by its chance (a Chaos Orb can lose: chance_loss_pct, and removals lists what each removal costs). chance_useful_pct: results worth at least useful_pct in the objective or in EHP (*_ehp_pct). " ..
+				"Not modelled: essences, omens other than prefix/suffix only (only_add, only_remove), desecrated and fractured crafting. unrecognised_lines may take affix slots the counts here do not see. No prices.",
+		}
+	end)
+end
+
 -- A rare item from a base and affixes PoB knows can roll on it, as text for the other tools.
 local function normText(s) return (tostring(s):lower():gsub("%b()", "#"):gsub("[%d%.]+", "#"):gsub("[+%-]#", "#"):gsub("%s+", " ")) end
 function M.craft_item(a)
@@ -1348,9 +1551,30 @@ function M.craft_item(a)
 	local text = table.concat(lines, "\n")
 	local check = newItem(text)
 	if not check.base then error("PoB could not read the crafted item", 0) end
+	-- A search for a copy at least this good on every affix, for the player to open (nothing here contacts the site)
+	local byId, want = {}, {}
+	for _, g in ipairs(chosen) do
+		local parts = {}
+		for _, l in ipairs(modLines(g.mod, roll)) do parts[modSig(l)] = lineNums(l) end
+		for _, p in ipairs(tradeParts(g.mod, { parts = parts })) do
+			if not byId[p.id] then byId[p.id] = { id = p.id, value = { min = 0 } }; want[#want + 1] = byId[p.id] end
+			byId[p.id].value.min = byId[p.id].value.min + p.value
+		end
+	end
+	-- A pseudo total also counts the base's implicit (a Sapphire Ring's cold resistance)
+	for _, l in ipairs(implicits) do
+		local ps, v = PSEUDO[modSig(l)], lineNums(l)[1]
+		local id = ps and ("pseudo.pseudo_" .. (ps:find("^increased") and "" or "total_") .. ps)
+		if id and byId[id] and v then byId[id].value.min = byId[id].value.min + v end
+	end
+	for _, f in ipairs(want) do f.value.min = math.floor(f.value.min + 1e-6) end
+	local search = #want > 0 and (TRADE_SITE .. urlEncode(a.league or "Standard") .. "?q=" .. urlEncode(dkjson.encode({
+		query = { type = a.base, stats = { { type = "and", filters = want } }, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } },
+		sort = { price = "asc" } }))) or nil
 	return {
-		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl,
-		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
+		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl, trade_search = search,
+		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. " ..
+			"trade_search: a link for the player to open (league " .. (a.league or "Standard, unless 'league' is given") .. "): the same base with each affix at least this roll (life, attributes and resistances as totals from any affix); give it as a link, never fetch it. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
 	}
 end
 
@@ -1476,8 +1700,21 @@ function M.meta(a)
 	end
 	local main = list[build.mainSocketGroup]
 	local mainName = main and groupName(main, build.mainSocketGroup) or ""
+	-- A group of builds: passives come as node ids counted across the group; keystones and ascendancy notables are named here
+	local entries = a.entries or {}
+	if a.node_counts and a.population then
+		local copy = {}
+		for i, e in ipairs(entries) do copy[i] = e end
+		entries = copy
+		for id, c in pairs(a.node_counts) do
+			local node = spec.nodes[tonumber(id)]
+			if node and node.dn and (node.type == "Keystone" or (node.ascendancyName and node.type == "Notable")) then
+				entries[#entries + 1] = { section = node.ascendancyName and "ascendancy" or "keystones", name = node.dn, pct = math.floor(c / a.population * 1000 + 0.5) / 10 }
+			end
+		end
+	end
 	local rows, unknown, mainShare = {}, {}, nil
-	for _, e in ipairs(a.entries or {}) do
+	for _, e in ipairs(entries) do
 		local n = e.name:lower()
 		local r = { section = e.section, name = e.name, pct = e.pct }
 		local rare = n:match("^(rare) (.+)$") or n:match("^(magic) (.+)$") or n:match("^(normal) (.+)$")
@@ -1572,15 +1809,22 @@ function M.meta(a)
 		local warnings = {}
 		local league = tostring(a.league or "")
 		if league:lower():match("standard") then warnings[#warnings + 1] = "Standard holds characters from past leagues, often far better geared than in a running league." end
-		if a.population and a.population < 100 then warnings[#warnings + 1] = string.format("Small sample: %d characters.", a.population)
+		if a.classes then
+			local mine = tostring(build.spec.curClassName or "") .. " / " .. tostring(build.spec.curAscendClassName or "")
+			local same = a.classes[mine] or 0
+			if same < a.population then warnings[#warnings + 1] = string.format("%d of the %d builds are %s like this one; the others play another class or ascendancy.", same, a.population, mine) end
+			warnings[#warnings + 1] = string.format("A group of %d builds: each one counts for %d%%.", a.population, math.floor(100 / a.population + 0.5))
+		elseif a.population and a.population < 100 then warnings[#warnings + 1] = string.format("Small sample: %d characters.", a.population)
 		elseif not a.population then warnings[#warnings + 1] = "Population unknown: say how many characters the page counted before reading the percentages." end
-		if mainShare and mainShare < 50 then warnings[#warnings + 1] = string.format("Only %d%% of these characters use %s as main skill: the numbers mostly describe other builds. Filter the page on the skill.", math.floor(mainShare + 0.5), mainName) end
+		if mainShare and mainShare < 50 then warnings[#warnings + 1] = string.format("Only %d%% of these %s use %s as main skill: the numbers mostly describe other builds.%s", math.floor(mainShare + 0.5), a.classes and "builds" or "characters", mainName, a.classes and "" or " Filter the page on the skill.") end
 		if #todo > nMeasure then warnings[#warnings + 1] = string.format("%d more popular elements the build lacks were not measured (measure).", #todo - nMeasure) end
 		return {
-			source = "poe.ninja, " .. league .. (a.filters and (", " .. a.filters) or "") .. ", copied by the player" .. (a.population and string.format(" (%d characters)", a.population) or ""),
+			source = a.classes and string.format("%d builds the player gave", a.population)
+				or ("poe.ninja, " .. league .. (a.filters and (", " .. a.filters) or "") .. ", copied by the player" .. (a.population and string.format(" (%d characters)", a.population) or "")),
+			classes = a.classes,
 			objective = ctx.objective, you_lack = lack, you_have = have, other = #other > 0 and other or nil,
 			unknown = #unknown > 0 and unknown or nil, warnings = #warnings > 0 and warnings or nil,
-			note = "Percentages are the share of the page's characters with each element, as the player copied them; PoB Verdict fetches nothing. you_lack: popular elements this build does not have, the measured ones first (gain_pct and ehp_gain_pct computed in PoB for this build: a unique in its slot, a support added to the main skill, a keystone or passive with its path (points), an anoint on the amulet). " ..
+			note = "Percentages are the share of the page's characters with each element, as the player copied them, or of the builds the player gave; PoB Verdict reads only those. you_lack: popular elements this build does not have, the measured ones first (gain_pct and ehp_gain_pct computed in PoB for this build: a unique in its slot, a support added to the main skill, a keystone or passive with its path (points), an anoint on the amulet). " ..
 				"Popular is not better for this build: quote what PoB measures, never the share alone. An element that measures 0 may serve comfort, speed or another variant. unknown: names this PoB has no data for (a newer game version) or that are not items, gems or passives. Gains do not add up: test a final plan in one pob_what_if scenario. PoB Verdict is not affiliated with poe.ninja.",
 		}
 	end)
