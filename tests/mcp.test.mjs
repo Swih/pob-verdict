@@ -410,6 +410,14 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
   assert.ok(!rs.error && rs.after >= rs.before, JSON.stringify(rs).slice(0, 400));
+  // A node the player wants is taken with its path, and the same number of points is freed elsewhere
+  const sugL = (await call("pob_suggest_nodes", { max_cost: 4, limit: 10 })).results;
+  const want = sugL.find((r) => r.path_ids.length >= 2) || sugL[0];
+  const lifeBefore = (await call("pob_summary")).key_stats.Life;
+  const fa = await call("pob_optimize_tree", { allocate: [want.id], time_budget_s: 30 });
+  assert.ok(!fa.error && fa.allocated?.includes(want.name) && fa.allocate_cost === want.path_ids.length, JSON.stringify(fa).slice(0, 400));
+  assert.ok(fa.add.some((n) => n.id === want.id) && (fa.points_freed === fa.allocate_cost || fa.over_budget > 0), JSON.stringify(fa).slice(0, 400));
+  assert.equal((await call("pob_summary")).key_stats.Life, lifeBefore, "optimize_tree allocate changed the build");
   // A defensive respec reports the damage it protects, and never takes an avoided node
   const def = await call("pob_optimize_tree", { remove_points: 3, objective: "EnergyShield" });
   assert.ok(!def.error && def.protected?.stat === "CombinedDPS" && def.after >= def.before, JSON.stringify(def).slice(0, 400));

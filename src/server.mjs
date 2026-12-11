@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.13.1";
+const VERSION = "0.14.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -322,6 +322,7 @@ tool("pob_optimize_tree", {
     }).optional(),
     defence_tolerance_pct: z.number().min(0).max(100).optional().describe("How much Life, Energy Shield and EHP may drop, in % (default 0; 100 = ignore defences)"),
     keep: z.array(z.number().int()).optional().describe("Node ids that must stay allocated"),
+    allocate: z.array(z.number().int()).max(10).optional().describe("Node ids to take first with their path (a jewel socket, a notable the player wants), then kept. Unless remove_points is given, as many points are freed as they cost, so the plan fits the tree's points"),
     avoid: z.array(z.number().int()).optional().describe("Node ids never to take (e.g. a keystone the player does not want)"),
     gems: z.array(gemChange).max(10).optional().describe("Gem changes to plan under, e.g. the support the player plans to add"),
     protect: z.string().optional().describe("PoB output to keep as high as possible between equal choices (default with a defensive objective: FullDPS if the build uses it, else CombinedDPS)"),

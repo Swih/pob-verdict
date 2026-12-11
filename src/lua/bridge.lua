@@ -857,7 +857,7 @@ function M.summary()
 	end
 	if #idle > 0 then
 		table.sort(idle)
-		checks[#checks + 1] = "Jewels in sockets that are not allocated do nothing: " .. table.concat(idle, ", ") .. ". pob_what_if allocate with the socket id measures what they would give."
+		checks[#checks + 1] = "Jewels in sockets that are not allocated do nothing: " .. table.concat(idle, ", ") .. ". pob_what_if allocate with the socket id measures what they would give; pob_optimize_tree allocate with it frees the points it costs where they are worth least."
 	end
 	-- Full DPS: which skills deal it; the main skill (what explain, why and the checks describe) may be a small part
 	local fullSkills
@@ -1162,7 +1162,7 @@ function M.what_if(a)
 		local enemy = enemyInfo()
 		local bms = manaSustain(base)
 		return { base = key(base), config = a.config, enemy = enemy, checks = assumptionChecks(base, enemy), why_skill = whyTarget and whyTarget.label or nil, base_seconds_of_casting = bms and bms.seconds_of_casting or nil, results = results,
-			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved). over_budget: the scenario uses more passive or ascendancy points than the character has." ..
+			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved). over_budget: the scenario uses more passive or ascendancy points than the character has (pob_optimize_tree allocate takes the same nodes and frees the points they cost where they are worth least)." ..
 				(a.why and " 'why' lists what moved for the main skill (for why_skill when the build uses Full DPS): its level (LEVEL), modifier totals (MORE in % more, INC in % increased, CHANCE as a 0-1 chance, BASE flat, FLAG on/off) and the enemy's ('enemy …'): the causes behind 'changes'." or "") }
 	end)
 end
@@ -1930,7 +1930,8 @@ function M.optimize_tree(a)
 	local startKey, startNodes = treeKey(), {}
 	for id, node in pairs(spec.allocNodes) do startNodes[id] = node end
 	local removeN, extraN = a.remove_points or 0, a.extra_points or 0
-	if removeN + extraN <= 0 then error("Give remove_points (points to free and spend again) and/or extra_points (new points to spend)", 0) end
+	local forcing = a.allocate and #a.allocate > 0
+	if removeN + extraN <= 0 and not forcing then error("Give remove_points (points to free and spend again), extra_points (new points to spend) and/or allocate (nodes to take)", 0) end
 	local state = spec:CreateUndoState()
 	local prevMode, prevAttr = spec.allocMode, spec.attributeIndex
 	local keep = {}
@@ -2007,6 +2008,23 @@ function M.optimize_tree(a)
 		end
 		local offBefore = offCfg and offValue()
 
+		-- 0. Nodes the player wants (a jewel socket, a notable): taken first with their path, then kept.
+		-- By default as many points are freed as they cost, so the plan fits the points the tree had.
+		local forced, allocCost = {}, 0
+		for _, id in ipairs(a.allocate or {}) do
+			local node = spec.nodes[tonumber(id)]
+			if not node then error("Unknown node id " .. tostring(id) .. " (pob_search_tree finds ids)", 0) end
+			if not node.alloc then
+				if not node.path or #node.path == 0 then error("Node " .. tostring(id) .. " (" .. tostring(node.dn) .. ") cannot be reached from this tree", 0) end
+				allocCost = allocCost + #node.path
+				for _, p in ipairs(node.path) do keep[p.id] = true end
+				spec:AllocNode(node)
+			end
+			keep[node.id] = true
+			forced[#forced + 1] = node.dn
+		end
+		if forcing and a.remove_points == nil then removeN = allocCost end
+
 		-- 1. Free points: lowest loss per point first; constraints must not get worse.
 		local freed, est, est2 = 0, {}, {}
 		-- Removing a node also frees the nodes that hang on it (node.depends): none of them may be kept,
@@ -2067,7 +2085,10 @@ function M.optimize_tree(a)
 		end
 
 		-- 2. Spend points: best gain per point, re-evaluating nodes whose path changed and the current leaders.
-		local points, used = freed + extraN, 0
+		local points, used = freed + extraN - allocCost, 0
+		if points < 0 then
+			stopped[#stopped + 1] = string.format("The allocated nodes cost %d points and only %d were freed: the plan is %d points over the tree's budget", allocCost, freed + extraN, -points)
+		end
 		local gains = {}
 		local function addable(node)
 			if node.alloc or not node.path or #node.path == 0 or node.type == "ClassStart" or node.type == "AscendClassStart"
@@ -2143,7 +2164,8 @@ function M.optimize_tree(a)
 		return {
 			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
 			gain_pct = ctx.b0 ~= 0 and num(gain / math.abs(ctx.b0) * 100) or nil,
-			points_freed = freed, points_spent = used, points_unspent = points - used, net_removed = #netRemove, net_added = #netAdd,
+			points_freed = freed, points_spent = used, points_unspent = math.max(0, points - used), net_removed = #netRemove, net_added = #netAdd,
+			allocated = #forced > 0 and forced or nil, allocate_cost = allocCost > 0 and allocCost or nil, over_budget = points < 0 and -points or nil,
 			remove = netRemove, add = netAdd, plan_id = treePlanSeq, constraints_ok = #v == 0, no_new_violations = not worse(out), violations = #v > 0 and v or nil, changes = deltas(reportBase, out),
 			stopped = #stopped > 0 and stopped or nil,
 			unmet_minimums = #unmetMin > 0 and unmetMin or nil,
@@ -2160,6 +2182,7 @@ function M.optimize_tree(a)
 				"without_enemy_conditions repeats the objective with the enemy states of the config off: a smaller gain there means the plan rests on them. Keystones change the rules of the game: read their drawbacks before recommending one. " ..
 				"remove and add are net lists (a node freed and taken back is not listed): net_removed and net_added count them, and pob_what_if tree_plan reports net_added as passive_points. " ..
 				"New points count for both weapon sets; weapon set passives are left alone. " ..
+				(#forced > 0 and "The nodes in 'allocated' were taken first with their path (allocate_cost points) and kept; points_spent counts only the points spent after them. " or "") ..
 				"Nothing was changed: to apply this exact tree, call pob_apply with tree_plan = plan_id." ..
 				(equipped and " Every number includes the items in 'equipped': apply them too (pob_apply equip), or the plan is not what was computed." or ""),
 			equipped = equipped,
