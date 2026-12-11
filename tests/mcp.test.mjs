@@ -39,9 +39,13 @@ test("lists the curated tools and the audit prompt", async () => {
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
     "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
-    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
+    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_what_if"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
+  // Definitions go with every request: keep them lean
+  const defs = JSON.stringify(tools);
+  assert.ok(!defs.includes("9007199254740991") && !defs.includes("$schema"), "no SDK filler in the tool definitions");
+  assert.ok(defs.length < 32_000, `tool definitions grew to ${defs.length} characters`);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -78,6 +82,15 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   assert.ok(!ap.error, ap.error);
   assert.ok(ap.changes.CombinedDPS.after > ap.changes.CombinedDPS.before);
   assert.equal(ap.main_skill.skill, "Fireball");
+  // Undo: the build before the change, then the change back by applying it again
+  const undone = await call("pob_undo");
+  assert.equal(undone.undone, "apply");
+  assert.deepEqual(undone.summary.key_stats, sum0.key_stats, "undo restores the build as it was before pob_apply");
+  const again = await call("pob_apply", {
+    add_skill: "Fireball 20/0  1", main_skill: 1,
+    equip: { item_text: "Rarity: RARE\nTest Wand\nWithered Wand\n80% increased Spell Damage" },
+  });
+  assert.deepEqual(again.key_stats, ap.key_stats);
 
   const robe = "Rarity: RARE\nTest Robe\nRevered Vestments\n+120 to maximum Life\n+40% to Fire Resistance";
   const wi = await call("pob_what_if", { scenarios: [{ label: "robe", equip: { item_text: robe } }, { label: "bad", allocate: [999999] }] });
@@ -279,6 +292,12 @@ test("config, gems and build comparison: predictions match real changes, failure
 
   const set = await call("pob_config", { set: { conditionEnemyShocked: true } });
   assert.ok(set.changes.CombinedDPS.diff > 0);
+  const worth = await call("pob_config", { changed_only: true });
+  const shockRow = worth.options.find((r) => r.var === "conditionEnemyShocked");
+  const c = set.changes.CombinedDPS;
+  assert.ok(Math.abs(shockRow.worth_pct - c.diff / c.after * 100) < 0.15, `the shock option is worth what setting it gave: ${JSON.stringify(shockRow)}`);
+  assert.equal(worth.objective, "CombinedDPS");
+  assert.deepEqual((await call("pob_summary")).key_stats.CombinedDPS, c.after, "measuring config worth leaves the build as it was");
   const variant = (await call("pob_export")).code;
 
   // Back to the start, then compare with the saved variant
@@ -329,8 +348,15 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.ok(!rm.error, rm.error);
   assert.ok(rm.mod_groups > 5 && rm.results[0].gain > 0, JSON.stringify(rm).slice(0, 300));
   assert.match(rm.tested_on, /current item: Old Wand/);
-  const gsw = await call("pob_gear_score", { slots: ["Weapon 1"] });
+  const gsw = await call("pob_gear_score", { slots: ["Weapon 1"], league: "Some League" });
   assert.ok(!gsw.error && gsw.results[0]?.slot === "Weapon 1" && gsw.results[0].affixes.length > 0 && gsw.results[0].perfect.objective_gain_pct > 0, JSON.stringify(gsw).slice(0, 400));
+  // A trade search link for a better copy: the same base, the spell damage affix weighted by its worth per point
+  const link = new URL(gsw.results[0].trade_search);
+  assert.equal(link.origin + link.pathname, "https://www.pathofexile.com/trade2/search/Some%20League");
+  const q = JSON.parse(link.searchParams.get("q"));
+  assert.equal(q.query.type, "Withered Wand");
+  const wg = q.query.stats.find((g) => g.type === "weight");
+  assert.ok(wg.filters.length > 0 && wg.filters.every((f) => /^(explicit\.stat_\d+|pseudo\.pseudo_\w+)$/.test(f.id) && f.value.weight > 0) && wg.value.min > 0, JSON.stringify(q));
   // The wand's own spell damage mod is replaced by a better tier, not stacked with it
   const rmAll = await call("pob_rank_mods", { slot: "Weapon 1", limit: 60 });
   const sd = rmAll.results.find((r) => /increased Spell Damage$/.test(r.text));
@@ -591,6 +617,44 @@ test("more skill groups than skill slots: the summary says so, and a group can b
   assert.match(lt?.crits ?? "", /Critical hits ignore/, JSON.stringify(ex.effective_multipliers ?? ex.error).slice(0, 400));
 });
 
+test("anoints and runes are ranked on the equipped item; the best anoint matches a real equip", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "augments" });
+  const amulet = "Rarity: RARE\nTest Amulet\nGold Amulet\n+30 to maximum Life";
+  await call("pob_apply", { add_skill: "Fireball 20/0  1", main_skill: 1, equip: { slot: "Amulet", item_text: amulet } });
+  await call("pob_apply", { equip: { item_text: "Rarity: RARE\nSocket Robe\nRevered Vestments\nSockets: S S\n+20 to maximum Life" } });
+  const before = (await call("pob_summary")).key_stats;
+  const an = await call("pob_rank_mods", { slot: "Amulet", kind: "anoints", objective: "CombinedDPS", limit: 3 });
+  // Some tree versions have no anoint data yet (PoB's own Anoint list is empty): the tool says so
+  if (!/lists no anointable notables/.test(an.error ?? "")) {
+    const best = an.best_that_keep_constraints?.[0];
+    assert.ok(!an.error && an.evaluated > 100 && best?.objective_gain_pct > 0, JSON.stringify(an).slice(0, 400));
+    const wi = await call("pob_what_if", { scenarios: [{ equip: { slot: "Amulet", item_text: amulet.replace("Gold Amulet", `Gold Amulet\nAllocates ${best.name}`) } }] });
+    assert.ok(Math.abs(wi.results[0].changes.CombinedDPS.after - best.objective_value) < 0.05, `anoint ranking predicts a real equip: ${JSON.stringify(wi.results[0].changes.CombinedDPS)} vs ${best.objective_value}`);
+  }
+  const ru = await call("pob_rank_mods", { slot: "Body Armour", kind: "runes", objective: "Life", limit: 3 });
+  assert.ok(!ru.error && ru.sockets === 2 && ru.candidates > 0, JSON.stringify(ru).slice(0, 400));
+  assert.match(ru.best_that_keep_constraints[0].effect, /maximum Life/i, JSON.stringify(ru.best_that_keep_constraints[0]));
+  assert.ok(ru.best_that_keep_constraints[0].objective_gain_pct > 0);
+  assert.match((await call("pob_rank_mods", { slot: "Body Armour", kind: "runes", socket: 3 })).error ?? "", /2 rune sockets/);
+  assert.match((await call("pob_rank_mods", { slot: "Body Armour", kind: "anoints" })).error ?? "", /cannot be anointed/);
+  assert.deepEqual((await call("pob_summary")).key_stats, before, "ranking anoints and runes leaves the build as it was");
+});
+
+test("item lines PoB cannot read are reported", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "unread" });
+  await call("pob_apply", { equip: { slot: "Ring 1", item_text: "Rarity: RARE\nOdd Ring\nRuby Ring\n+30 to maximum Life\nYour Fireballs sing lullabies" } });
+  const sum = await call("pob_summary");
+  const c = sum.checks.find((x) => /PoB cannot read 1 item line/.test(x));
+  assert.ok(c && /Ring 1: 'Your Fireballs sing lullabies'/.test(c), JSON.stringify(sum.checks).slice(0, 600));
+  const items = await call("pob_get_items");
+  assert.deepEqual(items.items.find((i) => i.slot === "Ring 1").unsupported_lines, ["Your Fireballs sing lullabies"]);
+  // Undo goes back through the equip, then to the build loaded before this one
+  assert.equal((await call("pob_undo")).undone, "apply");
+  const back = await call("pob_undo");
+  assert.equal(back.undone, "new_build");
+  assert.notEqual(back.summary.name, "unread", "undoing new_build brings the previous build back");
+});
+
 test("bad inputs are refused cleanly", async () => {
   assert.match((await call("pob_load_build", { code: "not a code!!" })).error, /does not look like/);
   assert.match((await call("pob_load_build", { url: "https://example.com/x" })).error, /Supported links/);
@@ -660,8 +724,11 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.equal(cg.results[0].objective_value, cg.base_value, `${f}: ${cg.objective} drifted when re-equipping ${worn.slot}`);
     const sg = await call("pob_suggest_gems", { limit: 3, time_budget_s: 20 });
     assert.ok(!sg.error || /not the main skill/.test(sg.error), `${f}: ${sg.error}`);
+    const cfgBefore = (await call("pob_summary")).key_stats;
     const cfg = await call("pob_config", { changed_only: true, limit: 200 });
     assert.ok(!cfg.error, cfg.error);
+    assert.ok(cfg.options.every((r) => r.no_effect || typeof r.worth_pct === "number" || r.var === "customMods"), `${f}: every changed option is measured`);
+    assert.deepEqual((await call("pob_summary")).key_stats, cfgBefore, `${f}: measuring config worth changed the build`);
     const ru = await call("pob_rank_uniques", { slot: worn.slot, limit: 3, time_budget_s: 20 });
     assert.ok(!ru.error && ru.evaluated > 0, `${f}: ${ru.error}`);
     const rm = await call("pob_rank_mods", { slot: worn.slot, limit: 3, time_budget_s: 20 });

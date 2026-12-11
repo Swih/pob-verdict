@@ -12,7 +12,7 @@ Ask in plain words. Every number in the answer is computed by Path of Building i
   <a href="https://glama.ai/mcp/servers/Swih/pob-verdict"><img alt="PoB Verdict on Glama" src="https://glama.ai/mcp/servers/Swih/pob-verdict/badges/score.svg" height="20"></a>
 </p>
 
-PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude (Desktop or Code), or any other MCP client, your own Path of Building (PoE2): 22 tools to read a build, explain any number, rate your gear, compare items, rank uniques, affixes and support gems, and respec the tree. In Claude Code it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
+PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude (Desktop or Code), or any other MCP client, your own Path of Building (PoE2): 23 tools to read a build, explain any number, rate your gear, compare items, rank uniques, affixes, anoints, runes and support gems, and respec the tree. In Claude Code it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
 
 **Sure gains first.** *"Rate my gear. What is the one upgrade that pays most?"*
 
@@ -130,9 +130,9 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 |---|---|
 | `pob_load_build` | Load a PoB code, a pobb.in / pastebin / rentry link, a `.xml` file or raw XML |
 | `pob_new_build` | Start from a class, ascendancy and level |
-| `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, the enemy the numbers are computed against, the config options you changed, whether the skill can be cast nonstop on your mana, passive points used and available, the skills Full DPS adds up, and the assumptions to question (an enemy state no skill in the build causes, custom modifiers and what they are worth, an ailment effect typed in by hand against PoB's own value, the enemy distance left at PoB's default with the damage at 4 to 10 m, gems this PoB has no data for, jewels in sockets that are not allocated) |
+| `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, the enemy the numbers are computed against, the config options you changed, whether the skill can be cast nonstop on your mana, passive points used and available, the skills Full DPS adds up, and the assumptions to question (an enemy state no skill in the build causes, custom modifiers and what they are worth, an ailment effect typed in by hand against PoB's own value, the enemy distance left at PoB's default with the damage at 4 to 10 m, gems this PoB has no data for, jewels in sockets that are not allocated, item lines PoB cannot read) |
 | `pob_get_skills` / `pob_get_items` | Skill groups and gems (with their level after +level modifiers), equipped items |
-| `pob_config` | Read the combat config (what the DPS assumes), find options, change them |
+| `pob_config` | Read the combat config (what the DPS assumes) and what each option you changed is worth in DPS and EHP, find options, change them |
 | `pob_search_tree` | Find passives by name or stat, with their point cost and the config option behind each condition, or list your allocated tree |
 | `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap; the verdict states what the choice costs (an off-hand taken out, energy shield, mana, an anoint or a granted skill) |
 | `pob_what_if` | Compare up to 25 changes without applying them: passives, a respec plan, items, gems, config, or any mix in one scenario; the mana per second of the skill that deals the damage when the main skill is a "Load" or a buff; the passives and skills an item swap loses (an amulet's anoint); at the current level or one the player will reach; optionally the gem levels and modifier totals that moved, to say why |
@@ -142,15 +142,16 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 | `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP; a defensive respec keeps as much damage (Full DPS when the build uses it) as it can, or within a limit you set; keystones stay unless you allow it. Returns a plan to test with `pob_what_if` or apply with `pob_apply tree_plan`. `allocate` fits nodes you want (a jewel socket) by freeing what they cost |
 | `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level; base types by kind (Evasion/Energy Shield…), highest level first |
 | `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints. A weapon slot keeps your weapon type |
-| `pob_gear_score` | Rate each equipped rare out of 100 (every affix against the best tier of its group), say what each affix is worth to your build, and measure a better copy of the item: the surest upgrades, since nothing else in the build changes |
-| `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it |
+| `pob_gear_score` | Rate each equipped rare out of 100 (every affix against the best tier of its group), say what each affix is worth to your build, and measure a better copy of the item: the surest upgrades, since nothing else in the build changes. Each slot comes with a trade search link for that better copy, weighted by what each affix is worth to you and keeping your resistance caps; you open it yourself |
+| `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it. Also every notable an amulet can be anointed with, and every rune or soul core for a socket |
 | `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade; a lower tier by its id gives the minimum of a trade search |
 | `pob_compare_builds` | Compare your build with another: stats, gems and their levels, config, each item that differs (line by line), each notable and ascendancy node that differs, and what each is worth in your build, the other whole tree included |
 | `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill (and which skill of a multi-skill gem) or level. All or nothing: if one change fails, the build is left as it was |
+| `pob_undo` | Take back the last change (`pob_apply`, `pob_config set`, or loading another build), up to 30 steps |
 | `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
 | `pob_status` | PoB version, install path and compatibility check |
 
-Comparison tools never change your build. Changes happen only through `pob_apply` and `pob_config set`. Nothing is written to disk unless you ask for a save, and an existing file is never overwritten without confirmation.
+Comparison tools never change your build. Changes happen only through `pob_apply` and `pob_config set`, and `pob_undo` takes them back. Nothing is written to disk unless you ask for a save, and an existing file is never overwritten without confirmation.
 
 ## Privacy and network
 
@@ -158,7 +159,7 @@ PoB Verdict runs entirely on your PC. It makes only two kinds of network request
 - it downloads the build links **you** give it (pobb.in, pastebin.com, rentry.co);
 - it downloads two small files from Path of Building's public GitHub repository, once per PoB version.
 
-It never contacts pathofexile.com and never asks for or reads your session cookie. Set `POB_MCP_OFFLINE=1` to skip GitHub as well.
+It never contacts pathofexile.com and never asks for or reads your session cookie. The trade search links of `pob_gear_score` are only built: you open them in your browser if you want. Set `POB_MCP_OFFLINE=1` to skip GitHub as well.
 
 ## Configuration (optional)
 
@@ -178,7 +179,8 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 - `pob_suggest_nodes` skips attribute nodes (Str/Dex/Int choice) as targets. `pob_optimize_tree` is a greedy search computed in PoB: it finds strong respecs, not a proven optimum, and it leaves weapon set passives alone.
 - `pob_suggest_gems` assumes a free support socket when adding, and does not know which gems you own.
 - Uniques are tested with average rolls of their current version. `pob_rank_mods` adds one affix at a time to the item; `pob_craft_item` respects tiers, item level and the 3+3 limit, but not every special crafting rule.
-- No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs.
+- No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs. The trade links default to the Standard league; give your league's name for another one.
+- Anoints are ranked from PoB's tree data: the 1.0 tree in PoB 0.25.0 has no anoint data yet, so `pob_rank_mods kind: "anoints"` says so until PoB adds it.
 - An item text is tested exactly as written. Unlike a paste in PoB, it does not take the anoint or runes of the item it replaces.
 - DPS depends on PoB's config (enemy, charges, buffs, custom modifiers). `pob_config changed_only` shows what the build assumes; every comparison tool accepts a `config` to test under the same conditions.
 

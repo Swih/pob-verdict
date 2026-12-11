@@ -8,12 +8,14 @@ import { resolveShim } from "./shim.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MUTATING = new Set(["load_xml", "new_build", "apply"]);
+const UNDO_STEPS = 30;
 
 export class Engine {
   constructor({ callTimeoutMs = 90_000, startTimeoutMs = 120_000, log = () => {} } = {}) {
     Object.assign(this, { callTimeoutMs, startTimeoutMs, log });
     this.child = null; this.ready = null; this.queue = Promise.resolve(); this.seq = 0; this.pending = new Map();
     this.lastXml = null; this.lastName = null; this.info = null;
+    this.history = []; // builds before each change, for pob_undo
   }
 
   start() {
@@ -101,7 +103,7 @@ export class Engine {
   }
 
   // Queued call with automatic recovery: if the worker died, restart it and restore the last build first.
-  call(fn, args = {}, { timeoutMs = this.callTimeoutMs } = {}) {
+  call(fn, args = {}, { timeoutMs = this.callTimeoutMs, record = true } = {}) {
     const job = this.queue.then(async () => {
       this.#pobUpdated();
       if (!this.child && this.lastXml && fn !== "load_xml" && fn !== "new_build") {
@@ -115,12 +117,28 @@ export class Engine {
       }
       if (MUTATING.has(fn) || (fn === "config" && args.set)) {
         const snap = await this.#send("export", {}, this.callTimeoutMs);
-        if (snap.ok) { this.lastXml = snap.result.xml; this.lastName = args.name ?? this.lastName; }
+        if (snap.ok) {
+          if (record && this.lastXml) {
+            this.history.push({ xml: this.lastXml, name: this.lastName, undoes: fn === "config" ? "config set" : fn });
+            if (this.history.length > UNDO_STEPS) this.history.shift();
+          }
+          this.lastXml = snap.result.xml; this.lastName = args.name ?? this.lastName;
+        }
       }
       return res.result;
     });
     this.queue = job.catch(() => {});
     return job;
+  }
+
+  // Puts back the build as it was before the last change (apply, config set, or loading another build)
+  async undo() {
+    const prev = this.history.pop();
+    if (!prev) throw new Error("Nothing to undo: no change was made to a build in this session.");
+    try {
+      const summary = await this.call("load_xml", { xml: prev.xml, name: prev.name }, { record: false });
+      return { undone: prev.undoes, undo_steps_left: this.history.length, summary };
+    } catch (e) { this.history.push(prev); throw e; }
   }
 
   close() { this.kill(); }
