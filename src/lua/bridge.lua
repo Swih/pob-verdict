@@ -724,7 +724,7 @@ local function applyGems(ops, state)
 	for _, op in ipairs(ops or {}) do
 		local g = groupAt(op.group)
 		if not saved[g] then
-			local copy = {}
+			local copy = { groupEnabled = g.enabled }
 			for i, gem in ipairs(g.gemList) do copy[i] = { ref = gem, level = gem.level, quality = gem.quality, enabled = gem.enabled } end
 			saved[g] = copy; order[#order + 1] = g
 		end
@@ -746,6 +746,13 @@ local function applyGems(ops, state)
 			local gd = findGemData(op.add)
 			table.insert(g.gemList, newGem(gd, op.level, op.quality))
 			done[#done + 1] = string.format("group %d: added %s", op.group, gd.name)
+		elseif op.enabled ~= nil and not op.gem and not op.level and not op.quality then
+			-- The whole group on or off (a character has a limited number of skill slots)
+			if not op.enabled and op.group == build.mainSocketGroup then
+				error("Group " .. op.group .. " holds the main skill, which PoB always computes: make another group the main one first (pob_apply main_skill)", 0)
+			end
+			g.enabled = op.enabled
+			done[#done + 1] = string.format("group %d: %s", op.group, op.enabled and "enabled" or "disabled")
 		elseif op.gem then
 			local gem = g.gemList[gemIndex(g, op.gem, op.group)]
 			if op.level then gem.level = op.level end
@@ -753,7 +760,7 @@ local function applyGems(ops, state)
 			if op.enabled ~= nil then gem.enabled = op.enabled end
 			done[#done + 1] = string.format("group %d: %s level %s quality %s%s", op.group, gemName(gem), tostring(gem.level), tostring(gem.quality), gem.enabled and "" or " (disabled)")
 		else
-			error("Each gem change needs one of: replace (+with), remove, add, gem", 0)
+			error("Each gem change needs one of: replace (+with), remove, add, gem, or enabled alone for the whole group", 0)
 		end
 	end
 	for _, g in ipairs(order) do build.skillsTab:ProcessSocketGroup(g) end
@@ -764,6 +771,7 @@ local function restoreGems(state)
 		local copy = state.saved[g]
 		for i = #g.gemList, 1, -1 do g.gemList[i] = nil end
 		for i, s in ipairs(copy) do s.ref.level, s.ref.quality, s.ref.enabled = s.level, s.quality, s.enabled; g.gemList[i] = s.ref end
+		g.enabled = copy.groupEnabled
 		build.skillsTab:ProcessSocketGroup(g)
 	end
 end
@@ -854,6 +862,7 @@ function M.selfcheck()
 			local e = ok and it and it.explicitModLines and it.explicitModLines[1]
 			need(e and e.range == 0.5 and e.line:find("%(10%-20%)"), "explicitModLines range/line (affix split)")
 		end
+		need(build.calcsTab.mainEnv and type(build.calcsTab.mainEnv.itemWarnings) == "table" and build.mainSocketGroup ~= nil, "mainEnv.itemWarnings (gem group count) / build.mainSocketGroup")
 		need(build.spec and type(build.spec.SwitchAttributeNode) == "function" and type(build.spec.BuildAllDependsAndPaths) == "function", "spec:SwitchAttributeNode / BuildAllDependsAndPaths")
 		need(type(data) == "table" and data.itemMods and data.itemMods.Runes, "data.itemMods.Runes (typed rune lines)")
 		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
@@ -929,6 +938,32 @@ function M.summary()
 	if #unknown > 0 then
 		checks[#checks + 1] = "This version of PoB has no data for these gems, so it counts nothing from them: " .. table.concat(unknown, ", ") ..
 			". The build probably comes from a newer PoB: its numbers here can differ from the player's."
+	end
+	-- More skill groups than skill slots: the player cannot use them all at once
+	for _, w in ipairs(build.calcsTab.mainEnv and build.calcsTab.mainEnv.itemWarnings and build.calcsTab.mainEnv.itemWarnings.gemGroupCountWarning or {}) do
+		local share = {}
+		local full = tonumber(o.FullDPS) or 0
+		for i, src in pairs(fullDpsSources(o)) do
+			local e = o.SkillDPS[i]
+			if full > 0 and e then share[src.group] = (share[src.group] or 0) + (e.dps or 0) * (e.count or 1) / full * 100 end
+		end
+		local rows = {}
+		for i, g in ipairs(build.skillsTab.socketGroupList) do
+			local counted = false
+			if g.enabled then
+				for _, gem in ipairs(g.gemList or {}) do
+					local ge = gem.grantedEffect or (gem.gemData and gem.gemData.grantedEffect)
+					if gem.enabled and not (gem.fromItem or gem.fromTree or (ge and (ge.fromItem or ge.fromTree))) then counted = true; break end
+				end
+			end
+			if counted then
+				local names = activeSkillNames(g)
+				local name = names[1] or (g.gemList[1] and gemName(g.gemList[1])) or "?"
+				rows[#rows + 1] = string.format("%d %s%s", i, name, share[i] and string.format(" (%.0f%% of Full DPS)", share[i]) or "")
+			end
+		end
+		checks[#checks + 1] = string.format("PoB counts %d skill groups socketed by the player, and a character has %d skill slots: they cannot all be used at once. Ask the player which ones they use. To see the build without a group (not the main skill's): pob_what_if gems [{\"group\": N, \"enabled\": false}]. Groups: %s.",
+			w[2] or #rows, w[1] or 0, table.concat(rows, ", "))
 	end
 	-- Jewels in sockets the tree does not reach do nothing
 	local idle = {}

@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.18.0";
+const VERSION = "0.19.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -59,8 +59,8 @@ const gemChange = z.object({
   gem: z.string().optional().describe("Gem to modify in place (level, quality, enabled)"),
   level: z.number().int().min(1).max(40).optional(),
   quality: z.number().int().min(0).max(30).optional(),
-  enabled: z.boolean().optional(),
-}).describe("One gem change: {group, replace, with} | {group, add} | {group, remove} | {group, gem, level?, quality?, enabled?}");
+  enabled: z.boolean().optional().describe("With 'gem': that gem on or off. Alone: the whole group (not the main skill's)"),
+}).describe("One gem change: {group, replace, with} | {group, add} | {group, remove} | {group, gem, level?, quality?, enabled?} | {group, enabled}");
 const switchAttributes = z.record(z.string(), z.enum(["str", "dex", "int"])).describe("Allocated attribute nodes to switch, {\"46554\": \"str\"}: free, no point spent (e.g. raise the lowest attribute for Jack of all Trades, or meet a requirement)");
 const scenario = z.object({
   label: z.string().optional().describe("Short name shown in the result"),

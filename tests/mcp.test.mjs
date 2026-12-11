@@ -538,6 +538,23 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.ok(ehp.steps?.TotalNumberOfHits && ehp.related_outputs.totalEnemyDamageIn > 0, JSON.stringify(ehp).slice(0, 400));
 });
 
+test("more skill groups than skill slots: the summary says so, and a group can be turned off in a what-if", async () => {
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "slots" });
+  await call("pob_apply", { add_skill: "Fireball 20/0  1", main_skill: 1 });
+  const spells = ["Frostbolt", "Spark", "Flame Wall", "Ice Nova", "Arc", "Firestorm", "Lightning Warp", "Frost Wall", "Snap"];
+  for (const name of spells) await call("pob_apply", { add_skill: `${name} 20/0  1` });
+  const sum = await call("pob_summary");
+  const slots = sum.checks.find((c) => /skill slots/.test(c));
+  assert.ok(slots && /^PoB counts 10 skill groups/.test(slots) && /1 Fireball/.test(slots), slots ?? JSON.stringify(sum.checks).slice(0, 400));
+  const wi = await call("pob_what_if", { scenarios: [{ label: "off", gems: [{ group: 2, enabled: false }] }, { label: "main", gems: [{ group: 1, enabled: false }] }] });
+  assert.ok(!wi.results[0].error, wi.results[0].error);
+  assert.match(wi.results[1].error ?? "", /main skill/);
+  assert.deepEqual((await call("pob_summary")).key_stats, sum.key_stats, "group toggles changed the build");
+  const sk = await call("pob_get_skills");
+  const groups = Array.isArray(sk) ? sk : sk.groups;
+  assert.equal(groups[1].enabled, true, "group 2 is enabled again");
+});
+
 test("bad inputs are refused cleanly", async () => {
   assert.match((await call("pob_load_build", { code: "not a code!!" })).error, /does not look like/);
   assert.match((await call("pob_load_build", { url: "https://example.com/x" })).error, /Supported links/);
