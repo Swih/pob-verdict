@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.11.0";
+const VERSION = "0.11.1";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -55,7 +55,7 @@ const gemChange = z.object({
   replace: z.string().optional().describe("Gem to swap out (use with 'with')"),
   with: z.string().optional().describe("Gem to put in its place"),
   add: z.string().optional().describe("Gem to add to the group"),
-  remove: z.string().optional().describe("Gem to remove from the group"),
+  remove: z.string().optional().describe("Gem to remove from the group (with 'add': swap it in place)"),
   gem: z.string().optional().describe("Gem to modify in place (level, quality, enabled)"),
   level: z.number().int().min(1).max(40).optional(),
   quality: z.number().int().min(0).max(30).optional(),
@@ -351,6 +351,7 @@ tool("pob_suggest_gems", {
     group: z.number().int().min(1).optional().describe("Skill group index from pob_get_skills (default: the main skill)"),
     replace: z.string().optional().describe("Name of a support in the group to replace; omit to test adding one"),
     exclude_lineage: z.boolean().optional().describe("Leave out lineage supports (rare, unique-like gems)"),
+    also_groups: z.array(z.number().int().min(1)).optional().describe("Other groups that get the same change (twin_groups: groups with the same gems, e.g. two parts of one skill)"),
     metric: z.string().optional().describe("PoB output to maximise: FullDPS (default when the group counts in Full DPS), CombinedDPS, TotalDot, AverageHit…"),
     quality: z.number().int().min(0).max(30).optional().describe("Quality for the tested gems (default 0)"),
     config: configMap.optional().describe("Config used for the ranking (e.g. a Pinnacle boss)"),

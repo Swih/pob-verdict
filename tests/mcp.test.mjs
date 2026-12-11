@@ -258,6 +258,15 @@ test("config, gems and build comparison: predictions match real changes, failure
   assert.equal(exGem.value, pair.value);
   const exCfg = await call("pob_explain", { stat: "CombinedDPS", limit: 1, config: { conditionEnemyShocked: true } });
   assert.ok(exCfg.value > ap.key_stats.CombinedDPS && exCfg.config.conditionEnemyShocked === true, JSON.stringify(exCfg).slice(0, 300));
+  // remove + add in one change is the same swap as replace + with; two different changes in one entry are refused
+  const swaps = await call("pob_what_if", { scenarios: [
+    { label: "remove+add", gems: [{ group: 1, remove: "Magnified Area I", add: "Fire Penetration II" }] },
+    { label: "replace", gems: [{ group: 1, replace: "Magnified Area I", with: "Fire Penetration II" }] },
+    { label: "two", gems: [{ group: 1, replace: "Magnified Area I", with: "Fire Penetration II", add: "Fork" }] },
+  ] });
+  assert.ok(!swaps.results[0].error, swaps.results[0].error);
+  assert.deepEqual(swaps.results[0].changes, swaps.results[1].changes);
+  assert.match(swaps.results[2].error ?? "", /does one thing/);
   await call("pob_apply", { gems: [{ group: 1, remove: "Magnified Area I" }] });
   assert.deepEqual((await call("pob_summary")).key_stats, ap.key_stats, "suggest_gems and explain leave the build as it was");
 

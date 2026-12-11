@@ -336,16 +336,31 @@ local function configFlags()
 	end
 	return set
 end
+local modConditions
 nodeConditions = function(node)
 	if not node.modList then return nil end
+	return modConditions(node.modList)
+end
+-- Config options a list of modifiers depends on (conditions, charges, thresholds), and whether the config meets them
+modConditions = function(mods)
 	if not varIndex then
 		varIndex = {}
 		for _, vd in ipairs(configVars()) do if vd.var and vd.type then varIndex[vd.var] = vd end end
 	end
 	local out, seen, flags = {}, {}, nil
-	for _, mod in ipairs(node.modList) do
+	for _, mod in ipairs(mods) do
 		for _, tag in ipairs(mod) do
-			if type(tag) == "table" and (tag.type == "Condition" or (tag.type == "ActorCondition" and tag.actor == "enemy")) then
+			-- Charges: "per Frenzy Charge", "consumes a Frenzy Charge" (RemovableFrenzyCharge)
+			local charge = type(tag) == "table" and (tag.type == "Multiplier" or tag.type == "MultiplierThreshold") and not tag.actor
+				and type(tag.var) == "string" and tag.var:match("(%u%l+)Charge$")
+			local cvd = charge and varIndex["use" .. charge .. "Charges"]
+			if cvd then
+				if not seen[cvd.var] then
+					seen[cvd.var] = true
+					local on = configValue(cvd) == true
+					out[#out + 1] = { option = cvd.var, charges = charge, needs_at_least = tonumber(tag.threshold) or 1, met = on }
+				end
+			elseif type(tag) == "table" and (tag.type == "Condition" or (tag.type == "ActorCondition" and tag.actor == "enemy")) then
 				flags = flags or configFlags()
 				local enemy = tag.type == "ActorCondition"
 				local prefix = enemy and "conditionEnemy" or "condition"
@@ -584,6 +599,10 @@ local function applyGems(ops, state)
 			for i, gem in ipairs(g.gemList) do copy[i] = { ref = gem, level = gem.level, quality = gem.quality, enabled = gem.enabled } end
 			saved[g] = copy; order[#order + 1] = g
 		end
+		-- remove + add in one change is a swap in place (the add used to be dropped silently)
+		if op.remove and op.add and not op.replace and not op.gem then op = { group = op.group, replace = op.remove, with = op.add, level = op.level, quality = op.quality } end
+		local kinds = (op.replace and 1 or 0) + (op.remove and 1 or 0) + (op.add and 1 or 0) + (op.gem and 1 or 0)
+		if kinds > 1 then error("A gem change does one thing (replace+with, remove, add or gem): split it into several changes", 0) end
 		if op.replace then
 			local i = gemIndex(g, op.replace, op.group)
 			local gd = findGemData(op.with or error("replace needs 'with'", 0))
@@ -2334,6 +2353,19 @@ end
 
 -- Rank every support gem that can support a skill group, by computing each one in PoB (like PoB's own
 -- 'sort gems by DPS' dropdown), either in a new socket or in place of an existing support.
+-- What a support's modifiers depend on (Ferocity: a Frenzy Charge to consume), read from its stat map
+local function gemNeeds(ge)
+	local mods = {}
+	local function take(map)
+		for _, list in pairs(type(map) == "table" and map or {}) do
+			for _, m in ipairs(type(list) == "table" and list or {}) do if type(m) == "table" then mods[#mods + 1] = m end end
+		end
+	end
+	take(ge.statMap)
+	for _, set in pairs(ge.statSets or {}) do take(set.statMap) end
+	local ok, c = pcall(modConditions, mods)
+	return ok and c or nil
+end
 function M.suggest_gems(a)
 	needBuild()
 	local gi = a.group or build.mainSocketGroup
@@ -2342,6 +2374,32 @@ function M.suggest_gems(a)
 	if #actives == 0 then error("Skill group #" .. tostring(gi) .. " has no active skill to support", 0) end
 	local replaceIdx = a.replace and gemIndex(g, a.replace, gi)
 	a.config = gearConfig(a)
+	-- Groups with the same gems (often two parts of one skill counted in Full DPS) get the same change with also_groups
+	local function gemsKey(grp)
+		local names = {}
+		for _, gem in ipairs(grp.gemList or {}) do if gem.enabled ~= false then names[#names + 1] = gemName(gem) end end
+		table.sort(names)
+		return table.concat(names, "|")
+	end
+	local also, alsoIdx, twins = {}, {}, {}
+	for _, ti in ipairs(a.also_groups or {}) do
+		local tg = groupAt(ti)
+		if tg == g then error("also_groups lists the group itself (" .. ti .. ")", 0) end
+		also[#also + 1] = { g = tg, rep = a.replace and gemIndex(tg, a.replace, ti) or nil }
+		alsoIdx[ti] = true
+	end
+	for i, og in ipairs(build.skillsTab.socketGroupList) do
+		if og ~= g and og.enabled ~= false and not alsoIdx[i] and gemsKey(og) == gemsKey(g) then twins[#twins + 1] = i end
+	end
+	-- Put a gem at an index (nil: add it) in a group; returns the undo
+	local function put(grp, idx, gem)
+		if idx then local old = grp.gemList[idx]; grp.gemList[idx] = gem; return function() grp.gemList[idx] = old end end
+		table.insert(grp.gemList, gem)
+		return function() table.remove(grp.gemList) end
+	end
+	local function findGem(grp, name)
+		for k, gem in ipairs(grp.gemList or {}) do if gemName(gem) == name then return k end end
+	end
 	return withTemp(a.config, nil, function()
 		local calcFunc = build.calcsTab:GetMiscCalculator()
 		local base0 = calcFunc({}, true)
@@ -2373,10 +2431,11 @@ function M.suggest_gems(a)
 		table.sort(cands, function(x, y) return x.name < y.name end)
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 30, {}, 0
 		local function withGem(gd, fn)
-			local inst, old = newGem(gd, nil, a.quality), nil
-			if replaceIdx then old = g.gemList[replaceIdx]; g.gemList[replaceIdx] = inst else table.insert(g.gemList, inst) end
+			local inst = newGem(gd, nil, a.quality)
+			local undo = { put(g, replaceIdx, inst) }
+			for _, t in ipairs(also) do undo[#undo + 1] = put(t.g, t.rep, newGem(gd, nil, a.quality)) end
 			local ok, out = pcall(fn)
-			if replaceIdx then g.gemList[replaceIdx] = old else table.remove(g.gemList) end
+			for k = #undo, 1, -1 do undo[k]() end
 			return ok and out or nil, inst
 		end
 		-- Ranking pass with the options PoB uses to sort its own gem list (tree and items unchanged, no EHP; older PoB ignores them),
@@ -2400,6 +2459,7 @@ function M.suggest_gems(a)
 					name = gd.name, gain = num(out[metric] - b0), gain_pct = b0 ~= 0 and num((out[metric] - b0) / math.abs(b0) * 100) or nil,
 					lineage = gd.grantedEffect.isLineage or nil, used_in_another_group = usedElsewhere[gd.name] or nil,
 					level = inst.level ~= 1 and inst.level or nil, changes = deltas(base, out), seconds_of_casting = ms and ms.seconds_of_casting or nil, gd = gd,
+					needs = gemNeeds(gd.grantedEffect), description = type(gd.grantedEffect.description) == "string" and gd.grantedEffect.description or nil,
 				}
 			end
 		end
@@ -2410,12 +2470,18 @@ function M.suggest_gems(a)
 			local ge = gem.gemData and gem.gemData.grantedEffect
 			if ge and ge.support and gem.enabled ~= false then
 				table.remove(g.gemList, i)
+				local back = {}
+				for _, t in ipairs(also) do
+					local k = findGem(t.g, gemName(gem))
+					if k then local tgem = table.remove(t.g.gemList, k); back[#back + 1] = function() table.insert(t.g.gemList, k, tgem) end end
+				end
 				local ok, out = pcall(calcFunc, {}, useFull)
+				for k = #back, 1, -1 do back[k]() end
 				table.insert(g.gemList, i, gem)
 				if ok and type(out[metric]) == "number" then
 					local manaDiff = num((base.ManaCost or 0) - (out.ManaCost or 0))
 					table.insert(current, 1, { name = gemName(gem), index = i, worth = num(b0 - out[metric]), worth_pct = b0 ~= 0 and num((b0 - out[metric]) / math.abs(b0) * 100) or nil,
-						mana_cost = manaDiff ~= 0 and manaDiff or nil })
+						mana_cost = manaDiff ~= 0 and manaDiff or nil, needs = gemNeeds(ge) })
 				end
 			end
 		end
@@ -2432,13 +2498,14 @@ function M.suggest_gems(a)
 				for i = 1, top do
 					for j = 1, top do
 						if i ~= j then
-							local addInst, repInst = newGem(rows[i].gd, nil, a.quality), newGem(rows[j].gd, nil, a.quality)
-							local old = g.gemList[useless.index]
-							g.gemList[useless.index] = repInst
-							table.insert(g.gemList, addInst)
+							local undo = { put(g, useless.index, newGem(rows[j].gd, nil, a.quality)), put(g, nil, newGem(rows[i].gd, nil, a.quality)) }
+							for _, t in ipairs(also) do
+								local k = findGem(t.g, useless.name)
+								if k then undo[#undo + 1] = put(t.g, k, newGem(rows[j].gd, nil, a.quality)) end
+								undo[#undo + 1] = put(t.g, nil, newGem(rows[i].gd, nil, a.quality))
+							end
 							local ok, out = pcall(calcFunc, {}, useFull)
-							table.remove(g.gemList)
-							g.gemList[useless.index] = old
+							for k = #undo, 1, -1 do undo[k]() end
 							if ok and type(out[metric]) == "number" and (not combo or out[metric] > combo.value) then
 								combo = { value = out[metric], add = rows[i].name, replace = useless.name, with = rows[j].name }
 							end
@@ -2452,6 +2519,7 @@ function M.suggest_gems(a)
 			end
 		end
 		build.skillsTab:ProcessSocketGroup(g)
+		for _, t in ipairs(also) do build.skillsTab:ProcessSocketGroup(t.g) end
 		for _, r in ipairs(rows) do r.gd = nil end
 		for _, c in ipairs(current) do c.index = nil end
 		local out = {}
@@ -2459,10 +2527,12 @@ function M.suggest_gems(a)
 		return {
 			group = gi, mode = replaceIdx and ("replace " .. gemName(g.gemList[replaceIdx])) or "add a support", metric = metric, base = num(b0), enemy = enemyInfo(),
 			candidates = #cands, evaluated = evaluated, results = out, current_supports = current, best_with_useless_support_replaced = combo,
+			also_groups = #also > 0 and a.also_groups or nil, twin_groups = #twins > 0 and twins or nil,
+			twin_note = #twins > 0 and ("Group(s) " .. table.concat(twins, ", ") .. " have the same gems (often another part of the same skill, counted in Full DPS). These numbers change group " .. gi .. " only: pass also_groups to make the same change there too.") or nil,
 			note = (evaluated < #cands and "Time budget reached: not every support was evaluated. " or "") ..
 				"Nothing was changed. 'add' assumes a free support socket (PoB does not know how many sockets the gem has: ask the player). current_supports: what each support in the group is worth now for this metric, and the mana cost it adds per cast. " ..
 				"Worth 0 means it adds nothing to this metric, but it may still give area, speed or an ailment: check before swapping it. best_with_useless_support_replaced tests the top gem added together with another in place of the support worth least. " ..
-				"Look at 'changes' for side effects (e.g. an ailment or speed that drops). Lineage supports are rare; a support already used in another group may not be allowed twice (PoB warns after pob_apply).",
+				"Look at 'changes' for side effects (e.g. an ailment or speed that drops). 'needs' lists the config options a support's effect depends on (a charge to consume, a condition) and whether the config meets them now (met): when the player does not really have it, the gain is not real. Lineage supports are rare; a support already used in another group may not be allowed twice (PoB warns after pob_apply).",
 		}
 	end)
 end
