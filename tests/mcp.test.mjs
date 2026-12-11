@@ -351,6 +351,11 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   const ap = await call("pob_apply", { equip: { unique: top.name, slot: "Weapon 1" } });
   assert.equal(ap.key_stats[ru.objective], top.objective_value, "rank_uniques must predict exactly what equipping gives");
   assert.match((await call("pob_apply", { equip: { unique: "No Such Unique" } })).error, /Unknown unique/);
+  // Every tier of a mod group, for trade minimums; a hybrid found by its two parts
+  const tiered = await call("pob_rank_mods", { slot: "Weapon 1", limit: 1, show_tiers: true });
+  assert.ok(tiered.results[0].all_tiers?.length >= 1 && tiered.results[0].all_tiers[0].tier_level === tiered.results[0].tier_level, JSON.stringify(tiered.results[0]).slice(0, 400));
+  const hybrid = await call("pob_craft_item", { base: "Sleek Jacket", mods: ["Evasion Rating / maximum Energy Shield"] });
+  assert.ok(!hybrid.error && /Evasion Rating \/ .*maximum Energy Shield/.test(hybrid.prefixes[0].text), hybrid.error || JSON.stringify(hybrid.prefixes));
   // A ring with 3 prefixes: a prefix ranked for it says what it gives in place of the weakest one
   const ring = await call("pob_craft_item", { base: "Iron Ring", mods: ["to maximum Life", "to maximum Mana", "to Accuracy Rating"] });
   assert.ok(!ring.error && ring.prefixes.length === 3, ring.error || JSON.stringify(ring.prefixes));
@@ -454,6 +459,8 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.ok(far, JSON.stringify(pp));
   const ob = await call("pob_what_if", { scenarios: [{ label: "over", allocate: [far.id] }] });
   assert.match(ob.results[0].over_budget ?? "", /passive points used, \d+ available at level 1/, JSON.stringify(ob.results[0]));
+  // The what-if names every node it takes: the target and its path
+  assert.ok(ob.results[0].nodes_added?.includes(far.name) && ob.results[0].nodes_added.length === far.path_cost, JSON.stringify(ob.results[0]));
   await call("pob_apply", { level: 90 });
   // Typed rune lines count like the runes PoB writes
   const jacket = "Rarity: RARE\nRune Jacket\nSleek Jacket\n+50 to maximum Life";
@@ -474,6 +481,10 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.ok(!dps.error && dps.formula.length >= 2 && dps.related_outputs.AverageHit > 0, JSON.stringify(dps).slice(0, 400));
   assert.ok(dps.effective_multipliers?.[0]?.type === "Fire" && dps.enemy?.type, JSON.stringify(dps.effective_multipliers));
   assert.equal(dps.value, (await call("pob_summary")).key_stats.TotalDPS);
+  // "more" multipliers come first, so a limit never cuts them
+  const order = { MORE: 1, INC: 2, BASE: 3 };
+  const ranks = dps.modifiers.map((m) => order[m.type] ?? 9);
+  assert.deepEqual(ranks, [...ranks].sort((x, y) => x - y), JSON.stringify(dps.modifiers.map((m) => m.type)));
   const life = await call("pob_explain", { stat: "Life" });
   assert.ok(life.modifiers.some((m) => m.type === "BASE" && m.value > 0), JSON.stringify(life).slice(0, 400));
   assert.match((await call("pob_explain", { stat: "Lif" })).error, /Close names: .*Life/);
@@ -502,6 +513,9 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.ok(sk.groups.length > 0);
     const it = await call("pob_get_items");
     assert.ok(it.items.length > 0);
+    for (const j of it.items.filter((i) => /^Jewel/.test(i.slot))) assert.ok(j.socket_id > 0 && typeof j.active === "boolean", JSON.stringify(j).slice(0, 200));
+    const ehpGems = await call("pob_suggest_gems", { metric: "TotalEHP", limit: 3, time_budget_s: 20 });
+    assert.ok(ehpGems.error || ehpGems.results.every((r) => r.gain > 0) && (ehpGems.results.length > 0 || ehpGems.verdict), JSON.stringify(ehpGems).slice(0, 300));
     const sug = await call("pob_suggest_nodes", { metric: "Life", max_cost: 3, limit: 3, include_ascendancy: true });
     assert.ok(!sug.error, sug.error);
     assert.ok(Array.isArray(sug.ascendancy?.results) && sug.results.every((r) => !r.ascendancy), `${f}: ascendancy nodes are ranked apart`);

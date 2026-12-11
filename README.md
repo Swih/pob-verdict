@@ -189,7 +189,7 @@ node scripts/pob-canary.mjs --ref dev       # ... or against PoB's dev branch
 ```powershell
 claude plugin eval . --mocks off --allow-tools "mcp__plugin_pob-verdict_pob__*" --trust-plugin --no-publish
 node evals/pob-cli.mjs pob_suggest_gems '{"limit":5}'   # call one tool from the shell on the eval build
-node evals/pob-cli.mjs batch '[{"tool":"pob_optimize_tree","args":{"extra_points":5}},{"tool":"pob_what_if","args":{"scenarios":[{"tree_plan":1}]}}]'
+node evals/pob-cli.mjs batch '[{"tool":"pob_optimize_tree","args":{"extra_points":5}},{"tool":"pob_what_if","args":{"scenarios":[{"tree_plan":1}]}}]'   # add --json for one JSON array
 ```
 
 `pob-cli.mjs` also lets an agent without MCP access solve the tasks from a shell. Each release so far came from agents doing exactly that and listing what slowed them down or misled them.

@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.14.1";
+const VERSION = "0.15.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -138,7 +138,7 @@ tool("pob_explain", {
     stat: z.string().max(60).describe("PoB output name from pob_summary key_stats or related_outputs: TotalDPS, AverageHit, Speed, CritChance, CritMultiplier, LightningHitAverage, Life, EnergyShield, FireResist, Armour, Evasion…"),
     group: z.number().int().min(1).optional().describe("Skill group index from pob_get_skills (default: the main skill)"),
     active_skill: z.number().int().min(1).optional().describe("Which active skill of the group, when its gem grants several (pob_get_skills active_skills, 1-based; default: the group's main one)"),
-    limit: z.number().int().min(1).max(100).optional().describe("Max modifiers listed, largest first (default 40)"),
+    limit: z.number().int().min(1).max(100).optional().describe("Max modifiers listed (default 40): 'more' multipliers first, then increased, then flat, largest first in each"),
     enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Enemy for this explanation only (default: the build's config)"),
     config: z.record(z.string(), z.union([z.boolean(), z.number(), z.string()])).optional().describe("Config options for this explanation only, as in pob_what_if (e.g. {\"conditionEnemyShocked\": false})"),
     gems: z.array(gemChange).max(10).optional().describe("Gem changes for this explanation only, as in pob_what_if: explain a candidate support without applying it"),
@@ -154,7 +154,7 @@ tool("pob_get_skills", {
 
 tool("pob_get_items", {
   title: "Equipped items",
-  description: "Lists equipped items per slot with their full text.",
+  description: "Lists equipped items per slot with their full text: both weapon sets, and jewels with their socket's node id and whether it is allocated.",
   annotations: RO,
 }, async () => engine.call("items"));
 
@@ -287,6 +287,7 @@ tool("pob_rank_mods", {
     on: z.enum(["current", "empty"]).optional().describe("Add each affix to the current item (default) or to an empty base"),
     item_level: z.number().int().min(1).max(100).optional().describe("Default 82"),
     roll: z.number().min(0).max(1).optional().describe("Roll within the tier: 0 lowest, 0.5 average (default), 1 highest"),
+    show_tiers: z.boolean().optional().describe("List every tier of each mod group shown (id, item level, range): for trade minimums"),
     ...gearGoal,
     limit: z.number().int().min(1).max(60).optional(),
   },
