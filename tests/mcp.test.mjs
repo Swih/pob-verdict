@@ -541,6 +541,11 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     const it = await call("pob_get_items");
     assert.ok(it.items.length > 0);
     for (const j of it.items.filter((i) => /^Jewel/.test(i.slot))) assert.ok(j.socket_id > 0 && typeof j.active === "boolean", JSON.stringify(j).slice(0, 200));
+    // Defences show each item's own value, base included
+    for (const stat of ["Evasion", "Armour", "EnergyShield"]) {
+      const ex = await call("pob_explain", { stat, limit: 1 });
+      if ((ex.value ?? 0) > 0) assert.ok(ex.tables?.some((t) => /^By source/.test(t.label) && t.rows.length > 0), `${f}: ${stat} has no per-item table`);
+    }
     const ehpGems = await call("pob_suggest_gems", { metric: "TotalEHP", limit: 3, time_budget_s: 20 });
     assert.ok(ehpGems.error || ehpGems.results.every((r) => r.gain > 0) && (ehpGems.results.length > 0 || ehpGems.verdict), JSON.stringify(ehpGems).slice(0, 300));
     const sug = await call("pob_suggest_nodes", { metric: "Life", max_cost: 3, limit: 3, include_ascendancy: true });

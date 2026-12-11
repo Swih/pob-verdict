@@ -809,6 +809,13 @@ function M.selfcheck()
 	if build then
 		need(build.calcsTab and type(build.calcsTab.GetMiscCalculator) == "function", "calcsTab:GetMiscCalculator")
 		need(build.calcsTab and type(build.calcsTab.mainOutput) == "table", "calcsTab.mainOutput")
+		do
+			-- Defences by item: a Calcs-tab pass on the empty build still lists the global evasion
+			local ok, env = pcall(function() return build.calcsTab.calcs.initEnv(build, "CALCS") end)
+			if ok and env then pcall(build.calcsTab.calcs.perform, env) end
+			local bd = ok and env and env.player and env.player.breakdown
+			need(bd and type(bd.Evasion) == "table" and type(bd.Evasion.slots) == "table", "breakdown.Evasion.slots (defence by item)")
+		end
 		need(build.calcsTab and type(build.calcsTab.mainOutput) == "table" and build.calcsTab.mainOutput.ReqStrString ~= nil and type(build.calcsTab.mainOutput.Str) == "number", "output ReqStr / Str (attribute requirements)")
 		need(build.spec and type(build.spec.AllocNode) == "function" and type(build.spec.DeallocNode) == "function", "spec:AllocNode/DeallocNode")
 		need(build.spec and type(build.spec.SelectClass) == "function" and build.spec.tree and build.spec.tree.classes, "spec:SelectClass / tree.classes")
@@ -2631,6 +2638,16 @@ explain = function(a)
 			or (type(actor.breakdown.MainHand) == "table" and actor.breakdown.MainHand[k]) or nil
 		if type(bd) == "table" then
 			for _, line in ipairs(bd) do if type(line) == "string" then formula[#formula + 1] = strip(line) end end
+			-- Defences: each item's own value (base and local modifiers), then the global increased and more
+			if type(bd.slots) == "table" and #bd.slots > 0 then
+				local t = { label = "By source: the item's own value (base and local modifiers), x global increased, x more = total", rows = {} }
+				for _, sl in ipairs(bd.slots) do
+					local name = sl.sourceName or (type(sl.item) == "table" and sl.item.name) or nil
+					t.rows[#t.rows + 1] = string.format("%s%s: %s%s%s = %s", tostring(sl.source), name and (" (" .. strip(name) .. ")") or "",
+						tostring(num(sl.base) or sl.base), sl.inc or "", sl.more or "", tostring(sl.total))
+				end
+				tables[#tables + 1] = t
+			end
 			if bd.rowList and bd.colList and #bd.rowList > 0 then
 				local t = { label = bd.label and strip(bd.label) or nil, rows = {} }
 				for i, row in ipairs(bd.rowList) do
