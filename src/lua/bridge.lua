@@ -2869,6 +2869,7 @@ function M.optimize_tree(a)
 		equipped = {}
 		for _, e in ipairs(equips) do equipped[#equipped + 1] = tostring(e.item.name):gsub(",.*$", "") .. " (" .. tostring(e.slot) .. ")" end
 	end
+	local preEquipOut -- the stats before the items to equip: a minimum they break is named as such
 	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function() local function search()
 		spec.allocMode = 0
 		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
@@ -2942,7 +2943,12 @@ function M.optimize_tree(a)
 		local unmetMin = {}
 		for stat, min in pairs(userMin) do
 			if startBad[stat] and stat ~= objective then
-				unmetMin[#unmetMin + 1] = string.format("%s is %.0f, already below the minimum %.0f: the search will not lower it further, but does not try to raise it (make it the objective for that)", stat, startBad[stat], min)
+				local pv = preEquipOut and (stat == "ManaNetPerSecond" and ((preEquipOut.ManaRegenRecovery or 0) + (preEquipOut.ManaLeechGainRate or 0) - (preEquipOut.ManaPerSecondCost or 0)) or preEquipOut[stat])
+				if type(pv) == "number" and pv >= min then
+					unmetMin[#unmetMin + 1] = string.format("%s is %.1f with the items to equip (%.1f without them, minimum %.1f): the equip breaks it. The search will not lower it further, but does not try to raise it: to find the nodes that restore it, run pob_optimize_tree with the same equip and objective %s, then compare the plans with pob_what_if (same equip).", stat, startBad[stat], pv, min, stat)
+				else
+					unmetMin[#unmetMin + 1] = string.format("%s is %.1f, already below the minimum %.1f: the search will not lower it further, but does not try to raise it (make it the objective for that)", stat, startBad[stat], min)
+				end
 			end
 		end
 		local t0, budget = os.clock(), a.time_budget_s or 60
@@ -3292,7 +3298,7 @@ function M.optimize_tree(a)
 			equipped = equipped,
 		}
 	end
-	if equips then return withEquips(equips, search) end
+	if equips then preEquipOut = miscCalc()({}, true); return withEquips(equips, search) end
 	return search() end)
 	spec.allocMode, spec.attributeIndex = prevMode, prevAttr
 	spec:RestoreUndoState(state)

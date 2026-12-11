@@ -634,6 +634,13 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
         assert.ok(ju.results[0].loses_skills?.length >= 1, `${f}: ${JSON.stringify(ju.results[0]).slice(0, 300)}`);
       }
     }
+    // A minimum the items to equip break is named as such by optimize_tree
+    const manaRing = it.items.find((i) => /^Ring/.test(i.slot) && /to maximum Mana/.test(i.text));
+    if (manaRing) {
+      const mana = (await call("pob_summary")).key_stats.Mana;
+      const ot = await call("pob_optimize_tree", { extra_points: 1, time_budget_s: 10, equip: { item_text: "Rarity: RARE\nPlain\nRuby Ring", slot: manaRing.slot }, constraints: { res_cap: false, min: { Mana: Math.floor(mana - 1) } } });
+      assert.ok(!ot.error && /the equip breaks it/.test(JSON.stringify(ot.unmet_minimums)), `${f}: ${JSON.stringify(ot).slice(0, 400)}`);
+    }
     // Re-wearing an equipped item must give exactly the base value (no stale cache), Full DPS included
     const worn = it.items.find((i) => /^Ring/.test(i.slot)) || it.items[0];
     const cg = await call("pob_compare_gear", { candidates: [{ label: "same", item_text: worn.text, slot: worn.slot }], constraints: { res_cap: false } });
