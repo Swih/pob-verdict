@@ -68,7 +68,7 @@ function M.optimize_tree(a)
 	local preEquipOut -- the stats before the items to equip: a minimum they break is named as such
 	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function() local function search()
 		spec.allocMode = 0
-		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
+		spec.attributeIndex = attributeIndex(a.attribute) or attributeIndex(lackingAttribute()) or prevAttr or 1
 		-- By default a respec may not cost defences: Life, Energy Shield and EHP stay within defence_tolerance_pct
 		local tol = a.defence_tolerance_pct or 0
 		local ctx0 = gearContext(a)
@@ -543,7 +543,7 @@ function M.tree_model(a)
 	local equips = a.equip and override({ equip = a.equip }).equips or nil
 	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function() local function run()
 		spec.allocMode = 0
-		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
+		spec.attributeIndex = attributeIndex(a.attribute) or attributeIndex(lackingAttribute()) or prevAttr or 1
 		local ctx = gearContext(a)
 		local objective, c = ctx.objective, ctx.c
 		local useFull = ctx.useFull or (c.min and c.min.FullDPS ~= nil)
@@ -565,9 +565,13 @@ function M.tree_model(a)
 		end
 		-- repair: a constraint broken now gets its target as the floor (the cap, the requirement, 0 Spirit, the minimum)
 		local broken, chosenAttr = {}, nil
+		-- repair_skip: targets no passive within reach can give, left as they are so the others still get repaired
+		local skip = {}
+		for _, st in ipairs(a.repair_skip or {}) do skip[st] = true end
 		local function hold(st, now, want)
-			if a.repair and now < want - 1e-6 then broken[#broken + 1] = { stat = st, value = num(now), target = num(want) } end
-			floor(st, a.repair and want or math.min(want, now))
+			local fix = a.repair and not skip[st]
+			if fix and now < want - 1e-6 then broken[#broken + 1] = { stat = st, value = num(now), target = num(want) } end
+			floor(st, fix and want or math.min(want, now))
 		end
 		local function resist(e) hold(e .. "ResistTotal", val(s0, e .. "Resist"), val(s0, e .. "Resist") + val(s0, "Missing" .. e .. "Resist")) end
 		if c.res_cap ~= false then for _, e in ipairs(RES) do resist(e) end end
@@ -703,7 +707,8 @@ function M.leveling(a)
 		end
 	end
 	local ok, res = pcall(withTemp, gearConfig(a), nil, function()
-		local objective = a.objective or "CombinedDPS"
+		-- Like the other tools: Full DPS when the build uses it
+		local objective = a.objective or (((build.calcsTab.mainOutput.FullDPS or 0) > 0) and "FullDPS" or "CombinedDPS")
 		local useFull = objective == "FullDPS"
 		local finalOut = miscCalc()({}, useFull)
 		if type(finalOut[objective]) ~= "number" then error("Unknown objective '" .. tostring(objective) .. "'", 0) end
@@ -897,8 +902,23 @@ function M.mechanics(a)
 	add("enemy", "Highest enemy level PoB computes", mi.MaxEnemyLevel, "misc.MaxEnemyLevel")
 	local level = build and build.characterLevel
 	if data.goldRespecPrices and level then add("respec", "Gold to refund one passive at level " .. level .. " (ascendancy: x" .. (g.AscendancyRespecCost or 5) .. ")", data.goldRespecPrices[level], "goldRespecPrices") end
-	local out = { facts = facts }
-	if not a.topic or a.topic == "progression" then
+	-- A query keeps the facts, tables and constants that name one of its words
+	local words = {}
+	for w in tostring(a.query or ""):lower():gmatch("%a+") do if #w >= 3 then words[#words + 1] = w:gsub("s$", "") end end
+	local function hit(text)
+		if #words == 0 then return true end
+		text = tostring(text):lower()
+		for _, w in ipairs(words) do if text:find(w, 1, true) then return true end end
+		return false
+	end
+	local allFacts = facts
+	if #words > 0 then
+		local kept = {}
+		for _, f in ipairs(facts) do if hit(f.topic .. " " .. f.fact .. " " .. tostring(f.source)) then kept[#kept + 1] = f end end
+		facts = kept
+	end
+	local out = { facts = #facts > 0 and facts or nil }
+	if (not a.topic or a.topic == "progression") and hit("progression resistance penalty quest reward act") then
 		local penalty
 		for _, v in ipairs(configVars()) do
 			if v.var == "resistancePenalty" and v.list then
@@ -906,23 +926,29 @@ function M.mechanics(a)
 				for _, o in ipairs(v.list) do penalty[#penalty + 1] = strip(o.label) end
 			end
 		end
-		out.resistance_penalty = penalty
+		if hit("progression resistance penalty act") then out.resistance_penalty = penalty end
 		local rewards = {}
 		for _, q in ipairs(data.questRewards or {}) do
-			if q.Stat then rewards[#rewards + 1] = string.format("Act %s, %s (area level %s): %s", tostring(q.Act), tostring(q.Area), tostring(q.AreaLevel), q.Stat) end
+			local line = q.Stat and string.format("Act %s, %s (area level %s): %s", tostring(q.Act), tostring(q.Area), tostring(q.AreaLevel), q.Stat)
+			if line and (hit("progression quest reward") or hit(line)) then rewards[#rewards + 1] = line end
 		end
-		out.quest_rewards = rewards
+		out.quest_rewards = #rewards > 0 and rewards or nil
 	end
 	-- Any constant by name, as the game data names it
 	if a.query and a.query ~= "" then
 		local qq, found = a.query:lower(), {}
 		for tname, t in pairs({ gameConstants = g, characterConstants = ch, monsterConstants = mo, misc = mi }) do
 			for k, v in pairs(t) do
-				if type(v) == "number" and tostring(k):lower():find(qq, 1, true) then found[#found + 1] = { table = tname, name = k, value = num(v) } end
+				if type(v) == "number" and (tostring(k):lower():find(qq, 1, true) or hit(k)) then found[#found + 1] = { table = tname, name = k, value = num(v) } end
 			end
 		end
 		table.sort(found, function(x, y) return x.name < y.name end)
-		out.constants = found
+		out.constants = #found > 0 and found or nil
+		if not out.facts and not out.constants and not out.quest_rewards and not out.resistance_penalty then
+			local topics, seen = {}, {}
+			for _, f in ipairs(allFacts) do if not seen[f.topic] then seen[f.topic] = true; topics[#topics + 1] = f.topic end end
+			out.no_match = "Nothing in PoB's game data names '" .. a.query .. "'. Topics: " .. table.concat(topics, ", ") .. ". Try one word (freeze, ignite, armour)."
+		end
 	end
 	out.note = "Path of Exile 2 as this Path of Building computes it, from the game data PoB carries (its version: pob_status). PoE2 differs from PoE1 on many of these: quote these values, not PoE1 knowledge. 'query' finds any constant by name (freeze, stun, armour…). pob_explain shows how a number of the build is computed."
 	return out
@@ -1418,15 +1444,35 @@ function M.worth(a)
 			end
 		end
 		if want.supports then
+			-- Twin groups (the same gems: often two parts of one skill) lose a support together, measured once
+			local function key(g)
+				local t = {}
+				for _, gem in ipairs(g.gemList or {}) do if gem.enabled ~= false then t[#t + 1] = gemName(gem) end end
+				table.sort(t)
+				return table.concat(t, "|")
+			end
+			local sets, byKey = {}, {}
 			for i, g in ipairs(list) do
 				if g.enabled ~= false and (i == build.mainSocketGroup or (full and g.includeInFullDPS)) then
-					-- Taken out of the group, as pob_suggest_gems measures supports in place (PoB's calc does not read gem.enabled alone)
-					for k = #(g.gemList or {}), 1, -1 do
-						local gem = g.gemList[k]
-						local ge = gem.gemData and gem.gemData.grantedEffect
-						if ge and ge.support and gem.enabled ~= false and not timeUp("supports") then
-							add("support", gem.gemData.name or gem.nameSpec, groupName(g, i), measure(function() table.remove(g.gemList, k) end, function() table.insert(g.gemList, k, gem) end))
-						end
+					local k = key(g)
+					if byKey[k] then table.insert(byKey[k], i) else byKey[k] = { i }; sets[#sets + 1] = byKey[k] end
+				end
+			end
+			for _, set in ipairs(sets) do
+				local g = list[set[1]]
+				local where = groupName(g, set[1]) .. (#set > 1 and (" (groups " .. table.concat(set, ", ") .. ")") or (" (group " .. set[1] .. ")"))
+				for k = #(g.gemList or {}), 1, -1 do
+					local gem = g.gemList[k]
+					local ge = gem.gemData and gem.gemData.grantedEffect
+					if ge and ge.support and gem.enabled ~= false and not timeUp("supports") then
+						-- Taken out of each group, as pob_suggest_gems measures supports in place (PoB's calc does not read gem.enabled alone)
+						local name, taken = gemName(gem), {}
+						add("support", gem.gemData.name or gem.nameSpec, where, measure(function()
+							for _, gi in ipairs(set) do
+								local og = list[gi]
+								for j = #og.gemList, 1, -1 do if og.gemList[j].enabled ~= false and gemName(og.gemList[j]) == name then taken[#taken + 1] = { og, j, table.remove(og.gemList, j) }; break end end
+							end
+						end, function() for t = #taken, 1, -1 do table.insert(taken[t][1].gemList, taken[t][2], taken[t][3]) end end))
 					end
 				end
 			end
@@ -1460,11 +1506,16 @@ function M.worth(a)
 		table.sort(defence, function(x, y) return x.ehp_worth_pct > y.ehp_worth_pct end)
 		table.sort(nothing, function(x, y) if x.kind ~= y.kind then return x.kind < y.kind end return x.name < y.name end)
 		local function cut(t, n) local r = {} for i = 1, math.min(n, #t) do r[i] = t[i] end return r end
-		local nothingNames = {}
+		local nothingNames, seen = {}, {}
 		for _, r in ipairs(nothing) do
 			-- Quest rewards are part of the character, not an assumption to question
-			if not (r.kind == "config" and r.name:match("^quest")) and #nothingNames < 40 then nothingNames[#nothingNames + 1] = r.kind .. ": " .. r.name .. (r.kind == "item" and " (" .. r.where .. ")" or "") end
+			local label = r.kind .. ": " .. r.name .. ((r.kind == "item" or r.kind == "support") and " (" .. r.where .. ")" or "")
+			if not (r.kind == "config" and r.name:match("^quest")) and #nothingNames < 40 and not seen[label] then seen[label] = true; nothingNames[#nothingNames + 1] = label end
 		end
+		-- Conditions the config forces: a skill that applies one measures 0 here, yet keeps it up in game
+		local forced = {}
+		for var, v in pairs(changedConfig()) do if var:match("^condition") and v == true then forced[#forced + 1] = var end end
+		table.sort(forced)
 		local sk = {}
 		for k in pairs(skipped) do sk[#sk + 1] = k end
 		table.sort(sk)
@@ -1472,9 +1523,10 @@ function M.worth(a)
 			objective = objective, base = num(b0), evaluated = #rows,
 			worth_most = cut(top, limit), defence = #defence > 0 and cut(defence, 10) or nil, costs = #costs > 0 and cut(costs, 10) or nil,
 			measured_nothing = #nothingNames > 0 and nothingNames or nil, not_measured_for_time = #sk > 0 and sk or nil,
+			config_forces = #forced > 0 and forced or nil,
 			note = "Nothing was changed in the build. worth_pct / ehp_worth_pct: what " .. objective .. " / EHP lose when that piece alone is taken out (an item or jewel removed, a skill group or support turned off, a notable or keystone without its stats, a config option back to PoB's default). " ..
 				"Pieces overlap (two sources of the same buff), so worths do not add up. costs: pieces the objective is better without (often a defence or a requirement). " ..
-				"measured_nothing: PoB counts nothing for them in this objective or EHP; they may give what PoB does not measure (speed, area, ailments, comfort): ask before calling them useless.",
+				"measured_nothing: PoB counts nothing for them in this objective or EHP; they may give what PoB does not measure (speed, area, ailments, comfort): ask before calling them useless. config_forces: conditions the config sets by hand (an enemy Shocked, Blinded…): the skills that apply them in game measure 0 here, so never drop those from this list alone. Supports of twin groups (same gems) are taken out of all of them together.",
 		}
 	end)
 end
@@ -1872,11 +1924,34 @@ function M.compare_builds(a)
 	end
 	-- Same gems on both sides, different levels or qualities
 	local gemLevels, seenLevel = {}, {}
-	local byKey = {}
-	for _, g in ipairs(B.groups) do byKey[g.key] = byKey[g.key] or g end
-	for _, g in ipairs(A.groups) do
-		local o = byKey[g.key]
-		if o then
+	-- Groups paired in order: same gems first, then the same skill (its first gem) with other supports. Two groups
+	-- with the same gems (a skill socketed and the same one given by the tree) each get their own match.
+	local pairsAB, usedB, usedA = {}, {}, {}
+	for pass = 1, 2 do
+		for ia, g in ipairs(A.groups) do
+			if not usedA[ia] then
+				for ib, o in ipairs(B.groups) do
+					if not usedB[ib] and (pass == 1 and o.key == g.key or pass == 2 and o.gems[1] and g.gems[1] and o.gems[1].name == g.gems[1].name) then
+						usedA[ia], usedB[ib] = true, true
+						pairsAB[#pairsAB + 1] = { g, o }
+						break
+					end
+				end
+			end
+		end
+	end
+	local groupDiffs = {}
+	for _, pr in ipairs(pairsAB) do
+		local g, o = pr[1], pr[2]
+		-- The same skill with other gems: what the other build adds and drops
+		if o.key ~= g.key then
+			local inA, inB, d = {}, {}, {}
+			for _, x in ipairs(g.gems) do inA[x.name] = true end
+			for _, x in ipairs(o.gems) do inB[x.name] = true; if not inA[x.name] then d[#d + 1] = "+" .. x.name end end
+			for _, x in ipairs(g.gems) do if not inB[x.name] then d[#d + 1] = "-" .. x.name end end
+			groupDiffs[#groupDiffs + 1] = g.gems[1].name .. ": " .. table.concat(d, " ")
+		end
+		do
 			local lv = {}
 			for _, gem in ipairs(o.gems) do lv[gem.name] = gem end
 			for _, gem in ipairs(g.gems) do
@@ -1929,12 +2004,12 @@ function M.compare_builds(a)
 		current = head(A), other = head(B), stats = stats,
 		passives = passives,
 		items = items, skill_groups = { only_in_current = groupDiff(A.groups, B.groups), only_in_other = groupDiff(B.groups, A.groups),
-			gem_levels = #gemLevels > 0 and gemLevels or nil },
+			gem_levels = #gemLevels > 0 and gemLevels or nil, same_skill_other_gems = #groupDiffs > 0 and groupDiffs or nil },
 		config = config,
 		note = "In 'stats', diff = other - current: positive when the other build has more. Each build is computed with its own config: differences in 'config' can explain part of the DPS gap. " ..
 			"items: line differences between the two items in each slot, the other build's item text (usable in pob_what_if equip) and what it is worth in the current build (other_item_worth_pct, " .. metric .. ", current config). " ..
 			"passives: worth_pct is what one notable is worth in the current build (" .. metric .. "): the gain from adding one of the other build's, the loss from removing one of yours; other_tree_worth_pct is the other build's whole tree in the current build (ascendancy included when it is the same); other_node_ids can go to pob_what_if allocate. " ..
-			"skill_groups compare gems in any order; gem_levels reads level/quality current vs other. The current build is still loaded.",
+			"skill_groups compare gems in any order; gem_levels reads level/quality current vs other, for the gems of the groups paired (same gems, else same skill); same_skill_other_gems: what the other build adds (+) and drops (-) on the same skill. The current build is still loaded.",
 	}
 end
 

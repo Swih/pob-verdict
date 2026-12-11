@@ -663,8 +663,41 @@ function M.apply(a)
 	end
 	if (a.allocate and #a.allocate > 0) or (a.deallocate and #a.deallocate > 0) or (a.switch_attributes and next(a.switch_attributes)) then build.spec:AddUndoState() end
 	if a.add_skill then
-		build.skillsTab:PasteSocketGroup(a.add_skill)
-		done[#done + 1] = "added skill group " .. #build.skillsTab.socketGroupList
+		-- Each gem line is checked first: PoB's paste skips a line it cannot read and still adds the group
+		local lines, warn, gems = {}, {}, 0
+		for line in tostring(a.add_skill):gmatch("[^\r\n]+") do
+			local t = line:gsub("^%s+", ""):gsub("%s+$", "")
+			if t:match("^Label:") or t:match("^Slot:") or t:match("^Weapon Set:") then lines[#lines + 1] = t
+			elseif t ~= "" then
+				local name, lvl, q, rest = t:match("^([ %a':]+) (%d+)/(%d+)(.*)$")
+				name = name or t
+				local gd = findGemData(name, gems == 0 and "active" or nil)
+				local levels = gd.grantedEffect and gd.grantedEffect.levels or {}
+				-- Default: the highest level the character can use
+				if not tonumber(lvl) then
+					lvl = 1
+					for l = 1, math.min(20, #levels) do if (levels[l].levelRequirement or 0) <= (build.characterLevel or 100) then lvl = l end end
+				end
+				lvl = tonumber(lvl)
+				if lvl > 21 then error(string.format("A gem goes up to level 20 (21 corrupted); %s %d: levels from items (+1 to skill gems) are added by PoB on top", gd.name, lvl), 0) end
+				if not levels[lvl] then error(string.format("%s has no level %d in PoB's data (levels 1 to %d)", gd.name, lvl, #levels), 0) end
+				local req = levels[lvl].levelRequirement or 0
+				if req > (build.characterLevel or 100) then warn[#warn + 1] = string.format("%s level %d needs character level %d (the character is %d)", gd.name, lvl, req, build.characterLevel or 0) end
+				-- The skill id only where the name alone is ambiguous (Unleash): PoB reads a plain name the usual way
+				local plain = not build.skillsTab:FindSkillGem(gd.name)
+				lines[#lines + 1] = (plain and "" or ("skillId:" .. tostring(gd.grantedEffectId) .. " ")) .. gd.name .. " " .. lvl .. "/" .. (q or 0) .. ((rest and rest:match("%S")) and rest or "  1")
+				gems = gems + 1
+			end
+		end
+		if gems == 0 then error("add_skill has no gem: give one per line, e.g. 'Fireball 16/0 1' (name level/quality count) or just 'Fireball'", 0) end
+		local n0 = #build.skillsTab.socketGroupList
+		build.skillsTab:PasteSocketGroup(table.concat(lines, "\n"))
+		local g = build.skillsTab.socketGroupList[n0 + 1]
+		if not g or #(g.gemList or {}) ~= gems then
+			if g then table.remove(build.skillsTab.socketGroupList, n0 + 1) end
+			error("PoB could not read add_skill (" .. (g and (#g.gemList .. " of " .. gems .. " gems") or "no group") .. "): use 'Fireball 16/0 1' (name level/quality count)", 0)
+		end
+		done[#done + 1] = "added skill group " .. #build.skillsTab.socketGroupList .. (#warn > 0 and (" (" .. table.concat(warn, "; ") .. ")") or "")
 	end
 	if a.main_skill then
 		if not build.skillsTab.socketGroupList[a.main_skill] then error("No skill group #" .. a.main_skill, 0) end
@@ -811,6 +844,11 @@ end
 local function groupName(g, i)
 	local l = strip(g.label or "")
 	if l ~= "" then return l end
+	-- The first active skill PoB has data for (a newer gem it does not know counts for nothing)
+	for _, gem in ipairs(g.gemList or {}) do
+		local ge = gem.gemData and gem.gemData.grantedEffect
+		if ge and not ge.support and gem.enabled ~= false then return gem.gemData.name or gem.nameSpec end
+	end
 	for _, gem in ipairs(g.gemList or {}) do if (gem.nameSpec or "") ~= "" then return gem.nameSpec end end
 	return "group " .. i
 end
@@ -853,7 +891,8 @@ local function globalOnly(node) return node.ascendancyName or node.type == "Keys
 function M.weapon_sets(a)
 	needBuild()
 	local ws = weaponSetPoints()
-	local objective = a.objective or "CombinedDPS"
+	-- Like the other tools: Full DPS when the build uses it (the main skill can be a small part of the damage)
+	local objective = a.objective or (((build.calcsTab.mainOutput.FullDPS or 0) > 0) and "FullDPS" or "CombinedDPS")
 	local full = objective == "FullDPS"
 	local spec, it = build.spec, build.itemsTab
 	local t0, budget = os.clock(), a.time_budget_s or 40
@@ -947,6 +986,9 @@ function M.weapon_sets(a)
 			end)
 		end
 		local checks = {}
+		if ws.cap > 0 and ws.used[1] == 0 and ws.used[2] == 0 then
+			checks[#checks + 1] = string.format("No passive is assigned to a weapon set: 0 of the %d weapon set passives allowed are in use (PoB's tree tab assigns a node to set 1 or 2).", ws.cap)
+		end
 		for n = 1, 2 do
 			if ws.used[n] > ws.cap then checks[#checks + 1] = string.format("Weapon set %d has %d passives, %d more than the %d allowed.", n, ws.used[n], ws.used[n] - ws.cap, ws.cap) end
 			if ws.free[n] > 0 then checks[#checks + 1] = string.format("Weapon set %d has %d free passive%s: they cost no point (each point pays for a node on both sets)%s.", n, ws.free[n], ws.free[n] > 1 and "s" or "",

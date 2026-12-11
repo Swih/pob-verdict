@@ -41,7 +41,9 @@ if (!dir) {
     execFileSync("git", ["clone", "--quiet", "--depth", "1", "--branch", ref, "--filter=blob:none", "--sparse", `https://github.com/${REPO}.git`, dir], { stdio: "inherit" });
     execFileSync("git", ["-C", dir, "sparse-checkout", "set", "src", "runtime"], { stdio: "inherit" });
   } else if (!isRelease) {
-    execFileSync("git", ["-C", dir, "pull", "--quiet", "--depth", "1"], { stdio: "inherit" });
+    // A shallow pull fails once the branch moves ("unrelated histories"): the cache takes the branch tip as it is
+    execFileSync("git", ["-C", dir, "fetch", "--quiet", "--depth", "1", "origin", ref], { stdio: "inherit" });
+    execFileSync("git", ["-C", dir, "reset", "--quiet", "--hard", "FETCH_HEAD"], { stdio: "inherit" });
   }
 }
 

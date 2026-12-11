@@ -142,10 +142,18 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   assert.ok(Array.isArray(gems.current_supports), JSON.stringify(gems).slice(0, 300));
   const gemsMaps = await call("pob_suggest_gems", { limit: 1, enemy: "None" });
   assert.ok(gemsMaps.enemy?.type === "None" && gemsMaps.enemy.resist.fire === 0, JSON.stringify(gemsMaps.enemy));
-  // A gem this PoB has no data for is listed and flagged: PoB counts nothing from it
-  await call("pob_apply", { add_skill: "Made Up Support 1/0  1" });
+  // add_skill refuses a gem PoB does not know (a typo) and never adds an empty group
+  const groups0 = (await call("pob_get_skills")).groups.length;
+  assert.match((await call("pob_apply", { add_skill: "Made Up Support 1/0  1" })).error ?? "", /Unrecognised gem name/);
+  assert.match((await call("pob_apply", { add_skill: "Fireball 40/0  1" })).error ?? "", /up to level 20/);
+  assert.equal((await call("pob_get_skills")).groups.length, groups0);
+  // A gem of a newer game version, in a loaded build, is listed and flagged: PoB counts nothing from it
+  const kept = await call("pob_export", { save_as: "unknown-gem-test" });
+  const withNew = fs.readFileSync(kept.saved_to, "utf8").replace(/(<Skill\b[^>]*>)/, `$1<Gem nameSpec="Made Up Support" level="1" quality="0" enabled="true" count="1"/>`);
+  await call("pob_load_build", { xml: withNew, name: "unknown gem" });
   assert.ok((await call("pob_summary")).checks?.some((c) => /no data for these gems.*Made Up Support/.test(c)));
-  assert.ok((await call("pob_get_skills")).groups.at(-1).gems[0].unknown);
+  assert.ok((await call("pob_get_skills")).groups[0].gems.some((g) => g.unknown));
+  fs.rmSync(kept.saved_to, { force: true });
 
   const found = await call("pob_search_tree", { query: "spell damage", limit: 2 });
   const id = found.nodes[0].id;
@@ -712,7 +720,7 @@ test("worth: each piece taken out alone, numbers match a real removal, the build
   for (const c of sg.current_supports) {
     const row = w.worth_most.find((r) => r.kind === "support" && r.name === c.name);
     if (row) assert.ok(Math.abs(row.worth_pct - c.worth_pct) < 0.05, `${c.name}: ${row.worth_pct} vs ${c.worth_pct}`);
-    else assert.ok(c.worth_pct === 0 && (w.measured_nothing ?? []).includes(`support: ${c.name}`) || (w.defence ?? []).some((r) => r.name === c.name), `${c.name} missing`);
+    else assert.ok(c.worth_pct === 0 && (w.measured_nothing ?? []).some((l) => l.startsWith(`support: ${c.name} (`)) || (w.defence ?? []).some((r) => r.name === c.name), `${c.name} missing`);
   }
   assert.deepEqual((await call("pob_summary")).key_stats, before, "measuring every piece leaves the build as it was");
 });
@@ -833,7 +841,7 @@ test("exact respec: HiGHS on PoB's node values, checked in PoB, never worse than
   assert.equal(r.method, "exact", JSON.stringify(r).slice(0, 400));
   assert.ok(r.after >= r.compared.greedy_after - 1e-6, `${r.after} < greedy ${r.compared.greedy_after}`);
   assert.ok(r.compared.exact_rounds >= 1 && r.compared.model.nodes > 0);
-  assert.ok(r.compared.solver_rounds?.length >= 1 && /^(Solver|From the greedy)/.test(r.guarantee ?? ""), r.guarantee);
+  assert.ok(r.compared.solver_rounds?.length >= 1 && /^(Solver|From the greedy|The solver found)/.test(r.guarantee ?? ""), r.guarantee);
   assert.ok(r.add.length > 0 && r.add.length <= 4 && r.no_new_violations);
   assert.deepEqual((await call("pob_summary")).key_stats, before, "the search leaves the build as it was");
   const wi = await call("pob_what_if", { scenarios: [{ tree_plan: r.plan_id }] });
@@ -870,6 +878,14 @@ test("orb value: chances from PoB's mod weights, each result measured, the build
   assert.ok(ch.removals.every((r) => Math.abs(r.chance_pct - 50) < 0.01));
   assert.ok(ch.removals.some((r) => r.removal_alone_ehp_pct < 0), "losing the life affix costs EHP");
   assert.match((await call("pob_orb_value", { slot: "Ring 1", orb: "transmute", item: ring })).error ?? "", /needs a normal item/);
+  // A line outside the base's pool (a newer or desecrated affix) still takes a slot: 5 known + 1 such line is full
+  const full = "Rarity: RARE\nFull Loop\nIron Ring\nItem Level: 80\n+60 to maximum Life\n+50 to maximum Mana\n+30% to Fire Resistance\n+30% to Cold Resistance\n+30% to Lightning Resistance\n+7% to Made Up Resistance";
+  assert.match((await call("pob_orb_value", { slot: "Ring 1", orb: "exalted", item: full })).error ?? "", /no free prefix or suffix \(counting 1 line/);
+  const chFull = await call("pob_orb_value", { slot: "Ring 1", orb: "chaos", item: full });
+  assert.equal(chFull.removals?.length, 6, JSON.stringify(chFull).slice(0, 300));
+  // "Ring" is Ring 1; a node both kept and avoided is refused
+  assert.ok(!(await call("pob_rank_mods", { slot: "Ring", limit: 1 })).error);
+  assert.match((await call("pob_optimize_tree", { extra_points: 2, allocate: [1], avoid: [1] })).error ?? "", /both allocate and avoid/);
   assert.deepEqual((await call("pob_summary")).key_stats, before);
 });
 
@@ -889,9 +905,13 @@ test("mechanics come from PoB's game data, not from memory", async () => {
   const m = await call("pob_mechanics", { topic: "defence" });
   assert.ok(m.facts.length > 5 && m.facts.every((f) => f.topic === "defence" && typeof f.value === "number"));
   assert.ok(m.facts.some((f) => /maximum elemental resistance/.test(f.fact) && f.value === 75));
-  const all = await call("pob_mechanics", { query: "freeze" });
+  const all = await call("pob_mechanics", {});
   assert.ok(all.quest_rewards.length > 5 && all.resistance_penalty.length > 2);
-  assert.ok(all.constants.length > 0 && all.constants.every((c) => /freeze/i.test(c.name)));
+  // A query keeps only what names it
+  const fr = await call("pob_mechanics", { query: "freeze" });
+  assert.ok(fr.constants.length > 0 && fr.constants.every((c) => /freeze/i.test(c.name)));
+  assert.ok(!fr.quest_rewards && (fr.facts ?? []).every((f) => /freez/i.test(f.topic + f.fact + f.source)), JSON.stringify(fr).slice(0, 300));
+  assert.match((await call("pob_mechanics", { query: "zzzz" })).no_match ?? "", /Topics:/);
 });
 
 test("leveling plan: every step stays connected and the build comes back intact", async () => {
@@ -1014,6 +1034,7 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.ok(!self.error, self.error);
     assert.equal(Object.keys(self.stats).length, 0, `${f}: a build compared with itself must show no stat difference: ${JSON.stringify(self.stats)}`);
     assert.equal(self.passives.only_in_other.notables_and_keystones.length + self.passives.only_in_other.other_nodes, 0);
+    assert.ok(!self.skill_groups.gem_levels && !self.skill_groups.same_skill_other_gems, `${f}: ${JSON.stringify(self.skill_groups)}`);
     const sm = await call("pob_summary");
     const before = sm.key_stats;
     // A "Load" main skill: what_if gives the mana of the skill that deals the damage

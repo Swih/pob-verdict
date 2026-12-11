@@ -139,10 +139,11 @@ export class Engine {
   // Puts back the build as it was before the last change (apply, config set, or loading another build)
   async undo() {
     const prev = this.history.pop();
-    if (!prev) throw new Error("Nothing to undo: no change was made to a build in this session.");
+    if (!prev) throw new Error(this.undone ? "Nothing left to undo: the build is back to the first state of this session (or the oldest of the 30 steps kept)." : "Nothing to undo: no change was made to a build in this session.");
     try {
       const summary = await this.call("load_xml", { xml: prev.xml, name: prev.name }, { record: false });
       this.tag = prev.tag;
+      this.undone = true;
       return { undone: prev.undoes, undo_steps_left: this.history.length, summary };
     } catch (e) { this.history.push(prev); throw e; }
   }

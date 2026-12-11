@@ -172,8 +172,13 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
   const { method, repair, ...base } = a;
   // The greedy search never raises a broken constraint: a repair goes straight to the exact search
   const greedy = repair ? null : await engine.call("optimize_tree", { ...base, time_budget_s: Math.max(10, Math.min(60, budgetS / 3)) }, { timeoutMs });
-  // A repair counts only once every constraint holds; otherwise a plan may break nothing new
-  const valid = (r) => r && (repair ? r.constraints_ok === true : r.no_new_violations !== false);
+  // Targets no passive within reach can give: left as they are, so the others still get repaired
+  const skip = new Set();
+  const modelStat = (st) => (/Resist$/.test(st) ? st + "Total" : st);
+  // A repair counts once every constraint holds, but those out of reach, which must not get worse; otherwise a plan may break nothing new
+  const valid = (r) => r && (repair
+    ? r.constraints_ok === true || (skip.size > 0 && r.no_new_violations !== false && (r.violations ?? []).every((v) => skip.has(modelStat(v.stat))))
+    : r.no_new_violations !== false);
   const better = (r, than) => valid(r) && (!than || (r.after ?? -Infinity) > (than.after ?? -Infinity) + 1e-9 * Math.max(1, Math.abs(than.after ?? 0)));
   let best = valid(greedy) ? greedy : null, bestFrom = best ? "greedy" : null;
   const tried = new Set();
@@ -182,11 +187,12 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
   const ids = (list) => (list ?? []).map((n) => n.id).filter((id) => id != null);
   let bestSel = best && (greedy?.add?.length || greedy?.remove?.length) ? { add: ids(greedy.add), remove: ids(greedy.remove) } : null;
   if (bestSel) tried.add(key(bestSel));
+  let sameAsGreedy = false;
   let around, rounds = 0, lastStatus, modelInfo, exactBest, lastViolations, broken, attribute, outOfReach, bestStatus;
   const statuses = [];
   while (left() > 5 && rounds < 6) {
     rounds++;
-    const model = await engine.call("tree_model", { ...base, repair, around, time_budget_s: Math.max(5, left() - 5) }, { timeoutMs });
+    const model = await engine.call("tree_model", { ...base, repair, repair_skip: skip.size ? [...skip] : undefined, around, time_budget_s: Math.max(5, left() - 5) }, { timeoutMs });
     broken ??= model.broken;
     // A target the passives within reach cannot give even all together: say so, gear has to do it
     if (repair && !outOfReach) {
@@ -197,6 +203,14 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
         const avail = model.nodes.filter((n) => !n.f && !n.s).reduce((t, n) => t + Math.max(0, n.d[k] ?? 0), 0);
         if (avail < b.target - b.value - 1e-6) outOfReach.push({ stat: b.stat, missing: +(b.target - b.value).toFixed(2), passives_within_reach_give: +avail.toFixed(2), reach: model.reach });
       }
+      // Some targets are out of reach: repair the others; those keep their value as floor (no worse than now)
+      if (outOfReach.length && outOfReach.length < (model.broken ?? []).length) {
+        for (const o of outOfReach) {
+          skip.add(o.stat);
+          const k = model.stats.indexOf(o.stat);
+          if (k >= 0) model.floors[k] = Math.min(model.floors[k], model.base_stats[k]);
+        }
+      } else if (outOfReach.length) break;
     }
     attribute ??= model.attribute; // the attribute nodes' choice the model measured: the plan is checked with it
     if (process.env.POB_MCP_DEBUG_LP) (await import("node:fs")).writeFileSync(process.env.POB_MCP_DEBUG_LP + `.model${rounds}.json`, JSON.stringify(model));
@@ -207,7 +221,7 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
     statuses.push(sol.status);
     if (!sol.add) break;
     const k = key(sol);
-    if (tried.has(k)) break; // the values around this tree lead back to it: done
+    if (tried.has(k)) { if (bestFrom === "greedy" && bestSel && k === key(bestSel)) sameAsGreedy = true; break; } // the values around this tree lead back to it: done
     tried.add(k);
     let r;
     try {
@@ -218,10 +232,10 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
     }
     if (process.env.POB_MCP_DEBUG_LP) (await import("node:fs")).writeFileSync(process.env.POB_MCP_DEBUG_LP + `.sel${rounds}.json`, JSON.stringify({ sol, after: r.after, violations: r.violations, add: r.add, remove: r.remove }));
     if (!valid(r)) {
-      lastViolations = (r.violations ?? []).filter((v) => repair || !v.already).map((v) => v.text);
+      lastViolations = (r.violations ?? []).filter((v) => (repair || !v.already) && !skip.has(modelStat(v.stat))).map((v) => v.text);
       // A floor the linear values missed: ask for the shortfall more next time, around the same tree
       for (const v of r.violations ?? []) {
-        if (v.already && !repair) continue;
+        if ((v.already && !repair) || skip.has(modelStat(v.stat))) continue;
         const st = /Resist$/.test(v.stat) ? v.stat + "Total" : v.stat;
         const short = (v.required ?? 0) - (v.value ?? 0);
         margins[st] = (margins[st] ?? 0) + Math.max(Math.abs(short), 1e-3 * Math.max(1, Math.abs(v.required ?? 0)));
@@ -236,11 +250,11 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
   const repairInfo = repair ? {
     broken_at_start: broken ?? [],
     nothing_to_repair: broken?.length ? undefined : true,
-    repaired: !broken?.length ? undefined : best ? best.constraints_ok === true : false,
+    repaired: !broken?.length ? undefined : best ? (best.constraints_ok === true ? true : "partly: the targets in out_of_reach are left as they were") : false,
     out_of_reach: outOfReach?.length ? outOfReach : undefined,
     costly: best && (best.gain_pct ?? 0) < -5 ? `This repair costs ${(-best.gain_pct).toFixed(1)}% of ${best.objective}: compare with a gear fix first (pob_gear_score, pob_rank_mods for the missing stat)` : undefined,
     why_not: best ? undefined : outOfReach?.length
-      ? "The passives within reach cannot give what is missing (out_of_reach): fix it with gear (pob_gear_score, pob_compare_gear, pob_rank_mods), or with more points"
+      ? "The passives within reach (reach: steps from the tree, at most remove_points + extra_points and max_distance) cannot give what is missing (out_of_reach): fix it with gear (pob_gear_score, pob_compare_gear, pob_rank_mods), or raise max_distance and the points"
       : /infeasible/i.test(lastStatus ?? "")
       ? "No tree within these points reaches every target: allow more remove_points or extra_points, a larger defence_tolerance_pct, or fix part of it with gear"
       : `No checked tree met every target (${lastStatus ?? "no solution"}): try more time_budget_s or points`,
@@ -251,7 +265,7 @@ export async function exactTree(engine, a, { timeoutMs = 120_000 } = {}) {
       ? "Solver finished: optimal for the linear model (node values measured around one tree, added up), then checked in PoB. Not proven best in PoB itself, where node values interact."
       : "Solver stopped at its time limit: the best tree it had found, not proven optimal even for the linear model; checked in PoB.")
     : bestFrom === "greedy"
-    ? "From the greedy search: no solver plan beat it once checked in PoB."
+    ? (sameAsGreedy ? "The solver found the greedy plan itself: both searches agree on it." : "From the greedy search: no solver plan beat it once checked in PoB.")
     : "No plan kept.";
   return {
     ...result,

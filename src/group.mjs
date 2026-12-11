@@ -23,13 +23,15 @@ export function readBuild(xml) {
   const skillsBlock = skillsSec ? active(skillsSec[2], "SkillSet", attrs(skillsSec[1]).activeSkillSet) : "";
   // Self-closing groups count too: mainSocketGroup is an index
   const groups = [...skillsBlock.matchAll(/<Skill\b([^>]*?)\/>|<Skill\b([^>]*)>([\s\S]*?)<\/Skill>/g)].map((m) => [m[0], m[1] ?? m[2], m[3] ?? ""]);
-  const gems = new Set();
+  // Gems by their game id: nameSpec keeps the name of when the build was saved (Martial Tempo, now Rapid Attacks I)
+  const gems = new Map();
   let main;
   groups.forEach((g, i) => {
     if (attrs(g[1]).enabled === "false") return;
-    const names = [...g[2].matchAll(/<Gem\b[^>]*>/g)].map((m) => attrs(m[0])).filter((a) => a.enabled !== "false" && a.nameSpec).map((a) => a.nameSpec);
-    names.forEach((n) => gems.add(n));
-    if (i + 1 === Number(build.mainSocketGroup)) main = names[0];
+    const list = [...g[2].matchAll(/<Gem\b[^>]*>/g)].map((m) => attrs(m[0])).filter((a) => a.enabled !== "false" && (a.nameSpec || a.skillId))
+      .map((a) => ({ name: a.nameSpec || a.skillId, skill_id: a.skillId || undefined, gem_id: a.gemId || undefined }));
+    list.forEach((x) => gems.set(x.gem_id ?? x.skill_id ?? x.name, x));
+    if (i + 1 === Number(build.mainSocketGroup)) main = list[0];
   });
   // Items: the active item set's slots, and the jewels in the active tree's sockets
   const itemsSec = xml.match(/<Items\b([^>]*)>([\s\S]*?)<\/Items>/);
@@ -51,22 +53,27 @@ export function readBuild(xml) {
     if (s.name === "Amulet") for (const l of lines) { const a = l.match(/^Allocates (.+)$/); if (a) anoints.add(a[1]); }
   }
   const nodes = (specAttrs.nodes ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
-  return { className: build.className, ascendancy: build.ascendClassName, level: Number(build.level) || undefined, main, gems: [...gems], uniques: [...uniques], anoints: [...anoints], nodes };
+  return { className: build.className, ascendancy: build.ascendClassName, level: Number(build.level) || undefined, main, gems: [...gems.values()], uniques: [...uniques], anoints: [...anoints], nodes };
 }
 
 // Counted across the group: entries (section, name, pct), passive node counts, and who the builds are
 export function groupEntries(builds) {
   const n = builds.length;
   const count = new Map(), nodeCounts = {};
-  const add = (section, name) => { const k = section + "|" + name; count.set(k, (count.get(k) ?? 0) + 1); };
+  const ids = new Map();
+  const add = (section, name, skillId, gemId) => {
+    const k = section + "|" + (gemId ?? skillId ?? name);
+    if (!ids.has(k)) ids.set(k, { section, name, skill_id: skillId, gem_id: gemId });
+    count.set(k, (count.get(k) ?? 0) + 1);
+  };
   for (const b of builds) {
-    if (b.main) add("main_skills", b.main);
-    b.gems.forEach((g) => add("skills", g));
+    if (b.main) add("main_skills", b.main.name, b.main.skill_id, b.main.gem_id);
+    b.gems.forEach((g) => add("skills", g.name, g.skill_id, g.gem_id));
     b.uniques.forEach((u) => add("items", u));
     b.anoints.forEach((a) => add("anoints", a));
     for (const id of new Set(b.nodes)) nodeCounts[id] = (nodeCounts[id] ?? 0) + 1;
   }
-  const entries = [...count].map(([k, c]) => { const [section, name] = k.split("|"); return { section, name, pct: Math.round((c / n) * 1000) / 10 }; });
+  const entries = [...count].map(([k, c]) => ({ ...(ids.get(k) ?? { section: k.split("|")[0], name: k.split("|")[1] }), pct: Math.round((c / n) * 1000) / 10 }));
   const who = {};
   for (const b of builds) { const k = [b.className, b.ascendancy].filter(Boolean).join(" / ") || "unknown"; who[k] = (who[k] ?? 0) + 1; }
   return { entries, node_counts: nodeCounts, population: n, classes: who };

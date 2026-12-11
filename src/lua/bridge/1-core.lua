@@ -209,7 +209,7 @@ end
 local function itemSlot(item, slot)
 	slot = slot or item:GetPrimarySlot()
 	if not build.itemsTab.slots[slot] then error("Unknown slot '" .. tostring(slot) .. "'", 0) end
-	if not build.itemsTab:IsItemValidForSlot(item, slot) then error("This item cannot go in slot '" .. slot .. "'", 0) end
+	if not build.itemsTab:IsItemValidForSlot(item, slot) then error("This item (" .. tostring(item.type) .. ", slot " .. tostring(item:GetPrimarySlot()) .. ") cannot go in slot '" .. slot .. "'", 0) end
 	return slot
 end
 
@@ -255,6 +255,16 @@ local function deltas(before, after)
 	return next(d) and d or nil
 end
 
+-- The attribute the build's requirements lack most (nil when none is short): new attribute nodes take it
+local function lackingAttribute()
+	local out = build and build.calcsTab and build.calcsTab.mainOutput or {}
+	local short, worst = 0, nil
+	for _, at in ipairs({ "Str", "Dex", "Int" }) do
+		local miss = (tonumber(out["Req" .. at]) or 0) - (tonumber(out[at]) or 0)
+		if miss > short then short, worst = miss, at end
+	end
+	return worst
+end
 local function attributeIndex(name)
 	if not name then return nil end
 	local n = name:lower():sub(1, 3)
@@ -736,11 +746,22 @@ local function assumptionChecks(o, enemy)
 		end
 		return out
 	end
+	-- A condition that changes nothing in this build (no modifier reads it) needs no warning
+	local function matters(cond)
+		local full = (o.FullDPS or 0) > 0
+		local okM, out = pcall(withTemp, { ["conditionEnemy" .. cond] = false }, nil, function() return miscCalc()({}, full) end)
+		if not okM then return true end
+		for _, k in ipairs({ full and "FullDPS" or "CombinedDPS", "TotalEHP" }) do
+			local a, b = tonumber(o[k]) or 0, tonumber(out[k]) or 0
+			if math.abs(a - b) > 5e-4 * math.max(1, math.abs(a)) then return true end
+		end
+		return false
+	end
 	for _, cond in ipairs(enemy.conditions or {}) do
 		local src = AILMENT_SOURCES[cond]
 		if src then
 			local known, any = chance(o, src)
-			if known and not any then
+			if known and not any and matters(cond) then
 				local fulls, rest = skillOutputs()
 				local byFull, byOther
 				for _, x in ipairs(fulls) do local _, a = chance(x.out, src); if a then byFull = x.label; break end end
@@ -887,8 +908,17 @@ local function gemIndex(g, name, gi)
 	end
 	error("No gem named '" .. tostring(name) .. "' in skill group #" .. tostring(gi) .. " (see pob_get_skills)", 0)
 end
-local function findGemData(name)
+-- kind "support" or "active": an active skill and its support can share a name (Unleash); default: the support
+local function findGemData(name, kind)
 	local err, gd = build.skillsTab:FindSkillGem(tostring(name))
+	if err and err:find("^Ambiguous") then
+		local want, pick = tostring(name):lower(), nil
+		for _, g in pairs(build.data.gems or {}) do
+			local sup = g.grantedEffect and g.grantedEffect.support and true or false
+			if tostring(g.name):lower() == want and sup == (kind ~= "active") then pick = g end
+		end
+		if pick then return pick end
+	end
 	if err or not gd then error(err or ("Unknown gem " .. tostring(name)), 0) end
 	return gd
 end
@@ -1161,14 +1191,24 @@ function M.new_build(a)
 	if a.class then
 		local id
 		for cid, c in pairs(build.spec.tree.classes) do if c.name:lower() == a.class:lower() then id = cid end end
-		if not id then error("Unknown class " .. a.class, 0) end
+		if not id then
+			local names = {}
+			for _, c in pairs(build.spec.tree.classes) do names[#names + 1] = c.name end
+			table.sort(names)
+			error("Unknown class " .. a.class .. ". Classes in this PoB: " .. table.concat(names, ", "), 0)
+		end
 		build.spec:SelectClass(id)
 		if a.ascendancy then
 			local found
 			for aid, asc in pairs(build.spec.tree.classes[id].classes or {}) do
 				if asc.name:lower() == a.ascendancy:lower() then found = aid end
 			end
-			if not found then error("Unknown ascendancy " .. a.ascendancy .. " for " .. a.class, 0) end
+			if not found then
+				local names = {}
+				for _, asc in pairs(build.spec.tree.classes[id].classes or {}) do if asc.name ~= "None" then names[#names + 1] = asc.name end end
+				table.sort(names)
+				error("Unknown ascendancy " .. a.ascendancy .. " for " .. a.class .. ". Its ascendancies in this PoB: " .. table.concat(names, ", "), 0)
+			end
 			build.spec:SelectAscendClass(found)
 		end
 		build.spec:AddUndoState()

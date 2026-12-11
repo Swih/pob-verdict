@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "pob-verdict",
   "display_name": "PoB Verdict",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "description": "Min-max Path of Exile 2 builds with the Path of Building you already use: every number comes from PoB itself.",
   "long_description": "PoB Verdict gives Claude your own Path of Building (PoE2). Load a build from a PoB code or a pobb.in link, then ask in plain words: which item to upgrade first and what it would give, which of these weapons is best against a boss while keeping resistances capped, which support gem or passive points are worth most, why a number is what it is. Every answer is computed by Path of Building's own engine, on your PC.\n\nRequires Windows and Path of Building Community (PoE2), installed normally. No account and no cookie: it never contacts pathofexile.com. Its only network requests are the build links you give it and two small files from Path of Building's public GitHub repository, once per PoB version.",
   "author": { "name": "Swih", "url": "https://github.com/Swih" },

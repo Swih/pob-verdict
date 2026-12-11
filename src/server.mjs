@@ -14,7 +14,7 @@ import { parseSnapshot } from "./meta.mjs";
 import { readBuild, groupEntries } from "./group.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 
-const VERSION = "0.33.0";
+const VERSION = "0.34.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -362,7 +362,7 @@ tool("pob_weapon_sets", {
   title: "Weapon set passives",
   description: "PoE2 weapon sets: passives each set uses and the free ones, the build with each set active (skill, Spirit, defences), each set's nodes' worth, and where free points are worth most. Read-only.",
   inputSchema: {
-    objective: z.string().optional().describe("PoB output to compare (default CombinedDPS of each set's skill)"),
+    objective,
     spend: z.boolean().optional().describe("Plan the free passives (default true)"),
     enemy,
     config: configOpt,
@@ -404,7 +404,7 @@ tool("pob_leveling", {
   title: "Leveling plan",
   description: "Order to take this build's passives in from the class start (connected, best value per point first, level of each point), ascendancy by trial, gems and uniques by level, quest rewards. Read-only.",
   inputSchema: {
-    objective: z.string().optional().describe("Default CombinedDPS, balanced with EHP"),
+    objective: z.string().optional().describe("Default FullDPS or CombinedDPS, balanced with EHP"),
     balanced: z.boolean().optional().describe("Weigh EHP as much as the objective (default true)"),
     limit: z.number().int().min(10).max(200).optional(),
     enemy,
@@ -429,7 +429,7 @@ tool("pob_meta", {
   description: "Statistics the player copied from poe.ninja (fetches nothing), or builds the player gives: the uniques, supports, keystones and anoints they use that this build lacks, each measured in PoB. Read-only.",
   inputSchema: {
     snapshot: z.string().max(100_000).optional().describe("Text copied from the builds page"),
-    builds: z.array(z.string().max(200_000)).min(2).max(20).optional().describe("Or: PoB codes or pobb.in/pastebin/rentry links the player gave"),
+    builds: z.array(z.string().max(200_000)).max(20).optional().describe("Or: PoB codes or pobb.in/pastebin/rentry links the player gave"),
     league: z.string().max(60).optional().describe("Snapshot: ask; never guess"),
     filters: z.string().max(120).optional().describe("Set on the page, e.g. 'Gemling Legionnaire, Twister'"),
     population: z.number().int().min(1).optional().describe("Characters counted, if not in the snapshot"),
@@ -448,6 +448,7 @@ tool("pob_meta", {
     const snap = parseSnapshot(snapshot);
     return engine.call("meta", { ...rest, entries: snap.entries, population: a.population ?? snap.population }, { timeoutMs: 180_000 });
   }
+  if (builds.length < 2) throw new Error("builds needs at least 2 builds to count what they share; to compare the build with one other build, use pob_compare_builds");
   const read = [];
   for (const b of builds) {
     const s = b.trim();
@@ -578,29 +579,36 @@ tool("pob_craft_item", {
 
 tool("pob_optimize_tree", {
   title: "Respec the passive tree",
-  description: "Respec: frees the passive points worth least for the objective and spends them (plus extra_points) where worth most, computed in PoB. Constraints hold; by default Life, ES and EHP do not drop. Returns the nodes to remove and add, and a plan_id for pob_apply.",
+  description: "Respec: frees the passive points worth least for the objective and spends them (plus extra_points) where worth most, computed in PoB. Constraints hold; Life, ES and EHP do not drop by default. Returns the nodes to change and a plan_id for pob_apply.",
   inputSchema: {
     equip: equipList.optional().describe("Items to plan around (worn during the search)"),
     remove_points: z.number().int().min(0).max(40).optional().describe("Points to free and spend again"),
-    extra_points: z.number().int().min(0).max(40).optional().describe("New points to spend"),
+    extra_points: z.number().int().min(0).max(130).optional().describe("New points to spend"),
     ...gearGoal,
     constraints,
-    defence_tolerance_pct: z.number().min(0).max(100).optional().describe("% Life, ES and EHP may drop (default 0; 100 ignores defences)"),
+    defence_tolerance_pct: z.number().min(0).max(100).optional().describe("% Life, ES and EHP may drop (default 0)"),
     keep: z.array(z.number().int()).optional().describe("Node ids to keep"),
     allocate: z.array(z.number().int()).max(10).optional().describe("Node ids to take with their path, paid by freed points"),
     avoid: z.array(z.number().int()).optional().describe("Node ids never to take"),
     gems: z.array(gemChange).max(10).optional().describe("To plan under, e.g. a planned support"),
     protect: z.string().optional().describe("Output kept high between equal choices (default for a defensive objective: DPS)"),
-    protect_tolerance_pct: z.number().min(0).max(100).optional().describe("Max % drop of the protected output (default: tie-break only)"),
-    allow_keystone_removal: z.boolean().optional().describe("Default false (PoB often values keystones at 0)"),
+    protect_tolerance_pct: z.number().min(0).max(100).optional().describe("Max % drop of it (default: tie-break only)"),
+    allow_keystone_removal: z.boolean().optional().describe("PoB often values keystones at 0"),
     include_ascendancy: z.boolean().optional(),
-    attribute: z.enum(["str", "dex", "int"]).optional().describe("For attribute nodes on new paths (default: current choice)"),
+    attribute: z.enum(["str", "dex", "int"]).optional().describe("For attribute nodes taken (default: the one most lacking)"),
+    max_distance: z.number().int().min(1).max(30).optional().describe("Search radius (default 10)"),
     method: z.enum(["greedy", "exact"]).optional().describe("exact: integer program on PoB's node values, checked in PoB; slower"),
     repair: z.boolean().optional().describe("Exact: fix broken constraints at least cost"),
     time_budget_s: z.number().min(10).max(240).optional(),
   },
   annotations: RO,
 }, async (a) => {
+  for (const [x, y] of [["allocate", "avoid"], ["keep", "avoid"]]) {
+    const both = (a[x] ?? []).filter((id) => (a[y] ?? []).includes(id));
+    if (both.length) throw new Error(`Node${both.length > 1 ? "s" : ""} ${both.join(", ")} in both ${x} and ${y}: keep one`);
+  }
+  // A repair with no points given would search nothing
+  if (a.repair && a.remove_points == null && a.extra_points == null && !a.allocate?.length) a = { ...a, remove_points: 10 };
   if (a.method !== "exact" && !a.repair) return engine.call("optimize_tree", a, { timeoutMs: Math.max(120, (a.time_budget_s ?? 60) + 60) * 1000 });
   if (a.include_ascendancy) throw new Error("method exact plans the main tree only: drop include_ascendancy, or use method greedy");
   return exactTree(engine, a, { timeoutMs: 240_000 });
