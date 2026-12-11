@@ -186,7 +186,13 @@ local MAIN_SKILL_STATS = { CombinedDPS = true, TotalDPS = true, TotalDot = true,
 local function smallMainSkill(o) return (tonumber(o.FullDPS) or 0) > 0 and (tonumber(o.CombinedDPS) or 0) < 0.25 * o.FullDPS end
 local function deltas(before, after)
 	local d = {}
-	local skipMain = smallMainSkill(before) and smallMainSkill(after)
+	-- Without Full DPS in the output (a calc for one skill), the build's own output says whether the main skill is small
+	local function small(o)
+		if (tonumber(o.FullDPS) or 0) > 0 then return smallMainSkill(o) end
+		local m = build and build.calcsTab and build.calcsTab.mainOutput
+		return type(m) == "table" and smallMainSkill(m) or false
+	end
+	local skipMain = small(before) and small(after)
 	for _, k in ipairs(KEY_STATS) do
 		local a, b = num(before[k]) or 0, num(after[k]) or 0
 		if a ~= b and not (skipMain and MAIN_SKILL_STATS[k]) then
@@ -502,6 +508,27 @@ end
 -- Mana of the main skill, unless it is a small part of Full DPS (a "Load" skill): its mana says nothing about the damage
 local function mainSkillMana(o) if smallMainSkill(o) then return nil end return manaSustain(o) end
 local calcsEnvFor, modSourceName, withTemp, unmetRequirements
+-- The skill dealing most of Full DPS, when the main skill is a small part of it (a "Load" skill, a buff); else nil
+local function damageSource(o)
+	if not smallMainSkill(o) or type(o.SkillDPS) ~= "table" then return nil end
+	local best, bi = 0, nil
+	for i, sk in ipairs(o.SkillDPS) do
+		local v = (sk.dps or 0) * (sk.count or 1)
+		if v > best then best, bi = v, i end
+	end
+	local src = bi and fullDpsSources(o)[bi]
+	return src and src.group and src or nil
+end
+-- A calculator run with another skill as the main one (restored afterwards): its mana, speed and hit
+local function calcAsSkill(src, calc, o)
+	local g = build.skillsTab.socketGroupList[src.group]
+	local sg, sa = build.mainSocketGroup, g.mainActiveSkill
+	build.mainSocketGroup, g.mainActiveSkill = src.group, src.active_skill or sa
+	local ok, out = pcall(calc, o, false)
+	build.mainSocketGroup, g.mainActiveSkill = sg, sa
+	if not ok then error(out, 0) end
+	return out
+end
 -- Output of the skill that deals the damage: the main skill, or the biggest Full DPS skill when the main skill is a small part
 local function damageSkillOutput(o)
 	local mainG = build.skillsTab.socketGroupList[build.mainSocketGroup]
@@ -525,6 +552,16 @@ local AILMENT_SOURCES = {
 	Frozen = { "freeze", "FreezeChance", "FreezeChanceOnHit", "FreezeChanceOnCrit" }, Poisoned = { "poison", "PoisonChance", "PoisonChanceOnHit", "PoisonChanceOnCrit" },
 	Bleeding = { "bleed", "BleedChance", "BleedChanceOnHit", "BleedChanceOnCrit" },
 }
+-- Can any skill of the build blind? Blind is the BlindChance modifier, not an output
+local function buildCanBlind()
+	local env = build.calcsTab.mainEnv
+	if not (env and env.player) then return nil end
+	for _, sk in ipairs(env.player.activeSkillList or {}) do
+		local ok, v = pcall(function() return sk.skillModList:Sum("BASE", sk.skillCfg, "BlindChance") end)
+		if ok and (v or 0) > 0 then return true end
+	end
+	return false
+end
 -- Groups a scenario turns off (or changes a gem of) that can cause a state the config forces on the enemy:
 -- PoB keeps the state without them, so turning them off looks free
 local function forcedStates(gems)
@@ -654,13 +691,7 @@ local function assumptionChecks(o, enemy)
 	-- Blind has no chance in PoB's output: it is a modifier (BlindChance) on the player or on one of its skills
 	for _, cond in ipairs(enemy.conditions or {}) do
 		if cond == "Blinded" then
-			local env = build.calcsTab.mainEnv
-			local any = false
-			for _, sk in ipairs(env and env.player and env.player.activeSkillList or {}) do
-				local ok, v = pcall(function() return sk.skillModList:Sum("BASE", sk.skillCfg, "BlindChance") end)
-				if ok and (v or 0) > 0 then any = true; break end
-			end
-			if env and env.player and not any then
+			if buildCanBlind() == false then
 				checks[#checks + 1] = "The config says the enemy is Blinded, but no skill in the build has a chance to Blind (PoB's BlindChance is 0 everywhere). Unless an ally or something PoB does not model blinds it, the damage and defences that need it are not real: compare with config {\"conditionEnemyBlinded\": false}."
 			end
 		end
@@ -703,9 +734,12 @@ local function assumptionChecks(o, enemy)
 	for _, e in ipairs({ { "conditionShockEffect", "shock" }, { "conditionEnemyChilledEffect", "chill" }, { "conditionScorchedEffect", "scorch" }, { "conditionBrittleEffect", "brittle" }, { "conditionSapEffect", "sap" } }) do
 		local v = input[e[1]]
 		if type(v) == "number" and (o[metric] or 0) ~= 0 then
-			local okD, d = pcall(withTemp, { [e[1]] = "default" }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS")[metric] end)
+			local okD, dOut = pcall(withTemp, { [e[1]] = "default" }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS") end)
+			local d = okD and type(dOut) == "table" and dOut[metric]
+			-- PoB shows the shock it computes as CurrentShock
+			local own = okD and type(dOut) == "table" and e[2] == "shock" and num(dOut.CurrentShock) or nil
 			checks[#checks + 1] = string.format("The config sets the %s effect by hand to %g%%, in place of what PoB computes from the build%s. Check the player's real value.", e[2], v,
-				(okD and type(d) == "number") and string.format(" (with PoB's own value %s is %+.1f%%)", metric, (d - o[metric]) / math.abs(o[metric]) * 100) or "")
+				type(d) == "number" and string.format(" (PoB's own value%s: %s %+.1f%%)", own and string.format(" is %g%%", own) or "", metric, (d - o[metric]) / math.abs(o[metric]) * 100) or "")
 		end
 	end
 	if enemy and type(enemy.type) == "string" and enemy.type ~= "None" then
@@ -1129,6 +1163,18 @@ function M.summary()
 			end
 		end
 	end
+	-- Distance left at PoB's default: what the damage is at the ranges players fight at
+	for i, c in ipairs(checks) do
+		if c:find("^PoB assumes the enemy is") then
+			local metric = (o.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS"
+			local at = {}
+			for _, m in ipairs({ 4, 6, 8, 10 }) do
+				local okW, v = pcall(withTemp, { enemyDistance = m * 10 }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS")[metric] end)
+				if okW and type(v) == "number" and (o[metric] or 0) ~= 0 then at[#at + 1] = string.format("%d m %+.1f%%", m, (v - o[metric]) / math.abs(o[metric]) * 100) end
+			end
+			if #at > 0 then checks[i] = c .. " " .. metric .. " at other distances: " .. table.concat(at, ", ") .. "." end
+		end
+	end
 	-- Elemental resistances under their cap: what the player takes more of now
 	local under = {}
 	for _, t in ipairs({ "Fire", "Cold", "Lightning" }) do
@@ -1345,9 +1391,20 @@ function M.what_if(a)
 			end
 		end
 		local baseMods = a.why and modTotals({}, whyTarget)
+		-- Mana of the skill that deals the damage when the main skill is a "Load" or a buff (its own mana says nothing)
+		local dmgSrc = a.full_dps and damageSource(base) or nil
+		local baseDmg = dmgSrc and calcAsSkill(dmgSrc, calcFunc, {}) or nil
+		local function dmgMana(out)
+			if not (dmgSrc and baseDmg and out) then return nil end
+			local mb, ma = manaSustain(baseDmg), manaSustain(out)
+			if not (mb or ma) then return nil end
+			local nb, na = mb and mb.net_per_second or 0, ma and ma.net_per_second or 0
+			return { skill = dmgSrc.label, cost_per_second = ma and ma.cost_per_second or nil, net_per_second_before = num(nb), net_per_second_after = num(na),
+				seconds_of_casting = ma and ma.seconds_of_casting or nil }
+		end
 		local results = {}
 		for i, sc in ipairs(a.scenarios or {}) do
-			local whyMods
+			local whyMods, dmgOut
 			local ok, res = pcall(function()
 				local out, cost, freed, ascCost, addedNames, planRemoved = withTree(sc, function()
 					-- Deallocations depend on the tree, so they are read once the scenario's passives are in place
@@ -1385,6 +1442,7 @@ function M.what_if(a)
 								local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
 								local r = cf(o, a.full_dps)
 								if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
+								if dmgSrc then dmgOut = calcAsSkill(dmgSrc, cf, o) end
 								return r
 							end
 							if equips then return withEquips(equips, run) end
@@ -1393,6 +1451,7 @@ function M.what_if(a)
 					else
 						out = calcFunc(o, a.full_dps)
 						if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
+						if dmgSrc then dmgOut = calcAsSkill(dmgSrc, calcFunc, o) end
 					end
 					return { out = out, refunded = refunded or 0, over = over, dealloc = deallocNames }
 				end)
@@ -1416,7 +1475,7 @@ function M.what_if(a)
 					points_refunded = freed > 0 and freed or nil, over_budget = overBudget,
 					nodes_added = addedNames and #addedNames > 0 and addedNames or nil, nodes_removed = #removedNames > 0 and removedNames or nil,
 					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
-					forced_by_config = sc.gems and forcedStates(sc.gems) or nil,
+					forced_by_config = sc.gems and forcedStates(sc.gems) or nil, damage_skill_mana = dmgMana(dmgOut),
 					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
 						and "The option is applied, but nothing PoB counts changed at this value: either nothing in this build depends on it (charges with no modifier per charge), or it matters only past a threshold (enemyDistance changes hit chance only at longer range): try other values"
 						or not d and "The changes cancel out or touch nothing PoB counts (a node can also need a condition the config turns off)") or nil }
@@ -1713,7 +1772,10 @@ local function violations(out, c)
 		for _, r in ipairs(unmetRequirements(out)) do v[#v + 1] = r end
 	end
 	for stat, min in pairs(c.min or {}) do
-		if (out[stat] or 0) < min then v[#v + 1] = { stat = stat, value = num(out[stat]), required = min, text = string.format("%s %.0f is below the minimum %.0f", stat, out[stat] or 0, min) } end
+		local val = out[stat]
+		-- Derived: mana left per second while the main skill is used nonstop
+		if stat == "ManaNetPerSecond" then val = (out.ManaRegenRecovery or 0) + (out.ManaLeechGainRate or 0) - (out.ManaPerSecondCost or 0) end
+		if (val or 0) < min then v[#v + 1] = { stat = stat, value = num(val), required = min, text = string.format("%s %.1f is below the minimum %.1f", stat, val or 0, min) } end
 	end
 	return v
 end
@@ -1730,6 +1792,14 @@ local function gearContext(a)
 	local b0 = base[objective]
 	if type(b0) ~= "number" then error("Unknown objective '" .. objective .. "'", 0) end
 	local c = a.constraints or {}
+	-- A minimum on a name PoB does not output would hold for any plan: refuse it
+	for stat in pairs(c.min or {}) do
+		if stat == "ManaNetPerSecond" then
+			if smallMainSkill(base0) then error("constraints.min ManaNetPerSecond is the main skill's mana, and the main skill is a small part of Full DPS (a \"Load\" skill or a buff): make the skill that deals the damage the main one first (pob_apply main_skill, main_active_skill)", 0) end
+		elseif type(base0[stat]) ~= "number" then
+			error("constraints.min: '" .. tostring(stat) .. "' is not a PoB output (use names from key_stats or pob_explain, e.g. Life, TotalEHP, FireResist, ManaNetPerSecond)", 0)
+		end
+	end
 	local ctx = { calcFunc = calcFunc, objective = objective, useFull = useFull, base = base, b0 = b0, c = c, fullBuild = fullBuild, baseFull = base0 }
 	-- Constraints already broken before any change: not held against an option that does not make them worse
 	local startV = {}
@@ -2339,7 +2409,16 @@ function M.rank_mods(a)
 	local blank = baseItem(baseName)
 	if not build.itemsTab:IsItemValidForSlot(blank, a.slot) then error("A " .. baseName .. " cannot go in slot '" .. a.slot .. "'", 0) end
 	local onEmpty = a.on == "empty" or not cur or cur.baseName ~= baseName
-	local startRaw = onEmpty and blank:BuildRaw() or cur:BuildRaw()
+	-- An empty base keeps its implicit (average roll), as pob_craft_item makes it
+	local function emptyRaw()
+		local lines = { "Rarity: RARE", "Test Item", baseName }
+		local imp = {}
+		for line in tostring(blank.base.implicit or ""):gmatch("[^\n]+") do imp[#imp + 1] = itemLib.applyRange(line, 0.5) end
+		lines[#lines + 1] = "Implicits: " .. #imp
+		for _, l in ipairs(imp) do lines[#lines + 1] = l end
+		return newItem(table.concat(lines, "\n"), "RARE"):BuildRaw()
+	end
+	local startRaw = onEmpty and emptyRaw() or cur:BuildRaw()
 	-- On the current item, the tiers it can roll are those of its own item level
 	local ilvl, roll = a.item_level or (not onEmpty and (cur.itemLevel or 0) > 1 and cur.itemLevel) or 82, a.roll or 0.5
 	return withTemp(gearConfig(a), nil, function()
@@ -2347,6 +2426,14 @@ function M.rank_mods(a)
 		local function calc(item) return withEquips({ { item = item, slot = a.slot } }, function() return ctx.calcFunc({}, ctx.useFull) end) end
 		local base = calc(newItem(startRaw))
 		local b0 = base[ctx.objective] or 0
+		-- An empty base in place of the current item can break what holds now (resistance caps, Spirit, requirements)
+		local emptyBreaks
+		if onEmpty then
+			local before, t = {}, {}
+			for _, v in ipairs(violations(ctx.useFull and ctx.baseFull or ctx.base, ctx.c)) do before[v.stat] = v.value or 0 end
+			for _, v in ipairs(violations(base, ctx.c)) do if not before[v.stat] or (v.value or 0) < before[v.stat] - 1e-6 then t[#t + 1] = v.text end end
+			emptyBreaks = #t > 0 and t or nil
+		end
 		local tiers = affixTiers(blank, ilvl)
 		-- Affixes already on the item, split by value: a hybrid counts once, a line shared by two affixes is split
 		local used, unknown, counted, present, dec = { Prefix = 0, Suffix = 0 }, {}, {}, {}, nil
@@ -2479,7 +2566,8 @@ function M.rank_mods(a)
 		local tooMany = (used.Prefix > 3 or used.Suffix > 3) and string.format(
 			"The item has %d prefixes and %d suffixes from this base's affix pool, more than a rare can have: one line probably comes from elsewhere (an essence, a desecrated mod, an edit in PoB). Ask the player which.", used.Prefix, used.Suffix) or nil
 		return {
-			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base" or ("current item: " .. tostring(cur.title or cur.name)),
+			base_breaks = emptyBreaks,
+			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base (implicit at an average roll, no quality or runes)" or ("current item: " .. tostring(cur.title or cur.name)),
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
 			-- PoB raises the affixes that carry the catalyst's tag by its quality: the gains include it, the texts do not
 			catalyst = (not onEmpty and (cur.catalystQuality or 0) > 0 and startRaw:match("Quality %(([%a%s]+) Modifiers%)")) and string.format(
@@ -2966,12 +3054,27 @@ function M.optimize_tree(a)
 		for _, n in ipairs(netAdd) do
 			local opts = {}
 			for _, cnd in ipairs(n.conditions or {}) do
-				if cnd.met then opts[#opts + 1] = tostring(cnd.option or cnd.condition) .. (cnd.assumed and " (PoB's default, not set by the player)" or "") end
+				if cnd.met then
+					local what = cnd.option or (cnd.any_of and #cnd.any_of > 0 and ("one of " .. table.concat(cnd.any_of, ", "))) or cnd.condition or "a condition"
+					if cnd.needs == false then what = "no " .. what end
+					opts[#opts + 1] = tostring(what) .. (cnd.assumed and " (PoB's default, not set by the player)" or "")
+				end
 			end
 			if #opts > 0 then dependsOn[#dependsOn + 1] = string.format("added %s (%d) counts only with %s", tostring(n.name), n.id, table.concat(opts, ", ")) end
 		end
 		local stateOf = { BlindChance = "Blinded" }
 		for st, src in pairs(AILMENT_SOURCES) do for i = 2, #src do stateOf[src[i]] = st end end
+		-- Accuracy matters only past some distance: at PoB's default distance a plan frees accuracy nodes for nothing
+		if build.configTab.input.enemyDistance == nil then
+			local acc = {}
+			for _, n in ipairs(netRemove) do
+				local node = spec.nodes[n.id]
+				for _, m in ipairs(node and node.modList or {}) do
+					if m.name == "Accuracy" then acc[#acc + 1] = string.format("%s (%d)", tostring(n.name), n.id); break end
+				end
+			end
+			if #acc > 0 then dependsOn[#dependsOn + 1] = string.format("removed accuracy (%s) while the enemy distance is PoB's default: hit chance drops with distance, so measure the plan at the distance the player fights (pob_what_if config {\"enemyDistance\": 60} for 6 m, with tree_plan)", table.concat(acc, ", ")) end
+		end
 		for _, n in ipairs(netRemove) do
 			local node = spec.nodes[n.id]
 			local states = {}
@@ -3612,6 +3715,24 @@ function M.suggest_gems(a)
 			candidates = #cands, evaluated = evaluated, results = out, current_supports = current, best_with_useless_support_replaced = combo,
 			no_gain = noGain > 0 and noGain or nil, metric_note = metricNote,
 			group_full = (not replaceIdx and supports >= 5) and string.format("Group %d already holds %d supports, the most a skill gem can have: an added support needs a socket it does not have. Use replace, or read best_with_useless_support_replaced.", gi, supports) or nil,
+			config_note = (function()
+				local t = {}
+				local canBlind
+				for _, r in ipairs(out) do
+					for _, n in ipairs(r.needs or {}) do
+						if n.met and n.charges then
+							local consumes = type(r.description) == "string" and r.description:lower():find("consume") ~= nil
+							t[#t + 1] = consumes and string.format("%s consumes %s Charges, and the config says the player always has %s (%s): check the build gains them as fast as the skill uses them", r.name, n.charges, n.needs_at_least or 1, n.option)
+								or string.format("%s needs %s Charges, which the config gives (%s): check the player has them in fights", r.name, n.charges, n.option)
+							break
+						elseif n.met and n.option == "conditionEnemyBlinded" then
+							if canBlind == nil then canBlind = buildCanBlind() end
+							if canBlind == false then t[#t + 1] = r.name .. " needs a Blinded enemy, which only the config provides: nothing in the build blinds"; break end
+						end
+					end
+				end
+				return #t > 0 and (table.concat(t, ". ") .. ".") or nil
+			end)(),
 			limited_use_note = (function()
 				local names = {}
 				for _, r in ipairs(out) do if r.limited_use then names[#names + 1] = r.name end end

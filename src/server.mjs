@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.22.2";
+const VERSION = "0.23.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -37,13 +37,25 @@ function reply(obj) {
 function fail(e) {
   return { isError: true, content: [{ type: "text", text: String(e?.message || e) }] };
 }
-// A long note repeated word for word costs tokens on every call: after the first time, point back to it
+// A long note or list of checks repeated word for word costs tokens on every call: after the first time, point back to it
 const seenNotes = new Set();
+const seenChecks = new Map();
 function shortenNote(name, obj) {
-  if (!obj || typeof obj !== "object" || typeof obj.note !== "string" || obj.note.length < 400) return obj;
-  const k = name + "\n" + obj.note;
-  if (!seenNotes.has(k)) { seenNotes.add(k); return obj; }
-  return { ...obj, note: `Same note as the first ${name} result of this session.` };
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
+  let out = obj;
+  if (typeof obj.note === "string" && obj.note.length >= 400) {
+    const k = name + "\n" + obj.note;
+    if (seenNotes.has(k)) out = { ...out, note: `Same note as the first ${name} result of this session.` };
+    else seenNotes.add(k);
+  }
+  if (Array.isArray(obj.checks) && obj.checks.length > 0) {
+    const k = JSON.stringify(obj.checks);
+    const first = seenChecks.get(k);
+    // pob_summary is where checks are read: it always gives them in full
+    if (first && name !== "pob_summary") out = { ...out, checks: [`Same ${obj.checks.length} checks as the earlier ${first} result of this session.`] };
+    else if (!first) seenChecks.set(k, name);
+  }
+  return out;
 }
 const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {
   try { return reply(shortenNote(name, await fn(args ?? {}))); } catch (e) { return fail(e); }

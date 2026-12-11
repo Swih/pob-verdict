@@ -518,6 +518,8 @@ test("passive respec and two-handed weapons: plans match real changes, the build
     assert.ok(!avoided.add.some((n) => def.add.some((d) => d.id === n.id)), JSON.stringify(avoided.add));
   }
   assert.match((await call("pob_optimize_tree", {})).error, /remove_points/);
+  // A minimum on a name PoB does not output would hold for any plan
+  assert.match((await call("pob_optimize_tree", { remove_points: 2, constraints: { min: { Lif: 1 } } })).error ?? "", /not a PoB output/);
 
   // Explanations come from PoB's Calcs tab, for the main skill, enemy side included
   const dps = await call("pob_explain", { stat: "TotalDPS" });
@@ -624,7 +626,13 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.ok(!self.error, self.error);
     assert.equal(Object.keys(self.stats).length, 0, `${f}: a build compared with itself must show no stat difference: ${JSON.stringify(self.stats)}`);
     assert.equal(self.passives.only_in_other.notables_and_keystones.length + self.passives.only_in_other.other_nodes, 0);
-    const before = (await call("pob_summary")).key_stats;
+    const sm = await call("pob_summary");
+    const before = sm.key_stats;
+    // A "Load" main skill: what_if gives the mana of the skill that deals the damage
+    if (sm.checks?.some((c) => /small part of Full DPS/.test(c)) && sm.mana_sustain) {
+      const wm = await call("pob_what_if", { scenarios: [{ label: "same" }] });
+      assert.ok(wm.results[0].damage_skill_mana?.skill, `${f}: ${JSON.stringify(wm.results[0]).slice(0, 300)}`);
+    }
     const ot = await call("pob_optimize_tree", { remove_points: 2, time_budget_s: 40 });
     assert.ok(!ot.error && ot.after >= ot.before && ot.no_new_violations, `${f}: ${ot.error || JSON.stringify(ot).slice(0, 300)}`);
     assert.deepEqual((await call("pob_summary")).key_stats, before, `${f}: optimize_tree changed the build`);
