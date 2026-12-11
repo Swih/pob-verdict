@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -174,6 +174,7 @@ tool("pob_what_if", {
     scenarios: z.array(scenario).min(1).max(25),
     full_dps: z.boolean().optional().describe("Also compute Full DPS (all skills); slower"),
     config: configMap.optional().describe("Config used for the base and every scenario (e.g. compare everything against a Pinnacle boss)"),
+    why: z.boolean().optional().describe("Also list, per scenario, the modifier totals that moved (e.g. FirePenetration BASE 87 -> 117, enemy FireResist): why the stats changed. Slower"),
   },
   annotations: RO,
 }, async (a) => engine.call("what_if", a, { timeoutMs: 120_000 }));

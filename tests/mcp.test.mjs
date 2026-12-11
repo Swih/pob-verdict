@@ -77,6 +77,9 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   assert.ok(wi.results[0].changes.Life.diff >= 120, "flat +120 life, scaled by the build's % increased life");
   assert.ok(wi.results[0].changes.FireResist.diff === 40);
   assert.match(wi.results[1].error, /Unknown passive node/);
+  // 'why' names the modifier totals behind the change
+  const why = await call("pob_what_if", { why: true, scenarios: [{ label: "robe", equip: { item_text: robe } }] });
+  assert.ok(why.results[0].why.some((w) => w.stat === "FireResist" && w.type === "BASE" && w.after - w.before === 40), JSON.stringify(why.results[0].why));
   const unchanged = await call("pob_summary");
   assert.equal(unchanged.key_stats.Life, nb.key_stats.Life, "what-if must not change the build");
   assert.equal(unchanged.enemy.type, "Pinnacle", "the summary shows the enemy PoB computes against, even at its default");
@@ -351,6 +354,12 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const life = await call("pob_explain", { stat: "Life" });
   assert.ok(life.modifiers.some((m) => m.type === "BASE" && m.value > 0), JSON.stringify(life).slice(0, 400));
   assert.match((await call("pob_explain", { stat: "Lif" })).error, /Close names: .*Life/);
+  // A modifier name is explained too, a stat PoB shows under another name points to it, and EHP shows its two halves
+  const dmg = await call("pob_explain", { stat: "Damage" });
+  assert.ok(dmg.kind === "modifier" && dmg.modifiers.some((m) => /^Old Wand/.test(m.from) && m.value === 20), JSON.stringify(dmg).slice(0, 400));
+  assert.ok((await call("pob_explain", { stat: "ManaRegen" })).see_also?.includes("ManaRegenRecovery"));
+  const ehp = await call("pob_explain", { stat: "TotalEHP" });
+  assert.ok(ehp.steps?.TotalNumberOfHits && ehp.related_outputs.totalEnemyDamageIn > 0, JSON.stringify(ehp).slice(0, 400));
 });
 
 test("bad inputs are refused cleanly", async () => {

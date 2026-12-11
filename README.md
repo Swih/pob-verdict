@@ -112,9 +112,9 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 | `pob_config` | Read the combat config (what the DPS assumes), find options, change them |
 | `pob_search_tree` | Find passives by name or stat, with their point cost, or list your allocated tree |
 | `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap |
-| `pob_what_if` | Compare up to 25 changes without applying them: passives, a respec plan, items, gems, config, or any mix in one scenario |
+| `pob_what_if` | Compare up to 25 changes without applying them: passives, a respec plan, items, gems, config, or any mix in one scenario; optionally the modifier totals that moved, to say why |
 | `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB, and what each support already there is worth |
-| `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances…), every modifier behind it with its source (passive, item, gem, config), and for DPS the enemy side (resistance, penetration, shock) |
+| `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances, EHP…) or modifier (penetration…), every modifier behind it with its source (passive, item, gem, config), and for DPS the enemy side (resistance, penetration, shock) |
 | `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB: what the node adds by itself, and what is left of the gain without the enemy states of your config |
 | `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP; a defensive respec keeps as much damage as it can. Returns a plan to test with `pob_what_if` or apply with `pob_apply tree_plan` |
 | `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level |

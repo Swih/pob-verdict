@@ -38,7 +38,7 @@ Pass the same `objective`, `enemy`, `config` and `constraints` to every comparis
 
 ## 4. Verify the combination
 
-Gains do not add up: "increased" modifiers add to each other, "more" multipliers multiply, caps stop counting, and a support swap changes what the passives scale. Before you recommend a plan, test it as one scenario with `pob_what_if`: passives (or `tree_plan`), items, gems and config together. Quote that number, not the sum of the separate gains. A `pob_compare_gear` best fix is already one combined simulation.
+Gains do not add up: "increased" modifiers add to each other, "more" multipliers multiply, caps stop counting, and a support swap changes what the passives scale. Before you recommend a plan, test it as one scenario with `pob_what_if`: passives (or `tree_plan`), items, gems and config together. Quote that number, not the sum of the separate gains. A `pob_compare_gear` best fix is already one combined simulation. Add `why: true` to see which modifier totals moved (25% more elemental damage, penetration 87 → 57, enemy damage taken 20 → 0): use it to explain the gain in the game's terms.
 
 Before quoting a gain, check what it rests on:
 - `conditional` nodes (crit recently, enemy ignited, on full life…) count as active only if the config says so. `gain_without_enemy_conditions` (nodes) and `without_enemy_conditions` (respec) give the gain once the enemy states of the config are off: when it is much smaller, the gain rests on them. Say so, or plan under the config the player really has.

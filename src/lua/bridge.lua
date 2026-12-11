@@ -436,6 +436,7 @@ function M.selfcheck()
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
 		need(build.spec and type(build.spec.CreateUndoState) == "function" and type(build.spec.RestoreUndoState) == "function", "spec:CreateUndoState/RestoreUndoState")
 		need(build.calcsTab.calcs and type(build.calcsTab.calcs.buildOutput) == "function", "calcs.buildOutput (Calcs tab pass)")
+		need(build.calcsTab.calcs and type(build.calcsTab.calcs.initEnv) == "function" and type(build.calcsTab.calcs.perform) == "function", "calcs.initEnv and calcs.perform (what_if why)")
 		need(build.calcsTab.input and build.calcsTab.input.skill_number ~= nil, "calcsTab.input.skill_number")
 		need(pcall(require, "Modules.CalcSections"), "Modules.CalcSections")
 		local env = build.calcsTab.mainEnv
@@ -610,14 +611,58 @@ function M.search_tree(a)
 	return { total_matches = #res, nodes = out }
 end
 
+-- Effective modifier totals for the main skill and the enemy under an override, as PoB sums them (conditions included)
+local function modTotals(o)
+	local calcs = build.calcsTab.calcs
+	local env = calcs.initEnv(build, "CALCULATOR", o or {})
+	calcs.perform(env)
+	local t, skill = {}, env.player.mainSkill
+	if skill and skill.skillModList then
+		local list, cfg, names = skill.skillModList, skill.skillCfg, {}
+		for name in pairs(env.player.modDB.mods or {}) do names[name] = true end
+		for _, m in ipairs(list) do if m.name then names[m.name] = true end end
+		for name in pairs(names) do
+			local b, i, m = list:Sum("BASE", cfg, name), list:Sum("INC", cfg, name), list:More(cfg, name)
+			if b ~= 0 then t[name .. "|BASE"] = b end
+			if i ~= 0 then t[name .. "|INC"] = i end
+			if m ~= 1 then t[name .. "|MORE"] = (m - 1) * 100 end
+		end
+	end
+	local edb = env.enemy and env.enemy.modDB
+	if edb then
+		for name in pairs(edb.mods or {}) do
+			local b, i = edb:Sum("BASE", nil, name), edb:Sum("INC", nil, name)
+			if b ~= 0 then t["enemy " .. name .. "|BASE"] = b end
+			if i ~= 0 then t["enemy " .. name .. "|INC"] = i end
+		end
+	end
+	return t
+end
+local TYPE_ORDER = { MORE = 1, INC = 2, BASE = 3 }
+local function modDiff(before, after)
+	local d = {}
+	for k in pairs(before) do if after[k] == nil then after[k] = 0 end end
+	for k, v in pairs(after) do
+		local b = before[k] or 0
+		if math.abs(v - b) > 1e-9 then
+			local name, kind = k:match("^(.*)|(%u+)$")
+			d[#d + 1] = { stat = name, type = kind, before = num(b), after = num(v) }
+		end
+	end
+	table.sort(d, function(x, y) if x.type ~= y.type then return TYPE_ORDER[x.type] < TYPE_ORDER[y.type] end return x.stat < y.stat end)
+	return #d > 0 and d or nil
+end
+
 function M.what_if(a)
 	needBuild()
 	return withTemp(a.config, nil, function()
 		-- The base is recomputed under this call's config (GetMiscCalculator's second value is the stored build output)
 		local calcFunc = build.calcsTab:GetMiscCalculator()
 		local base = calcFunc({}, a.full_dps)
+		local baseMods = a.why and modTotals({})
 		local results = {}
 		for i, sc in ipairs(a.scenarios or {}) do
+			local whyMods
 			local ok, res = pcall(function()
 				local out, cost, freed = withTree(sc, function()
 					-- Deallocations depend on the tree, so they are read once the scenario's passives are in place
@@ -637,13 +682,16 @@ function M.what_if(a)
 						out = withTemp(sc.config, sc.gems, function()
 							local function run()
 								local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
-								return cf(o, a.full_dps)
+								local r = cf(o, a.full_dps)
+								if a.why then whyMods = modDiff(baseMods, modTotals(o)) end
+								return r
 							end
 							if equips then return withEquips(equips, run) end
 							return run()
 						end)
 					else
 						out = calcFunc(o, a.full_dps)
+						if a.why then whyMods = modDiff(baseMods, modTotals(o)) end
 					end
 					return { out = out, refunded = refunded or 0 }
 				end)
@@ -651,13 +699,14 @@ function M.what_if(a)
 				out = out.out
 				local d = deltas(base, out)
 				return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, points_refunded = freed > 0 and freed or nil,
-					changes = d, no_effect = not d or nil,
-					why = not d and hasKeys(sc.config) and "The option is applied, but nothing in this build depends on it (for example charges with no modifier per charge)" or nil }
+					changes = d, no_effect = not d or nil, why = whyMods,
+					no_effect_reason = not d and hasKeys(sc.config) and "The option is applied, but nothing in this build depends on it (for example charges with no modifier per charge)" or nil }
 			end)
 			results[#results + 1] = ok and res or { label = sc.label or ("scenario " .. i), error = tostring(res) }
 		end
 		return { base = key(base), config = a.config, enemy = enemyInfo(), results = results,
-			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved)." }
+			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved)." ..
+				(a.why and " 'why' lists the modifier totals that moved for the main skill (MORE in % more, INC in % increased, BASE flat) and for the enemy ('enemy …'): the causes behind 'changes'." or "") }
 	end)
 end
 
@@ -1332,6 +1381,9 @@ function M.optimize_tree(a)
 		for _, line in ipairs(node.sd or {}) do stats[#stats + 1] = strip(line); cond = cond or isConditional(stats[#stats]) end
 		return { id = node.id, name = node.dn, type = node.type, stats = #stats > 0 and stats or nil, conditional = cond or nil }
 	end
+	-- Described now: a freed attribute node loses its choice (Intelligence…) and reads "+5 to any Attribute"
+	local startBrief = {}
+	for id, node in pairs(startNodes) do startBrief[id] = nb(node) end
 	local ok, res = pcall(withTemp, gearConfig(a), a.gems, function()
 		spec.allocMode = 0
 		spec.attributeIndex = attributeIndex(a.attribute) or prevAttr or 1
@@ -1471,7 +1523,7 @@ function M.optimize_tree(a)
 		local v = violations(out, c)
 		-- Net change: a node removed then taken again is not a change
 		local netRemove, netAdd = {}, {}
-		for id, node in pairs(startNodes) do if not spec.allocNodes[id] then netRemove[#netRemove + 1] = nb(node) end end
+		for id in pairs(startNodes) do if not spec.allocNodes[id] then netRemove[#netRemove + 1] = startBrief[id] end end
 		for id, node in pairs(spec.allocNodes) do if not startNodes[id] then netAdd[#netAdd + 1] = nb(node) end end
 		local byName = function(x, y) return tostring(x.name) < tostring(y.name) end
 		table.sort(netRemove, byName); table.sort(netAdd, byName)
@@ -1577,7 +1629,15 @@ function M.explain(a)
 	if not env or not env.player then error("PoB's calculation details are not available for this build", 0) end
 	local actor = env.player
 	local out, stat = actor.output, a.stat
-	if out[stat] == nil then
+	-- Not an output: maybe a modifier name (FirePenetration, ManaRecoveryRate…), summed for the main skill
+	local modOnly = false
+	if out[stat] == nil and actor.mainSkill and actor.mainSkill.skillModList then
+		local cfg = copyTable(actor.mainSkill.skillCfg or {}, true)
+		cfg.ignoreSourceInCheckConditions = true
+		local ok, list = pcall(actor.mainSkill.skillModList.Tabulate, actor.mainSkill.skillModList, nil, cfg, stat)
+		modOnly = ok and type(list) == "table" and #list > 0
+	end
+	if out[stat] == nil and not modOnly then
 		local close = {}
 		local q = stat:lower()
 		for k, v in pairs(out) do
@@ -1586,7 +1646,17 @@ function M.explain(a)
 		table.sort(close)
 		error("Unknown PoB output '" .. stat .. "'" .. (#close > 0 and (". Close names: " .. table.concat(close, ", ", 1, math.min(#close, 15))) or ". Use names from pob_summary key_stats, e.g. TotalDPS, AverageHit, Speed, CritChance, Life, FireResist"), 0)
 	end
-	local rows = statRows(stat)
+	local rows = modOnly and {} or statRows(stat)
+	-- Outputs PoB shows on a Calcs row and whose name extends this one (ManaRegen -> ManaRegenRecovery)
+	local seeAlso
+	if #rows == 0 and not modOnly then
+		seeAlso = {}
+		for k, v in pairs(out) do
+			if type(v) == "number" and k ~= stat and k:sub(1, #stat) == stat and #statRows(k) > 0 then seeAlso[#seeAlso + 1] = k end
+		end
+		table.sort(seeAlso)
+		if #seeAlso == 0 then seeAlso = nil end
+	end
 	-- Breakdown: PoB's own formula lines and tables
 	local formula, tables = {}, {}
 	local bkKeys, modEntries, labels = {}, {}, {}
@@ -1637,7 +1707,7 @@ function M.explain(a)
 		modEntries[#modEntries + 1] = { modName = { "CritChance", "CritMultiplier" }, cfg = "skill" }
 		if stat:find("DPS") then modEntries[#modEntries + 1] = { modName = "Speed", cfg = "skill" } end
 	end
-	if #modEntries == 0 then modEntries[1] = { modName = stat } end
+	if #modEntries == 0 then modEntries[1] = { modName = stat, cfg = modOnly and "skill" or nil } end
 	local mods, totals, seenMod = {}, {}, {}
 	for _, e in ipairs(modEntries) do
 		local cfg = (e.cfg and actor.mainSkill and actor.mainSkill[e.cfg .. "Cfg"] and copyTable(actor.mainSkill[e.cfg .. "Cfg"], true)) or {}
@@ -1701,15 +1771,32 @@ function M.explain(a)
 	elseif stat:find("EHP") or stat:find("MaximumHitTaken") then
 		relate({ "Life", "EnergyShield", "Mana", "Ward", "LifeUnreserved", "ManaUnreserved", "Armour", "Evasion", "EvadeChance", "BlockChance",
 			"PhysicalDamageReduction", "FireResist", "ColdResist", "LightningResist", "ChaosResist", "TotalEHP",
-			"PhysicalMaximumHitTaken", "FireMaximumHitTaken", "ColdMaximumHitTaken", "LightningMaximumHitTaken", "ChaosMaximumHitTaken" })
+			"PhysicalMaximumHitTaken", "FireMaximumHitTaken", "ColdMaximumHitTaken", "LightningMaximumHitTaken", "ChaosMaximumHitTaken",
+			"totalEnemyDamageIn", "TotalNumberOfHits", "NumberOfMitigatedDamagingHits", "ConfiguredNotHitChance",
+			"PhysicalEnemyDamage", "FireEnemyDamage", "ColdEnemyDamage", "LightningEnemyDamage", "ChaosEnemyDamage",
+			"PhysicalTakenHit", "FireTakenHit", "ColdTakenHit", "LightningTakenHit", "ChaosTakenHit" })
+	end
+	-- EHP is hits you survive x the enemy's damage per hit: show both halves
+	local steps
+	if stat == "TotalEHP" then
+		steps = {}
+		for _, k in ipairs({ "TotalNumberOfHits", "NumberOfMitigatedDamagingHits", "ConfiguredNotHitChance" }) do
+			local lines = {}
+			for _, line in ipairs(actor.breakdown[k] or {}) do if type(line) == "string" then lines[#lines + 1] = strip(line) end end
+			if #lines > 0 then steps[k] = lines end
+		end
+		if not next(steps) then steps = nil end
 	end
 	return {
-		stat = stat, value = num(out[stat]), shown_as = #labels > 0 and labels or nil,
+		stat = stat, value = num(out[stat]), shown_as = #labels > 0 and labels or nil, kind = modOnly and "modifier" or nil, see_also = seeAlso,
 		skill_group = group, skill = skill and skill.name or nil, related_outputs = related, effective_multipliers = effective,
-		enemy = effective and enemyInfo() or nil,
-		formula = #formula > 0 and formula or nil, tables = #tables > 0 and tables or nil,
+		enemy = (effective or steps) and enemyInfo() or nil,
+		formula = #formula > 0 and formula or nil, steps = steps, tables = #tables > 0 and tables or nil,
 		modifier_totals = totalList, modifiers = shown, modifiers_total = #mods,
-		note = "From Path of Building's Calcs tab (the breakdown shown on hover). Values are for the main skill and current config. " ..
+		note = (modOnly and "Not a PoB output: the modifiers with this name that apply to the main skill, with their totals. " or "") ..
+			(seeAlso and "PoB's Calcs tab shows this stat through see_also: explain one of those for the full formula. " or "") ..
+			(steps and "TotalEHP = hits you survive x enemy damage per hit (totalEnemyDamageIn, set by the enemy config): 'steps' break the hits down. " or "") ..
+			"From Path of Building's Calcs tab (the breakdown shown on hover). Values are for the main skill and current config. " ..
 			(#mods > limit and ("Showing the " .. limit .. " largest modifiers of " .. #mods .. ". ") or ""),
 	}
 end
@@ -1855,7 +1942,7 @@ function M.suggest_gems(a)
 			group = gi, mode = replaceIdx and ("replace " .. gemName(g.gemList[replaceIdx])) or "add a support", metric = metric, base = num(b0), enemy = enemyInfo(),
 			candidates = #cands, evaluated = evaluated, results = out, current_supports = current,
 			note = (evaluated < #cands and "Time budget reached: not every support was evaluated. " or "") ..
-				"Nothing was changed. 'add' assumes a free support socket. current_supports: what each support in the group is worth now (0 means it adds nothing to this metric: a free socket). " ..
+				"Nothing was changed. 'add' assumes a free support socket (PoB does not know how many sockets the gem has: ask the player). current_supports: what each support in the group is worth now (0 means it adds nothing to this metric: a free socket). " ..
 				"Look at 'changes' for side effects (e.g. an ailment or speed that drops). Lineage supports are rare; a support already used in another group may not be allowed twice (PoB warns after pob_apply).",
 		}
 	end)
