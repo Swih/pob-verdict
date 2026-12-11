@@ -1,0 +1,29 @@
+{
+  "name": "pob-verdict",
+  "displayName": "PoB Verdict",
+  "version": "0.5.0",
+  "description": "Min-max Path of Exile 2 builds with the Path of Building you already use: real PoB numbers, gear and respec decisions under your constraints, and why each number is what it is.",
+  "author": {
+    "name": "Swih",
+    "url": "https://github.com/Swih"
+  },
+  "homepage": "https://github.com/Swih/pob-verdict#readme",
+  "repository": "https://github.com/Swih/pob-verdict",
+  "license": "MIT",
+  "keywords": [
+    "path-of-exile-2",
+    "poe2",
+    "path-of-building",
+    "pob",
+    "build",
+    "min-max"
+  ],
+  "mcpServers": {
+    "pob": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/src/server.mjs"
+      ]
+    }
+  }
+}

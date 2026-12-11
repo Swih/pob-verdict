@@ -1,0 +1,58 @@
+---
+name: min-max
+description: Analyse, improve and min-max a Path of Exile 2 build with Path of Building (PoB Verdict tools). Use when the user shares a PoB code or a pobb.in link, asks why their DPS or defences are what they are, wants upgrades (gear, uniques, affixes to look for, support gems, passive points, respec), or has to choose between items.
+---
+
+# Min-maxing a PoE2 build with PoB Verdict
+
+The `pob_*` tools run the player's own Path of Building. Every number you give must come from a tool call: PoB is the reference, your memory of the game is not. When a tool cannot answer something (prices, drop rates, league mechanics PoB doesn't model), say so.
+
+## 1. Read the build before judging it
+
+1. `pob_load_build` (code, pobb.in link or file), then `pob_summary`. Read the main skill, the warnings and the key stats.
+2. `pob_config changed_only=true`: this is what the DPS assumes (charges, buffs, enemy shocked, custom mods such as "40% more elemental damage"). Flag assumptions the player may not have in real fights. If the build uses Full DPS, the objective is `FullDPS`; otherwise `CombinedDPS`.
+3. `pob_explain` on the stat that matters (`TotalDPS`, `AverageHit`, `CritChance`, `Life`, `FireResist`…). It shows PoB's own formula and every modifier with its source. Use it to explain *why* before proposing *what*, and to find weak links: a low hit chance, an uncapped resistance, few "more" multipliers, a crit chance too low for the crit investment.
+
+## 2. Agree on the goal
+
+State, or ask when it changes the answer:
+- **Objective**: boss DPS (`enemy: "Pinnacle"` or `"Uber"`), mapping (`"None"`), or a defence (`TotalEHP`, `Life`, `EnergyShield`).
+- **Constraints**: elemental resistances stay capped (default), Spirit stays ≥ 0 (default), minimums such as `{"Life": 4000}`. A DPS gain that uncaps a resistance is usually a loss. Say so.
+- **Budget**: how many passive points can move, which slots are open to change, whether uniques are acceptable.
+
+Pass the same `objective`, `enemy`, `config` and `constraints` to every comparison, so that the numbers stay comparable.
+
+## 3. Find candidates, cheapest lever first
+
+| Lever | Tool | Notes |
+|---|---|---|
+| Config the player really has | `pob_what_if` with `config` | Before anything else: a wrong assumption can hide every other number |
+| Support gems | `pob_suggest_gems` | Replaces the weakest support or adds one; flags lineage supports and gems used elsewhere |
+| A few passive points | `pob_suggest_nodes` | Gain per point, each path computed |
+| Respec | `pob_optimize_tree` (`remove_points`, `extra_points`) | Defences may not drop unless `defence_tolerance_pct` allows it. Apply with `pob_apply tree_plan` |
+| What to look for on gear | `pob_rank_mods` for a slot | Best tier of each affix, measured for this build |
+| Uniques | `pob_rank_uniques` for a slot | Also lists stronger uniques that break a constraint, and why |
+| A realistic target item | `pob_craft_item`, then `pob_compare_gear` | At most 3 prefixes and 3 suffixes, real tiers, average rolls |
+| Items the player found | `pob_compare_gear` with `candidates` and `owned` | Finds which owned item fixes a broken constraint |
+| Another build | `pob_compare_builds` | Explains a DPS gap: stats, skills, gear, passives |
+
+## 4. Verify the combination
+
+Gains do not add up: "increased" modifiers add to each other, "more" multipliers multiply, caps stop counting, and a support swap changes what the passives scale. Before you recommend a plan, test it as one scenario with `pob_what_if` (passives, items, gems and config together). Quote that number, not the sum of the separate gains.
+
+## 5. Report
+
+- Start with the verdict in one or two sentences: what to do, and the measured gain (% and absolute).
+- Then a short ranked table of the options: gain, cost (points, slot, gem), and the constraint each one keeps or breaks.
+- For each recommendation, say why, using `pob_explain` or the `changes` the tools return (which stats move).
+- Make the assumptions visible: objective, enemy, config, average rolls.
+- Change the build only when the player asks: `pob_apply`, then `pob_export save_as` so they can open the variant in Path of Building.
+
+## Pitfalls
+
+- Uniques and crafted items use average rolls; a perfect roll is better, a bad one worse.
+- `pob_optimize_tree` is a greedy search: a strong respec, not a proven optimum. Rerun it with another budget if the gain looks small.
+- An item in a `Swap` slot only counts for skills on weapon set 2. A two-handed weapon takes the off-hand out.
+- Attribute nodes (Str/Dex/Int choice) are skipped as targets by the node suggestions.
+- Long searches stop at `time_budget_s` and say so: raise it when the build is large.
+- PoB Verdict never queries the trade site: it says what to look for, not what it costs.

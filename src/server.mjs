@@ -10,16 +10,29 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
-const server = new McpServer({ name: "pob-verdict", version: VERSION });
+// Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
+const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by the player's own PoB install.
+Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, then pob_summary.
+- Every number must come from these tools; PoB is the reference. Never invent or estimate a number.
+- DPS depends on PoB's config: pob_config changed_only shows what the build assumes. Compare options under the same objective, enemy and config.
+- pob_explain shows PoB's own formula and the modifiers behind any stat, with their source: use it to explain before recommending.
+- Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first.
+- Gains do not add up: test the final combination in one pob_what_if scenario before quoting it.
+- No prices and no trade requests: say what to look for, not what it costs.`;
+const server = new McpServer({ name: "pob-verdict", version: VERSION }, { instructions: INSTRUCTIONS });
 
 const MAX_TEXT = 60_000; // keep tool results small enough for any context window
+// Compact JSON (a third fewer tokens than indented). The same object goes in structuredContent, which clients
+// such as Claude Code give the model as exact fields instead of the text.
 function reply(obj) {
-  let text = JSON.stringify(obj, null, 1);
-  if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + "\n…(truncated)";
-  return { content: [{ type: "text", text }] };
+  const text = JSON.stringify(obj);
+  if (text.length > MAX_TEXT) return { content: [{ type: "text", text: text.slice(0, MAX_TEXT) + "\n…(truncated)" }] };
+  const res = { content: [{ type: "text", text }] };
+  if (obj && typeof obj === "object" && !Array.isArray(obj)) res.structuredContent = obj;
+  return res;
 }
 function fail(e) {
   return { isError: true, content: [{ type: "text", text: String(e?.message || e) }] };
@@ -52,7 +65,7 @@ const scenario = z.object({
   label: z.string().optional().describe("Short name shown in the result"),
   allocate: z.array(z.number().int()).optional().describe("Passive node ids to add (the path to them is added too)"),
   deallocate: z.array(z.number().int()).optional().describe("Allocated node ids to remove (nodes that depend on them go too)"),
-  equip: equipItem.optional(),
+  equip: z.union([equipItem, z.array(equipItem).max(10)]).optional().describe("One item, or several (e.g. a two-handed weapon and the ring that keeps resistances capped)"),
   gems: z.array(gemChange).max(10).optional().describe("Gem changes for this scenario"),
   config: configMap.optional().describe("Config changes for this scenario only"),
 });
@@ -93,7 +106,7 @@ tool("pob_load_build", {
   title: "Load a build",
   description: "Loads a PoE2 build into Path of Building from a PoB code, a pobb.in / pastebin / rentry link, a local .xml or code file, or raw XML. Returns the build summary. Replaces the current build.",
   inputSchema: { ...buildSource, name: z.string().optional().describe("Name for this build in the conversation") },
-  annotations: { readOnlyHint: false, openWorldHint: true },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 }, async (a) => {
   const xml = await sourceXml(a);
   return engine.call("load_xml", { xml, name: a.name || (a.url ? a.url : a.file ? path.basename(a.file) : "build") });
@@ -108,6 +121,7 @@ tool("pob_new_build", {
     level: z.number().int().min(1).max(100).optional(),
     name: z.string().optional(),
   },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async (a) => engine.call("new_build", a));
 
 tool("pob_summary", {
@@ -177,6 +191,7 @@ tool("pob_apply", {
     config: configMap.optional(),
     tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree: applies that exact passive tree"),
   },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async (a) => engine.call("apply", a));
 
 tool("pob_compare_gear", {
@@ -310,6 +325,7 @@ tool("pob_config", {
     limit: z.number().int().min(1).max(200).optional(),
     set: configMap.optional().describe("Options to change"),
   },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async (a) => engine.call("config", a));
 
 tool("pob_suggest_gems", {
@@ -344,6 +360,7 @@ tool("pob_export", {
     save_as: z.string().optional().describe("File name to save in the PoB Builds folder (only when the user asked to save)"),
     overwrite: z.boolean().optional(),
   },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ save_as, overwrite }) => {
   const { xml } = await engine.call("export");
   const out = { code: encodeCode(xml) };

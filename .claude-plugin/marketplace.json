@@ -1,0 +1,14 @@
+{
+  "name": "swih",
+  "description": "PoB Verdict: Path of Building tools and a min-max method for Path of Exile 2.",
+  "owner": { "name": "Swih", "url": "https://github.com/Swih" },
+  "plugins": [
+    {
+      "name": "pob-verdict",
+      "source": "./",
+      "description": "Min-max Path of Exile 2 builds with the Path of Building you already use.",
+      "category": "gaming",
+      "tags": ["path-of-exile-2", "path-of-building"]
+    }
+  ]
+}

@@ -16,7 +16,9 @@ async function call(name, args = {}) {
   const res = await client.callTool({ name, arguments: args });
   const text = res.content?.[0]?.text ?? "";
   if (res.isError) return { error: text };
-  return JSON.parse(text.replace(/\n…\(truncated\)$/, ""));
+  const parsed = JSON.parse(text);
+  if (res.structuredContent) assert.deepEqual(res.structuredContent, parsed, `${name}: structuredContent differs from the text`);
+  return parsed;
 }
 
 const buildsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob-mcp-builds-"));
@@ -36,6 +38,8 @@ test("lists the curated tools and the audit prompt", async () => {
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
     "pob_get_items", "pob_get_skills", "pob_load_build", "pob_new_build", "pob_optimize_tree", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_what_if"]);
+  assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
+  assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -257,6 +261,19 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const st = `Rarity: RARE\nTest Staff\n${staff}\n50% increased Spell Damage`;
   const cg = await call("pob_compare_gear", { candidates: [{ label: "staff", item_text: st }], constraints: { res_cap: false } });
   assert.equal(cg.results[0].changes.EnergyShield?.after, 0, JSON.stringify(cg.results[0].changes));
+
+  // A what-if with several items equipped at once predicts exactly what equipping them gives
+  const ring = "Rarity: RARE\nRes Ring\nSapphire Ring\n+30% to Cold Resistance\n+40 to maximum Life";
+  const combo = await call("pob_what_if", { scenarios: [{ label: "staff+ring", equip: [{ item_text: st }, { item_text: ring, slot: "Ring 1" }] }] });
+  assert.ok(!combo.results[0].error, combo.results[0].error);
+  assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats);
+  const realCombo = await call("pob_apply", { equip: [{ item_text: st }, { item_text: ring, slot: "Ring 1" }] });
+  for (const [k, ch] of Object.entries(combo.results[0].changes)) if (typeof ch.after === "number" && k in realCombo.key_stats) assert.equal(realCombo.key_stats[k], ch.after, k);
+  await call("pob_new_build", { class: "Sorceress", level: 90, name: "lot3b" });
+  await call("pob_apply", { add_skill: "Fireball 20/0  1", main_skill: 1, equip: [
+    { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n20% increased Spell Damage" },
+    { item_text: "Rarity: RARE\nBig Focus\nTwig Focus\n+200 to maximum Energy Shield", slot: "Weapon 2" },
+  ] });
 
   // Spend new points, then respec: predictions equal the applied tree, nothing changes before apply
   const ex = await call("pob_optimize_tree", { extra_points: 6 });

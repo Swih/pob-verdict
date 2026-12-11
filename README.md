@@ -2,7 +2,11 @@
 
 **Settle Path of Exile 2 build decisions with the Path of Building you already use.**
 
-PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives an AI assistant (Claude Code, Claude Desktop or any MCP client) access to your own Path of Building (PoE2). You ask questions in plain words, and every number in the answer comes from Path of Building's own calculations.
+PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server, packaged as a Claude Code plugin with a min-max skill. It gives an AI assistant (Claude Code, Claude Desktop or any MCP client) access to your own Path of Building (PoE2). You ask questions in plain words, and every number in the answer comes from Path of Building's own calculations.
+
+Two parts work together:
+- **The MCP server** runs Path of Building and gives the assistant 21 tools: read a build, explain any number, compare gear, rank uniques and affixes, suggest gems and passives, respec the tree.
+- **The `min-max` skill** teaches the assistant the method: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation, then report with the measured gain.
 
 > *"Here are three wands I found. Which one is best against a pinnacle boss while keeping my resistances capped? If the best one breaks a cap, can the ring in my stash fix it?"*
 
@@ -38,6 +42,17 @@ The assistant then equips the winning combination and saves it as a new build. Y
 
 ## Install
 
+### Claude Code plugin (recommended)
+
+```powershell
+claude plugin marketplace add Swih/pob-verdict
+claude plugin install pob-verdict@swih
+```
+
+This installs the MCP server and the `min-max` skill, and Claude Code installs the npm dependencies itself. If you added the server by hand before (`claude mcp add … pob`), remove that entry with `claude mcp remove pob --scope user` so it does not run twice. Update later with `claude plugin update pob-verdict@swih`.
+
+### From a clone (Claude Desktop, other MCP clients, or development)
+
 In PowerShell, in the folder where you want to keep it:
 
 ```powershell
@@ -48,7 +63,7 @@ npm install
 
 (No git? Download the ZIP from the green **Code** button, extract it, and run `npm install` inside.)
 
-**Claude Code**, from the same folder:
+**Claude Code** without the plugin, from the same folder (you get the tools, not the skill):
 
 ```powershell
 claude mcp add --scope user pob -- node "$PWD\src\server.mjs"
@@ -84,7 +99,7 @@ To update PoB Verdict later: `git pull` then `npm install` in its folder. Path o
 - *"What should I look for on my next gloves? Build me a realistic ideal pair and tell me what it would give."*
 - *"Equip the winner and save the build as 'boss variant'."* It then shows up in Path of Building's build list.
 
-Two prompts are included: **`decide_gear`** (choose between items) and **`audit_build`** (a guided review).
+In Claude Code, the `min-max` skill loads by itself when you talk about your build. Other MCP clients get two prompts instead: **`decide_gear`** (choose between items) and **`audit_build`** (a guided review).
 
 ## Tools
 
@@ -153,7 +168,9 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`.
 - `src/server.mjs` is the MCP server (stdio). It starts `src/engine-worker.mjs` in a separate process.
 - The worker loads your PoB's own `lua51.dll` (LuaJIT) through [koffi](https://koffi.dev), runs PoB's `HeadlessWrapper.lua`, then `src/lua/bridge.lua`.
 - PoB's console output never reaches the MCP channel. A crash or a hang only restarts the worker, which reloads the current build.
-- Comparisons use PoB's own calculator, the one behind its item and passive tooltips.
+- Comparisons use PoB's own calculator, the one behind its item and passive tooltips. `pob_explain` reads the breakdowns of PoB's Calcs tab.
+- Results are compact JSON, also sent as MCP `structuredContent`. The server sends short instructions to the client, and every tool declares MCP annotations (read-only or not, network or not).
+- The plugin is the repository itself: `.claude-plugin/plugin.json` (manifest and server), `.claude-plugin/marketplace.json` and `skills/min-max/SKILL.md` (the method).
 
 ## Development
 

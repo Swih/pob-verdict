@@ -88,6 +88,7 @@ end
 
 -- An item given as text, or a unique by name from PoB's own list (set up further down).
 local uniqueItem
+local withEquips
 local function itemFrom(e)
 	if e.unique and e.unique ~= "" then return uniqueItem(e.unique) end
 	if not e.item_text or e.item_text == "" then error("Give item_text or unique", 0) end
@@ -144,7 +145,14 @@ local function override(sc)
 			end
 		end
 	end
-	if sc.equip then
+	-- Several items are equipped for real during the calculation (see withEquips); one item uses PoB's own override
+	if sc.equip and sc.equip[1] ~= nil then
+		o.equips = {}
+		for i, e in ipairs(sc.equip) do
+			local item = itemFrom(e)
+			o.equips[i] = { item = item, slot = itemSlot(item, e.slot) }
+		end
+	elseif sc.equip then
 		local item = itemFrom(sc.equip)
 		o.repSlotName = itemSlot(item, sc.equip.slot)
 		o.repItem = item
@@ -486,12 +494,18 @@ function M.what_if(a)
 		for i, sc in ipairs(a.scenarios or {}) do
 			local ok, res = pcall(function()
 				local o = override(sc)
+				local equips = o.equips
+				o.equips = nil
 				local out
-				if hasKeys(sc.config) or (sc.gems and #sc.gems > 0) then
-					-- A config change needs a calculator built with it; gem changes are read from the build by any calculator
+				if hasKeys(sc.config) or (sc.gems and #sc.gems > 0) or equips then
+					-- A config change needs a calculator built with it; gems and items are read from the build by any calculator
 					out = withTemp(sc.config, sc.gems, function()
-						local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
-						return cf(o, a.full_dps)
+						local function run()
+							local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
+							return cf(o, a.full_dps)
+						end
+						if equips then return withEquips(equips, run) end
+						return run()
 					end)
 				else
 					out = calcFunc(o, a.full_dps)
@@ -637,7 +651,7 @@ end
 -- Several items can be worn at once by pointing slots at temporary items, then restoring everything.
 local TMP_ID = 900000
 local OFF_HAND = { ["Weapon 1"] = "Weapon 2", ["Weapon 1 Swap"] = "Weapon 2 Swap" }
-local function withEquips(equips, fn)
+withEquips = function(equips, fn)
 	local it = build.itemsTab
 	local saved, set = {}, {}
 	for i, e in ipairs(equips) do
