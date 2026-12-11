@@ -2307,7 +2307,8 @@ function M.find_items(a)
 	needBuild()
 	local q, limit = (a.query or ""):lower(), a.limit or 20
 	local slot = a.slot and slotOrError(a.slot)
-	local rows, total = {}, 0
+	if a.sub_type and (a.kind or "unique") == "unique" then error("sub_type filters base types: use kind 'base'", 0) end
+	local rows, total, subTypes = {}, 0, nil
 	if (a.kind or "unique") == "unique" then
 		for _, u in ipairs(uniqueList()) do
 			local hay = (u.name .. "\n" .. tostring(u.base) .. "\n" .. tostring(u.type) .. "\n" .. table.concat(u.implicits, "\n") .. "\n" .. table.concat(u.mods, "\n")):lower()
@@ -2322,10 +2323,19 @@ function M.find_items(a)
 		for name, b in pairs(bases) do
 			if not b.hidden and (q == "" or (name .. "\n" .. tostring(b.type) .. "\n" .. tostring(b.subType) .. "\n" .. tostring(b.implicit)):lower():find(q, 1, true)) then names[#names + 1] = name end
 		end
-		table.sort(names)
+		-- Highest level first: the end-game bases of each kind come before the leveling ones
+		local function lvl(n) local b = bases[n]; return b.req and b.req.level or 0 end
+		table.sort(names, function(x, y) if lvl(x) ~= lvl(y) then return lvl(x) > lvl(y) end return x < y end)
+		local want = a.sub_type and a.sub_type:lower()
+		subTypes = {}
 		for _, name in ipairs(names) do
 			local b = bases[name]
 			if (not a.max_level or (b.req and b.req.level or 0) <= a.max_level) and (not slot or build.itemsTab:IsItemValidForSlot(baseItem(name), a.slot)) then
+				local st = tostring(b.subType or b.type)
+				subTypes[st] = (subTypes[st] or 0) + 1
+			end
+			if (not a.max_level or (b.req and b.req.level or 0) <= a.max_level) and (not want or tostring(b.subType or b.type):lower() == want)
+				and (not slot or build.itemsTab:IsItemValidForSlot(baseItem(name), a.slot)) then
 				total = total + 1
 				if #rows < limit then
 					rows[#rows + 1] = { name = name, type = b.type, sub_type = b.subType, level_requirement = b.req and b.req.level or 0, implicit = b.implicit and strip(b.implicit) or nil, armour = b.armour, weapon = b.weapon, flask = b.flask and true or nil }
@@ -2333,7 +2343,8 @@ function M.find_items(a)
 			end
 		end
 	end
-	return { kind = a.kind or "unique", total_matches = total, items = rows, note = "From Path of Building's own item data. Ranges like (60-80) are the possible rolls." }
+	return { kind = a.kind or "unique", total_matches = total, items = rows, sub_types = subTypes,
+		note = "From Path of Building's own item data. Ranges like (60-80) are the possible rolls." .. (subTypes and " Base types come highest level first; sub_types counts the matches of each kind (filter with sub_type)." or "") }
 end
 
 -- Try every unique that fits a slot, under the same constraints and config, and rank them.
@@ -3235,6 +3246,20 @@ explain = function(a)
 		for k, v in pairs(out.MainHand) do if m[k] == nil then m[k] = v end end
 		out = m
 	end
+	-- Derived by this server (not a PoB output): mana left per second while the skill is used nonstop
+	if stat == "ManaNetPerSecond" then
+		local ms = manaSustain(out)
+		local skill = actor.mainSkill and actor.mainSkill.activeEffect and actor.mainSkill.activeEffect.grantedEffect
+		if not ms then error("The skill has no mana cost per second (ManaPerSecondCost is 0): nothing to sustain", 0) end
+		local f = { string.format("Mana regeneration %g/s (ManaRegenRecovery)", ms.regen_per_second) }
+		if ms.leech_per_second then f[#f + 1] = string.format("+ mana leech %g/s (ManaLeechGainRate)", ms.leech_per_second) end
+		f[#f + 1] = string.format("- cost of using the skill nonstop %g/s (ManaPerSecondCost: cost per use x uses per second)", ms.cost_per_second)
+		f[#f + 1] = string.format("= %g/s", ms.net_per_second)
+		if ms.seconds_of_casting then f[#f + 1] = string.format("The unreserved pool (%g) runs dry after %.1f s", num(out.ManaUnreserved) or num(out.Mana) or 0, ms.seconds_of_casting) end
+		return { stat = stat, value = ms.net_per_second, skill_group = group, skill = skill and skill.name or nil, active_skill = a.active_skill, formula = f,
+			note = "Computed by this server from PoB's outputs, not shown by PoB itself. Flasks and mana on kill are not counted. Explain ManaRegenRecovery or ManaPerSecondCost for their own formulas." ..
+				((not a.group and not a.active_skill and smallMainSkill(build.calcsTab.mainOutput)) and " The main skill is a small part of Full DPS (a \"Load\" skill or a buff): explain the skill that deals the damage (group, active_skill) for its mana." or "") }
+	end
 	-- Weapon flags (attack, crossbow…) are in weapon1Cfg for attacks: without them their damage and speed modifiers do not apply
 	local skillCfgName = (actor.mainSkill and actor.mainSkill.weapon1Cfg) and "weapon1" or "skill"
 	-- Not an output: maybe a modifier name (FirePenetration, ManaRecoveryRate…), summed for the main skill
@@ -3278,6 +3303,8 @@ explain = function(a)
 		end
 	end
 	bkKeys[stat] = true
+	-- PoB's chance to hit table (by distance) is under the accuracy part
+	if stat == "HitChance" then bkKeys.AccuracyHitChance = true end
 	for k in pairs(bkKeys) do
 		local ns, name = k:match("^(%a+)%.(%a+)$")
 		local bd = ns and actor.breakdown[ns] and actor.breakdown[ns][name] or actor.breakdown[k]

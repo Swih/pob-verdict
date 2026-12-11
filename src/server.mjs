@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.23.1";
+const VERSION = "0.24.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -276,6 +276,7 @@ tool("pob_find_items", {
     kind: z.enum(["unique", "base"]).optional(),
     query: z.string().optional().describe("Case-insensitive text in the name, base or mods, e.g. 'Atziri', 'critical', 'energy shield'"),
     slot: z.string().optional().describe("Only items that fit this slot, e.g. 'Weapon 1', 'Body Armour', 'Ring 1'"),
+    sub_type: z.string().optional().describe("Base types only: one kind, e.g. 'Evasion/Energy Shield' (the result's sub_types lists them)"),
     max_level: z.number().int().min(1).max(100).optional(),
     limit: z.number().int().min(1).max(100).optional(),
   },

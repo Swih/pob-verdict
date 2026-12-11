@@ -305,6 +305,10 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.ok(uniques.total_matches > 10 && uniques.items[0].mods.length > 0, JSON.stringify(uniques).slice(0, 300));
   const bases = await call("pob_find_items", { kind: "base", query: "sapphire ring" });
   assert.ok(bases.items.some((b) => b.name === "Sapphire Ring"));
+  // One kind of base, highest level first
+  const es = await call("pob_find_items", { kind: "base", slot: "Body Armour", sub_type: "Energy Shield", limit: 5 });
+  assert.ok(es.items.length === 5 && es.items.every((b) => b.sub_type === "Energy Shield") && es.sub_types?.["Energy Shield"] === es.total_matches, JSON.stringify(es).slice(0, 300));
+  assert.ok(es.items[0].level_requirement >= es.items[4].level_requirement);
 
   const ru = await call("pob_rank_uniques", { slot: "Weapon 1", limit: 3 });
   assert.ok(!ru.error, ru.error);
@@ -629,6 +633,10 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     const sm = await call("pob_summary");
     const before = sm.key_stats;
     // A "Load" main skill: what_if gives the mana of the skill that deals the damage
+    if (sm.mana_sustain) {
+      const ex = await call("pob_explain", { stat: "ManaNetPerSecond" });
+      assert.ok(typeof ex.value === "number" && ex.formula?.length >= 3, `${f}: ${JSON.stringify(ex).slice(0, 300)}`);
+    }
     if (sm.checks?.some((c) => /small part of Full DPS/.test(c)) && sm.mana_sustain) {
       const wm = await call("pob_what_if", { scenarios: [{ label: "same" }] });
       assert.ok(wm.results[0].damage_skill_mana?.skill, `${f}: ${JSON.stringify(wm.results[0]).slice(0, 300)}`);
