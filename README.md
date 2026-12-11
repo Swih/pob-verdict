@@ -107,7 +107,7 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 |---|---|
 | `pob_load_build` | Load a PoB code, a pobb.in / pastebin / rentry link, a `.xml` file or raw XML |
 | `pob_new_build` | Start from a class, ascendancy and level |
-| `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, the enemy the numbers are computed against, the config options you changed, whether the skill can be cast nonstop on your mana, passive points used and available, the skills Full DPS adds up, and the assumptions to question (an enemy state nothing in the build causes, custom modifiers and what they are worth) |
+| `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, the enemy the numbers are computed against, the config options you changed, whether the skill can be cast nonstop on your mana, passive points used and available, the skills Full DPS adds up, and the assumptions to question (an enemy state no skill in the build causes, custom modifiers and what they are worth, gems this PoB has no data for, jewels in sockets that are not allocated) |
 | `pob_get_skills` / `pob_get_items` | Skill groups and gems (with their level after +level modifiers), equipped items |
 | `pob_config` | Read the combat config (what the DPS assumes), find options, change them |
 | `pob_search_tree` | Find passives by name or stat, with their point cost and the config option behind each condition, or list your allocated tree |
@@ -122,7 +122,7 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 | `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it |
 | `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade |
 | `pob_compare_builds` | Compare your build with another: stats, passives, gems and their levels, config, and each item that differs, line by line, with what it is worth in your build |
-| `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill or level. All or nothing: if one change fails, the build is left as it was |
+| `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill (and which skill of a multi-skill gem) or level. All or nothing: if one change fails, the build is left as it was |
 | `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
 | `pob_status` | PoB version, install path and compatibility check |
 

@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.10.1";
+const VERSION = "0.11.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -354,6 +354,7 @@ tool("pob_suggest_gems", {
     metric: z.string().optional().describe("PoB output to maximise: FullDPS (default when the group counts in Full DPS), CombinedDPS, TotalDot, AverageHit…"),
     quality: z.number().int().min(0).max(30).optional().describe("Quality for the tested gems (default 0)"),
     config: configMap.optional().describe("Config used for the ranking (e.g. a Pinnacle boss)"),
+    enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Rank against this enemy (None: map monsters); default: the build's own config"),
     limit: z.number().int().min(1).max(30).optional(),
     time_budget_s: z.number().min(1).max(110).optional(),
   },

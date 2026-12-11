@@ -90,6 +90,9 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   // PoB's default enemy is a pinnacle boss, which counts as rare or unique even with that option unticked
   const rare = await call("pob_search_tree", { query: "against rare or unique", limit: 3 });
   assert.ok(rare.nodes.some((n) => n.conditions?.some((c) => c.option === "conditionEnemyRareOrUnique" && c.met === true)), JSON.stringify(rare.nodes).slice(0, 600));
+  // Distance conditions met only by PoB's default (2 m) are marked as an assumption
+  const near = await call("pob_search_tree", { query: "within 2m", limit: 3 });
+  assert.ok(near.nodes.some((n) => n.conditions?.some((c) => c.option === "enemyDistance" && c.assumed === true && c.needs_at_most === 20)), JSON.stringify(near.nodes).slice(0, 600));
   const pts = (await call("pob_summary")).passive_points;
   assert.ok(pts && pts.used === 0 && pts.available > 80 && pts.ascendancy_available === 8, JSON.stringify(pts));
   const unchanged = await call("pob_summary");
@@ -117,6 +120,12 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   assert.equal(sugN.base, wc.base.CombinedDPS, "suggest_nodes ranks under its own config");
   const gems = await call("pob_suggest_gems", { limit: 2 });
   assert.ok(Array.isArray(gems.current_supports), JSON.stringify(gems).slice(0, 300));
+  const gemsMaps = await call("pob_suggest_gems", { limit: 1, enemy: "None" });
+  assert.ok(gemsMaps.enemy?.type === "None" && gemsMaps.enemy.resist.fire === 0, JSON.stringify(gemsMaps.enemy));
+  // A gem this PoB has no data for is listed and flagged: PoB counts nothing from it
+  await call("pob_apply", { add_skill: "Made Up Support 1/0  1" });
+  assert.ok((await call("pob_summary")).checks?.some((c) => /no data for these gems.*Made Up Support/.test(c)));
+  assert.ok((await call("pob_get_skills")).groups.at(-1).gems[0].unknown);
 
   const found = await call("pob_search_tree", { query: "spell damage", limit: 2 });
   const id = found.nodes[0].id;
@@ -367,6 +376,9 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.ok(wp.results[2].changes[ex.objective].after > ex.after);
   const ap = await call("pob_apply", { tree_plan: ex.plan_id });
   assert.equal(ap.key_stats[ex.objective], ex.after);
+  // Asked to free more points than the tree can give: the plan says why it stopped
+  const many = await call("pob_optimize_tree", { remove_points: 40 });
+  assert.ok(!many.error && many.stopped?.some((r) => /^Freed \d+ of 40 points/.test(r)), JSON.stringify(many).slice(0, 400));
   for (const [k, c] of Object.entries(wp.results[0].changes)) assert.equal(c.after, ap.key_stats[k], `what-if of the plan and apply differ on ${k}`);
   assert.match((await call("pob_apply", { tree_plan: ex.plan_id })).error, /tree changed/);
   const rs = await call("pob_optimize_tree", { remove_points: 3, extra_points: 2 });
@@ -375,7 +387,7 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const def = await call("pob_optimize_tree", { remove_points: 3, objective: "EnergyShield" });
   assert.ok(!def.error && def.protected?.stat === "CombinedDPS" && def.after >= def.before, JSON.stringify(def).slice(0, 400));
   // Uncapped resistances were broken before the plan: reported as such, not as the plan's fault
-  assert.ok(def.constraints_ok && def.violations?.length && def.violations.every((v) => v.already), JSON.stringify(def.violations));
+  assert.ok(!def.constraints_ok && def.no_new_violations && def.violations?.length && def.violations.every((v) => v.already), JSON.stringify(def.violations));
   // A list of nodes applied gives exactly what the same list gives in a what-if (same order, same paths)
   const ex2 = await call("pob_optimize_tree", { extra_points: 4 });
   const list = ex2.add.map((n) => n.id).reverse();
@@ -468,7 +480,7 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.equal(self.passives.only_in_other.notables_and_keystones.length + self.passives.only_in_other.other_nodes, 0);
     const before = (await call("pob_summary")).key_stats;
     const ot = await call("pob_optimize_tree", { remove_points: 2, time_budget_s: 40 });
-    assert.ok(!ot.error && ot.after >= ot.before && ot.constraints_ok, `${f}: ${ot.error || JSON.stringify(ot).slice(0, 300)}`);
+    assert.ok(!ot.error && ot.after >= ot.before && ot.no_new_violations, `${f}: ${ot.error || JSON.stringify(ot).slice(0, 300)}`);
     assert.deepEqual((await call("pob_summary")).key_stats, before, `${f}: optimize_tree changed the build`);
     const sum = await call("pob_summary");
     if (cg.objective === "FullDPS") assert.ok(Math.abs(cg.base_value - sum.key_stats.FullDPS) / sum.key_stats.FullDPS < 0.001, `${f}: FullDPS ${cg.base_value} vs sidebar ${sum.key_stats.FullDPS}`);

@@ -30,6 +30,7 @@ try {
     if (load.isError) throw new Error(load.content[0].text);
     const calls = name === "batch" ? JSON.parse(json) : [{ tool: name, args: json ? JSON.parse(json) : {} }];
     for (const c of calls) {
+      if (!c.tool.startsWith("pob_")) c.tool = `pob_${c.tool}`;
       const res = await client.callTool({ name: c.tool, arguments: c.args ?? {} }, undefined, { timeout: 180_000 });
       if (calls.length > 1) console.log(`--- ${c.tool}`);
       console.log((res.isError ? "ERROR: " : "") + res.content.map((x) => x.text ?? "").join("\n"));
