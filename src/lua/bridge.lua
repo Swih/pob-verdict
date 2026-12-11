@@ -252,15 +252,18 @@ local function withTree(sc, fn)
 		if plan then spec:RestoreUndoState(plan.state) end
 		spec.allocMode = 0
 		allocNearest(targets)
-		local added, removed = 0, 0
-		for id in pairs(spec.allocNodes) do if not before[id] then added = added + 1 end end
+		-- Ascendancy points are counted apart: they come from their own pool
+		local added, removed, addedAsc = 0, 0, 0
+		for id, node in pairs(spec.allocNodes) do
+			if not before[id] then if node.ascendancyName then addedAsc = addedAsc + 1 else added = added + 1 end end
+		end
 		for id in pairs(before) do if not spec.allocNodes[id] then removed = removed + 1 end end
-		return { out = fn(), added = added, removed = removed }
+		return { out = fn(), added = added, removed = removed, addedAsc = addedAsc }
 	end)
 	spec.allocMode = prevMode
 	spec:RestoreUndoState(state)
 	if not ok then error(res, 0) end
-	return res.out, res.added, res.removed
+	return res.out, res.added, res.removed, res.addedAsc
 end
 
 -- Build the what-if override for one scenario (no state change).
@@ -1007,7 +1010,7 @@ function M.what_if(a)
 		for i, sc in ipairs(a.scenarios or {}) do
 			local whyMods
 			local ok, res = pcall(function()
-				local out, cost, freed = withTree(sc, function()
+				local out, cost, freed, ascCost = withTree(sc, function()
 					-- Deallocations depend on the tree, so they are read once the scenario's passives are in place
 					local o = override(sc)
 					local equips = o.equips
@@ -1055,7 +1058,8 @@ function M.what_if(a)
 				out = out.out
 				local d = deltas(base, out)
 				local ms = manaSustain(out)
-				return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, points_refunded = freed > 0 and freed or nil, over_budget = overBudget,
+				return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, ascendancy_points = (ascCost or 0) > 0 and ascCost or nil,
+					points_refunded = freed > 0 and freed or nil, over_budget = overBudget,
 					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
 					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
 						and "The option is applied, but nothing in this build depends on it (for example charges with no modifier per charge)"
@@ -1638,7 +1642,10 @@ function M.rank_uniques(a)
 		table.sort(rows, function(x, y) return (x.objective_value or 0) > (y.objective_value or 0) end)
 		local valid, breaking, limit = {}, {}, a.limit or 8
 		for _, r in ipairs(rows) do
-			if r.ok and #valid < limit then valid[#valid + 1] = r
+			if r.ok and #valid < limit then
+				-- The list is a ranking: say when an entry is a loss
+				if (r.objective_value or 0) < ctx.b0 then r.worse_than_current = true end
+				valid[#valid + 1] = r
 			elseif not r.ok and #breaking < 3 and (r.objective_value or 0) > ((valid[1] and valid[1].objective_value) or ctx.b0) then
 				local why = {}
 				for _, v in ipairs(r.violations or {}) do if not v.already then why[#why + 1] = v.text end end
@@ -1660,7 +1667,7 @@ function M.rank_uniques(a)
 			enemy = configValue(findVar("enemyIsBoss")), max_level = maxLevel, candidates = #cands, evaluated = evaluated,
 			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking,
 			note = (evaluated < #cands and "Time budget reached: not every unique was evaluated. " or "") ..
-				"Each unique is computed in PoB with average rolls of its current version, in place of the item in this slot. Nothing was changed. " ..
+				"Each unique is computed in PoB with average rolls of its current version, in place of the item in this slot. Nothing was changed. best_that_keep_constraints is a ranking: worse_than_current marks entries that lose to the current item. " ..
 				"For a unique that breaks a constraint, pob_compare_gear with 'owned' items finds what restores it.",
 		}
 	end)
@@ -1729,6 +1736,7 @@ function M.rank_mods(a)
 			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base" or ("current item: " .. tostring(cur.title or cur.name)),
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
 			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = #unknown > 0 and unknown or nil } or nil,
+			corrupted = (not onEmpty and cur and cur.corrupted) and "The current item is corrupted: its affixes cannot be changed by crafting. These gains are for a new item of this base with the same affixes." or nil,
 			note = (evaluated < #tiers and "Time budget reached. " or "") ..
 				"Each line is the best tier of one mod group, added on its own; when the item already has a mod of that group, the new tier replaces it ('replaces'). " ..
 				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first. current_affixes.unrecognised lists lines not in this base's affix pool at this item level (a desecrated, essence or invented line): they are not counted as prefix or suffix. " ..
@@ -1787,7 +1795,7 @@ function M.craft_item(a)
 	if not check.base then error("PoB could not read the crafted item", 0) end
 	return {
 		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl,
-		note = "Best tier available at this item level, rolled at 'roll' (0 = lowest, 1 = highest). Use item_text with pob_compare_gear, pob_what_if or pob_apply.",
+		note = "Best tier available at this item level, rolled at 'roll' (0 = lowest, 1 = highest). Use item_text with pob_compare_gear, pob_what_if or pob_apply. Equipped in a slot, it takes the runes of the item it replaces and 20% quality (PoB's default), like an item pasted in PoB: add 'Rune: …' lines to choose them.",
 	}
 end
 
@@ -2597,19 +2605,26 @@ function M.compare_builds(a)
 	end)
 	loadBuildFromXML(curXml, curName); buildName = curName
 	if not ok then error(B, 0) end
-	local function nodeList(from, other)
-		local notable, small, smallNames = {}, 0, {}
+	-- worth(node, adding): what one node is worth in the current build (gain when added, loss when removed)
+	local function nodeList(from, other, worth, ascWorth)
+		local notable, asc, small, smallNames, smallIds = {}, {}, 0, {}, {}
 		for id, node in pairs(from.nodes) do
 			if not other.nodes[id] then
-				if node.type == "Notable" or node.type == "Keystone" or node.ascendancyName then notable[#notable + 1] = node.dn .. " (" .. id .. ")"
-				else small = small + 1; smallNames[node.dn] = (smallNames[node.dn] or 0) + 1 end
+				if node.ascendancyName then asc[#asc + 1] = { name = node.dn, id = id, ascendancy = node.ascendancyName }
+				elseif node.type == "Notable" or node.type == "Keystone" then notable[#notable + 1] = { name = node.dn, id = id, type = node.type }
+				else small = small + 1; smallNames[node.dn] = (smallNames[node.dn] or 0) + 1; smallIds[#smallIds + 1] = id end
 			end
 		end
-		table.sort(notable)
+		for _, n in ipairs(notable) do n.worth_pct = worth(n.id) end
+		if ascWorth then for _, n in ipairs(asc) do n.worth_pct = worth(n.id) end end
+		table.sort(notable, function(x, y) return math.abs(x.worth_pct or 0) > math.abs(y.worth_pct or 0) end)
+		table.sort(asc, function(x, y) return x.name < y.name end)
+		table.sort(smallIds)
 		local names = {}
 		for n, c in pairs(smallNames) do names[#names + 1] = c > 1 and (n .. " x" .. c) or n end
 		table.sort(names)
-		return { notables_and_keystones = notable, other_nodes = small, other_node_names = #names > 0 and names or nil }
+		return { notables_and_keystones = notable, ascendancy = #asc > 0 and asc or nil, other_nodes = small, other_node_names = #names > 0 and names or nil,
+			other_node_ids = #smallIds > 0 and smallIds or nil }
 	end
 	local function lineDiff(p, q)
 		local seen, out = {}, {}
@@ -2675,15 +2690,43 @@ function M.compare_builds(a)
 		if v ~= w then stats[k] = { current = v, other = w, diff = (v and w) and num(w - v) or nil } end
 	end
 	for k, w in pairs(B.stats) do if A.stats[k] == nil then stats[k] = { other = w } end end
+	-- Passives: what each differing notable is worth in the current build, and the other build's whole tree in it
+	local spec = build.spec
+	local useFull = metric == "FullDPS"
+	local b0 = base[metric] or 0
+	local function pct(v) return (type(v) == "number" and b0 ~= 0) and num((v - b0) / math.abs(b0) * 100) or nil end
+	local function worthAdd(id)
+		local n = spec.nodes[id]
+		if not n or spec.allocNodes[id] then return nil end
+		local ok, out = pcall(calcFunc, { addNodes = { [n] = true } }, useFull)
+		return ok and pct(out[metric]) or nil
+	end
+	local function worthRemove(id)
+		local n = spec.nodes[id]
+		if not n or not spec.allocNodes[id] then return nil end
+		local ok, out = pcall(calcFunc, { removeNodes = { [n] = true, [id] = true } }, useFull)
+		return ok and pct(out[metric]) or nil
+	end
+	-- Ascendancy nodes only swap when both builds have the same ascendancy
+	local sameAsc = A.ascendancy == B.ascendancy
+	local passives = { only_in_current = nodeList(A, B, worthRemove, sameAsc), only_in_other = nodeList(B, A, worthAdd, sameAsc) }
+	do
+		local add, rem = {}, {}
+		for id in pairs(B.nodes) do local n = spec.nodes[id]; if n and not A.nodes[id] and (sameAsc or not n.ascendancyName) then add[n] = true end end
+		for id in pairs(A.nodes) do local n = spec.nodes[id]; if n and not B.nodes[id] and (sameAsc or not n.ascendancyName) then rem[n] = true; rem[id] = true end end
+		local ok, out = pcall(calcFunc, { addNodes = add, removeNodes = rem }, useFull)
+		if ok then passives.other_tree_worth_pct = pct(out[metric]) end
+	end
 	local function head(s) return { name = s.name, class = s.class, ascendancy = s.ascendancy, level = s.level, main_skill = s.main_skill } end
 	return {
 		current = head(A), other = head(B), stats = stats,
-		passives = { only_in_current = nodeList(A, B), only_in_other = nodeList(B, A) },
+		passives = passives,
 		items = items, skill_groups = { only_in_current = groupDiff(A.groups, B.groups), only_in_other = groupDiff(B.groups, A.groups),
 			gem_levels = #gemLevels > 0 and gemLevels or nil },
 		config = config,
 		note = "Each build is computed with its own config: differences in 'config' can explain part of the DPS gap. " ..
 			"items: line differences between the two items in each slot, the other build's item text (usable in pob_what_if equip) and what it is worth in the current build (other_item_worth_pct, " .. metric .. ", current config). " ..
+			"passives: worth_pct is what one notable is worth in the current build (" .. metric .. "): the gain from adding one of the other build's, the loss from removing one of yours; other_tree_worth_pct is the other build's whole tree in the current build (ascendancy included when it is the same); other_node_ids can go to pob_what_if allocate. " ..
 			"skill_groups compare gems in any order; gem_levels reads level/quality current vs other. The current build is still loaded.",
 	}
 end

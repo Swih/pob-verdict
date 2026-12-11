@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.11.1";
+const VERSION = "0.12.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -364,7 +364,7 @@ tool("pob_suggest_gems", {
 
 tool("pob_compare_builds", {
   title: "Compare two builds",
-  description: "Compares the loaded build with another one (a code, link, file or XML): key stats including Full DPS, passives only in one of them, items that differ per slot (lines, the other item's text and what it is worth in the loaded build), skill groups and gem levels, and config differences. The loaded build stays loaded. To compare two outside builds, load the first with pob_load_build.",
+  description: "Compares the loaded build with another one (a code, link, file or XML): key stats including Full DPS, passives only in one of them (what each notable and the other whole tree is worth in the loaded build), items that differ per slot (lines, the other item's text and what it is worth in the loaded build), skill groups and gem levels, and config differences. The loaded build stays loaded. To compare two outside builds, load the first with pob_load_build.",
   inputSchema: { ...buildSource, name: z.string().optional().describe("Name for the other build") },
   annotations: { readOnlyHint: true, openWorldHint: true },
 }, async (a) => {

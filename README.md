@@ -121,7 +121,7 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 | `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints |
 | `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it |
 | `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade |
-| `pob_compare_builds` | Compare your build with another: stats, passives, gems and their levels, config, and each item that differs, line by line, with what it is worth in your build |
+| `pob_compare_builds` | Compare your build with another: stats, gems and their levels, config, each item that differs (line by line), each notable and ascendancy node that differs, and what each is worth in your build, the other whole tree included |
 | `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill (and which skill of a multi-skill gem) or level. All or nothing: if one change fails, the build is left as it was |
 | `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
 | `pob_status` | PoB version, install path and compatibility check |

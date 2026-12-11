@@ -34,7 +34,7 @@ Pass the same `objective`, `enemy`, `config` and `constraints` to every comparis
 | Uniques | `pob_rank_uniques` for a slot | Also lists stronger uniques that break a constraint, and why |
 | A realistic target item | `pob_craft_item`, then `pob_compare_gear` | At most 3 prefixes and 3 suffixes, real tiers, average rolls |
 | Items the player found | `pob_compare_gear` with `candidates` and `owned` | Finds which owned item fixes a broken constraint |
-| Another build | `pob_compare_builds` | Explains a DPS gap: stats, skills, gem levels, passives, and each differing item with what it is worth in the player's build |
+| Another build | `pob_compare_builds` | Explains a DPS gap: stats, skills, gem levels, and what each differing notable, ascendancy node, item and the other whole tree is worth in the player's build |
 
 ## 4. Verify the combination
 

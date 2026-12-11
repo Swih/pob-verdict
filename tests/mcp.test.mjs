@@ -283,6 +283,7 @@ test("config, gems and build comparison: predictions match real changes, failure
   assert.deepEqual(cmp.skill_groups.only_in_other, [`Fireball + ${best}`]);
   assert.equal(cmp.config.conditionEnemyShocked.other, true);
   assert.equal(cmp.items.length, 0);
+  assert.equal(cmp.passives.other_tree_worth_pct, 0, "same tree: worth nothing");
   const kept = await call("pob_summary");
   assert.equal(kept.name, "lot1");
   assert.deepEqual(kept.key_stats, start.key_stats, "compare_builds keeps the current build loaded");
