@@ -1502,6 +1502,9 @@ function M.apply(a)
 		pcall(build.configTab.UpdateControls, build.configTab)
 		for var in pairs(a.config) do done[#done + 1] = "config " .. var .. " = " .. tostring(configNow(var)) end
 	end
+	-- With other changes in the same call, the config's share of 'changes' is reported apart
+	local mid
+	if hasKeys(a.config) then recalc(); mid = key(build.calcsTab.mainOutput) end
 	if a.gems and #a.gems > 0 then
 		local state = { saved = {}, order = {} }
 		local ok, res = pcall(applyGems, a.gems, state)
@@ -1585,7 +1588,10 @@ function M.apply(a)
 	local after = build.calcsTab.mainOutput
 	local w = {}
 	for _, line in pairs(build.controls.warnings.lines or {}) do w[#w + 1] = strip(line) end
-	return { done = done, changes = deltas(before, after), key_stats = key(after), warnings = w, main_skill = mainSkillInfo() }
+	local afterKey = key(after)
+	local split = mid and deltas(mid, afterKey) and deltas(before, mid)
+	return { done = done, changes = deltas(before, after), key_stats = afterKey, warnings = w, main_skill = mainSkillInfo(),
+		changes_from_config = split and deltas(before, mid) or nil, changes_from_the_rest = split and deltas(mid, afterKey) or nil }
 end
 
 -- Config for a ranking call: its config plus the enemy shortcut
@@ -2863,8 +2869,28 @@ function M.optimize_tree(a)
 				if not best or less(cands[i], best) then best = cands[i] end
 			end
 			if not best or est[best] == math.huge then
-				stopped[#stopped + 1] = string.format("Freed %d of %d points: every other removal breaks a constraint%s", freed, removeN,
-					secondary and (" or lowers " .. secondary .. " below its floor (protect_tolerance_pct)") or "")
+				-- What the next removal would cost: the one that loses least, and the constraint it breaks
+				local nextNote = ""
+				local nb_, nl_, nv_
+				for i = 1, math.min(8, #cands) do
+					local o = { removeNodes = {} }
+					for _, dep in ipairs(cands[i].depends) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
+					local okN, out = pcall(calc, o, useFull2)
+					if okN then
+						local l = b - (out[objective] or 0)
+						if not nl_ or l < nl_ then
+							local t = {}
+							for _, v in ipairs(violations(out, c)) do if not startBad[v.stat] or (v.value or 0) < startBad[v.stat] - 1e-6 then t[#t + 1] = v.text end end
+							nb_, nl_, nv_ = cands[i], l, t
+						end
+					end
+				end
+				if nb_ and nv_ and #nv_ > 0 then
+					nextNote = string.format(". Next would be %s (%d, %s %+.1f%%), which breaks: %s", tostring(nb_.dn), nb_.id, objective,
+						b ~= 0 and -nl_ / math.abs(b) * 100 or 0, table.concat(nv_, "; "))
+				end
+				stopped[#stopped + 1] = string.format("Freed %d of %d points: every other removal breaks a constraint%s%s", freed, removeN,
+					secondary and (" or lowers " .. secondary .. " below its floor (protect_tolerance_pct)") or "", nextNote)
 				break
 			end
 			freed = freed + #best.depends
