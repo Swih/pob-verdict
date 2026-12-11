@@ -66,7 +66,10 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   assert.equal(nb.class, "Sorceress");
   assert.ok(nb.key_stats.Life > 1000);
   // Level 90 with no gear: every elemental resistance is under its cap, and the summary says so
-  assert.ok((await call("pob_summary")).checks?.some((c) => /under their cap: fire/.test(c)));
+  const sum0 = await call("pob_summary");
+  assert.ok(sum0.checks?.some((c) => /under their cap: fire/.test(c)));
+  // Evade chance depends on the enemy's accuracy: the enemy info gives it
+  assert.ok(sum0.enemy?.accuracy > 0, JSON.stringify(sum0.enemy));
 
   const ap = await call("pob_apply", {
     add_skill: "Fireball 20/0  1", main_skill: 1,
@@ -524,6 +527,8 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.match((await call("pob_optimize_tree", {})).error, /remove_points/);
   // A minimum on a name PoB does not output would hold for any plan
   assert.match((await call("pob_optimize_tree", { remove_points: 2, constraints: { min: { Lif: 1 } } })).error ?? "", /not a PoB output/);
+  // A cost is better lower: the tools raise their objective, so they refuse it
+  assert.match((await call("pob_suggest_nodes", { metric: "ManaPerSecondCost" })).error ?? "", /better lower/);
 
   // Explanations come from PoB's Calcs tab, for the main skill, enemy side included
   const dps = await call("pob_explain", { stat: "TotalDPS" });
@@ -633,13 +638,28 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     const sm = await call("pob_summary");
     const before = sm.key_stats;
     // A "Load" main skill: what_if gives the mana of the skill that deals the damage
+    // Attacks: PoB's chance to hit by distance, for the skill that deals most of the damage
+    const top = sm.full_dps_skills?.[0];
+    if (top?.group && sm.checks?.some((c) => /m away/.test(c))) {
+      const hc = await call("pob_explain", { stat: "HitChance", group: top.group, active_skill: top.active_skill });
+      assert.ok(hc.formula?.some((l) => /\dm: /.test(l)), `${f}: ${JSON.stringify(hc).slice(0, 300)}`);
+    }
     if (sm.mana_sustain) {
+      assert.ok(sm.mana_sustain.skill, `${f}: ${JSON.stringify(sm.mana_sustain)}`);
       const ex = await call("pob_explain", { stat: "ManaNetPerSecond" });
       assert.ok(typeof ex.value === "number" && ex.formula?.length >= 3, `${f}: ${JSON.stringify(ex).slice(0, 300)}`);
     }
     if (sm.checks?.some((c) => /small part of Full DPS/.test(c)) && sm.mana_sustain) {
       const wm = await call("pob_what_if", { scenarios: [{ label: "same" }] });
       assert.ok(wm.results[0].damage_skill_mana?.skill, `${f}: ${JSON.stringify(wm.results[0]).slice(0, 300)}`);
+      // Mana as an objective: refused on a "Load" main skill, ranked by damage kept once the damage skill is the main one
+      assert.match((await call("pob_suggest_gems", { group: top.group, metric: "ManaNetPerSecond" })).error ?? "", /small part of Full DPS/);
+      const ap = await call("pob_apply", { main_skill: top.group, main_active_skill: top.active_skill });
+      assert.ok(!ap.error && !(ap.changes?.AverageHit?.after === 0), `${f}: ${JSON.stringify(ap.changes?.AverageHit)}`);
+      const mg = await call("pob_suggest_gems", { group: top.group, metric: "ManaNetPerSecond", limit: 5 });
+      assert.ok(!mg.error && mg.mana_note && mg.results.every((r) => r.gain > 0 && r.gain_pct === undefined), `${f}: ${mg.error || JSON.stringify(mg.results).slice(0, 300)}`);
+      for (let i = 1; i < mg.results.length; i++) assert.ok((mg.results[i - 1].damage_change_pct ?? 0) >= (mg.results[i].damage_change_pct ?? 0) - 0.01 || mg.results[i - 1].needs_kills !== mg.results[i].needs_kills);
+      await call("pob_load_build", { file: f });
     }
     const ot = await call("pob_optimize_tree", { remove_points: 2, time_budget_s: 40 });
     assert.ok(!ot.error && ot.after >= ot.before && ot.no_new_violations, `${f}: ${ot.error || JSON.stringify(ot).slice(0, 300)}`);

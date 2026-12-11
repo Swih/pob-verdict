@@ -21,11 +21,29 @@ local function num(v)
 	return math.floor(v * 100 + 0.5) / 100
 end
 local function recalc() build.buildFlag = true; runCallback("OnFrame") end
+-- PoB's calculator, plus what this server derives from its outputs (usable as an objective or a constraint):
+-- ManaNetPerSecond = mana left per second while the main skill is used nonstop
+local function miscCalc()
+	local raw = build.calcsTab:GetMiscCalculator()
+	return function(o, full)
+		local out = raw(o, full)
+		if type(out) == "table" and out.ManaNetPerSecond == nil and (tonumber(out.ManaPerSecondCost) or 0) > 0 then
+			out.ManaNetPerSecond = (tonumber(out.ManaRegenRecovery) or 0) + (tonumber(out.ManaLeechGainRate) or 0) - out.ManaPerSecondCost
+		end
+		return out
+	end
+end
 local function needBuild() if not build or not buildName then error("No build loaded. Call pob_load_build or pob_new_build first.", 0) end end
+-- An attack keeps some outputs (AverageHit…) per weapon only
+local function statOf(output, k)
+	local v = num(output[k])
+	if v == nil and type(output.MainHand) == "table" then v = num(output.MainHand[k]) end
+	return v
+end
 local function key(output)
 	local t = {}
 	for _, k in ipairs(KEY_STATS) do
-		local v = num(output[k])
+		local v = statOf(output, k)
 		if not (OPTIONAL_STATS[k] and v == 0) then t[k] = v end
 	end
 	return t
@@ -184,6 +202,17 @@ end
 local MAIN_SKILL_STATS = { CombinedDPS = true, TotalDPS = true, TotalDot = true, AverageHit = true, Speed = true, CritChance = true,
 	CritMultiplier = true, IgniteDPS = true, BleedDPS = true, PoisonDPS = true, ManaCost = true, ManaPerSecondCost = true }
 local function smallMainSkill(o) return (tonumber(o.FullDPS) or 0) > 0 and (tonumber(o.CombinedDPS) or 0) < 0.25 * o.FullDPS end
+-- The tools raise their objective: refuse a name they cannot raise in a useful way
+local function checkObjective(name, base, what)
+	if type(name) == "string" and name:find("Cost$") then
+		error(string.format("%s '%s' is better lower, and the tools raise their %s: use ManaNetPerSecond (mana left per second while the main skill is used nonstop) to make a skill affordable", what, name, what), 0)
+	end
+	if name == "ManaNetPerSecond" then
+		local m = build.calcsTab.mainOutput
+		if type(m) == "table" and smallMainSkill(m) then error(what .. " ManaNetPerSecond is the main skill's mana, and the main skill is a small part of Full DPS (a \"Load\" skill or a buff): make the skill that deals the damage the main one first (pob_apply main_skill, main_active_skill)", 0) end
+		if type(base[name]) ~= "number" then error("The main skill has no mana cost per second: ManaNetPerSecond does not apply", 0) end
+	end
+end
 local function deltas(before, after)
 	local d = {}
 	-- Without Full DPS in the output (a calc for one skill), the build's own output says whether the main skill is small
@@ -194,7 +223,7 @@ local function deltas(before, after)
 	end
 	local skipMain = small(before) and small(after)
 	for _, k in ipairs(KEY_STATS) do
-		local a, b = num(before[k]) or 0, num(after[k]) or 0
+		local a, b = statOf(before, k) or 0, statOf(after, k) or 0
 		if a ~= b and not (skipMain and MAIN_SKILL_STATS[k]) then
 			-- Resistances and chances are already percentages: their diff is in points, a % of them would mislead
 			local points = k:find("Resist$") or k:find("Chance$")
@@ -489,8 +518,11 @@ local function enemyInfo()
 		if type(k) == "string" and val == true and k:find("^conditionEnemy") then conditions[#conditions + 1] = k:sub(15) end
 	end
 	table.sort(conditions)
+	-- Evade chance is computed against the enemy's accuracy, which changes with its type and level
+	local env = build.calcsTab.mainEnv
+	local okA, acc = pcall(function() return round(calcLib.val(env.enemyDB, "Accuracy")) end)
 	return {
-		type = v("enemyIsBoss"), level = v("enemyLevel"),
+		type = v("enemyIsBoss"), level = v("enemyLevel"), accuracy = okA and acc or nil,
 		-- No value: PoB's default for that enemy, 0 for a map monster
 		resist = { fire = v("enemyFireResist") or 0, cold = v("enemyColdResist") or 0, lightning = v("enemyLightningResist") or 0, chaos = v("enemyChaosResist") or 0 },
 		armour = v("enemyArmour"), evasion = v("enemyEvasion"), conditions = #conditions > 0 and conditions or nil,
@@ -734,7 +766,7 @@ local function assumptionChecks(o, enemy)
 	for _, e in ipairs({ { "conditionShockEffect", "shock" }, { "conditionEnemyChilledEffect", "chill" }, { "conditionScorchedEffect", "scorch" }, { "conditionBrittleEffect", "brittle" }, { "conditionSapEffect", "sap" } }) do
 		local v = input[e[1]]
 		if type(v) == "number" and (o[metric] or 0) ~= 0 then
-			local okD, dOut = pcall(withTemp, { [e[1]] = "default" }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS") end)
+			local okD, dOut = pcall(withTemp, { [e[1]] = "default" }, nil, function() return miscCalc()({}, metric == "FullDPS") end)
 			local d = okD and type(dOut) == "table" and dOut[metric]
 			-- PoB shows the shock it computes as CurrentShock
 			local own = okD and type(dOut) == "table" and e[2] == "shock" and num(dOut.CurrentShock) or nil
@@ -945,6 +977,8 @@ function M.selfcheck()
 			-- Blind chance is the BlindChance modifier (summary checks a config that blinds the enemy against it)
 			local ok, list = pcall(function() return modLib.parseMod("25% chance to Blind Enemies on hit") end)
 			need(ok and type(list) == "table" and list[1] and list[1].name == "BlindChance", "modifier BlindChance")
+			local okE, acc = pcall(function() return calcLib.val(build.calcsTab.mainEnv.enemyDB, "Accuracy") end)
+			need(okE and type(acc) == "number" and acc > 0, "enemyDB Accuracy (enemy info: evade chance depends on it)")
 			local okB, vd = pcall(findVar, "enemyIsBoss")
 			need(okB and vd and configValue(vd) ~= nil, "config enemyIsBoss (supports that need kills against a boss)")
 			need(type(SkillType) == "table" and SkillType.HasUsageCondition ~= nil, "SkillType.HasUsageCondition (supports that limit use)")
@@ -989,7 +1023,7 @@ function M.selfcheck()
 		need(okItem and item and type(item.UpdateRunes) == "function", "Item:UpdateRunes")
 		need(type(build.itemsTab.sockets) == "table", "itemsTab.sockets (jewel sockets)")
 		if build.calcsTab and build.calcsTab.GetMiscCalculator then
-			local calcFunc = build.calcsTab:GetMiscCalculator()
+			local calcFunc = miscCalc()
 			need(type(calcFunc) == "function" and pcall(calcFunc, {}), "misc calculator call")
 		end
 	end
@@ -1139,7 +1173,7 @@ function M.summary()
 	if customText:find("%S") then
 		local metric = (o.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS"
 		local function valueWith(text)
-			local okW, v = pcall(withTemp, { customMods = text }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS")[metric] end)
+			local okW, v = pcall(withTemp, { customMods = text }, nil, function() return miscCalc()({}, metric == "FullDPS")[metric] end)
 			return okW and type(v) == "number" and v or nil
 		end
 		local without = valueWith("")
@@ -1169,7 +1203,7 @@ function M.summary()
 			local metric = (o.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS"
 			local at = {}
 			for _, m in ipairs({ 4, 6, 8, 10 }) do
-				local okW, v = pcall(withTemp, { enemyDistance = m * 10 }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS")[metric] end)
+				local okW, v = pcall(withTemp, { enemyDistance = m * 10 }, nil, function() return miscCalc()({}, metric == "FullDPS")[metric] end)
 				if okW and type(v) == "number" and (o[metric] or 0) ~= 0 then at[#at + 1] = string.format("%d m %+.1f%%", m, (v - o[metric]) / math.abs(o[metric]) * 100) end
 			end
 			if #at > 0 then checks[i] = c .. " " .. metric .. " at other distances: " .. table.concat(at, ", ") .. "." end
@@ -1197,12 +1231,18 @@ function M.summary()
 		end
 	end
 	return {
-		enemy = enemy, mana_sustain = manaSustain((damageSkillOutput(o))), checks = #checks > 0 and checks or nil, full_dps_skills = fullSkills,
+		enemy = enemy, mana_sustain = (function()
+			-- For the skill that deals the damage, named (the main skill can be a "Load" or a buff)
+			local dOut, dLabel = damageSkillOutput(o)
+			local ms = manaSustain(dOut)
+			if ms then ms.skill = dLabel end
+			return ms
+		end)(), checks = #checks > 0 and checks or nil, full_dps_skills = fullSkills,
 		passive_points = okPts and points or nil,
 		name = buildName, class = build.spec.curClassName, ascendancy = build.spec.curAscendClassName,
 		level = build.characterLevel, main_skill = mainSkillInfo(),
 		key_stats = key(o), sidebar = sidebar, warnings = warnings, config = config,
-		note = "key_stats are raw PoB outputs for the main skill; 'sidebar' is exactly what PoB shows the player. 'enemy' is what DPS is computed against (conditions: states the config puts on it); 'config' lists only the options changed from PoB's defaults (charges, buffs, enemy state). DPS depends heavily on both. 'mana_sustain' says whether the main skill can be cast nonstop. 'checks' lists assumptions to question before trusting the DPS. " ..
+		note = "key_stats are raw PoB outputs for the main skill; 'sidebar' is exactly what PoB shows the player. 'enemy' is what DPS is computed against (conditions: states the config puts on it); 'config' lists only the options changed from PoB's defaults (charges, buffs, enemy state). DPS depends heavily on both. 'mana_sustain' says whether the skill that deals the damage (named in it) can be used nonstop. 'checks' lists assumptions to question before trusting the DPS. " ..
 			"full_dps_skills: the skills Full DPS adds up, with their share, group and active_skill (for pob_explain). passive_points counts every quest point as earned.",
 	}
 end
@@ -1377,7 +1417,7 @@ function M.what_if(a)
 	needBuild()
 	return withTemp(a.config, nil, function()
 		-- The base is recomputed under this call's config (GetMiscCalculator's second value is the stored build output)
-		local calcFunc = build.calcsTab:GetMiscCalculator()
+		local calcFunc = miscCalc()
 		if a.full_dps == nil then a.full_dps = ((build.calcsTab.mainOutput or {}).FullDPS or 0) > 0 end
 		local base = calcFunc({}, a.full_dps)
 		-- 'why' describes the skill dealing most of Full DPS (the main skill can be a small part of it)
@@ -1439,7 +1479,7 @@ function M.what_if(a)
 						-- A config change needs a calculator built with it; gems, items and passives are read from the build by any calculator
 						out = withTemp(sc.config, sc.gems, function()
 							local function run()
-								local cf = hasKeys(sc.config) and build.calcsTab:GetMiscCalculator() or calcFunc
+								local cf = hasKeys(sc.config) and miscCalc() or calcFunc
 								local r = cf(o, a.full_dps)
 								if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
 								if dmgSrc then dmgOut = calcAsSkill(dmgSrc, cf, o) end
@@ -1608,10 +1648,11 @@ function M.suggest_nodes(a)
 end
 suggestNodes = function(a)
 	local metric, maxCost, limit = a.metric or "CombinedDPS", a.max_cost or 5, a.limit or 10
-	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local calcFunc = miscCalc()
 	local full = metric == "FullDPS"
 	local base = calcFunc({}, full)
 	local b0 = base[metric]
+	checkObjective(metric, base, "metric")
 	if type(b0) ~= "number" then error("Unknown or empty metric '" .. metric .. "'. Try CombinedDPS, FullDPS, Life, EnergyShield, TotalEHP, Mana, Spirit, Armour, Evasion", 0) end
 	local t0, budget, cands = os.clock(), a.time_budget_s or 20, {}
 	for _, node in pairs(build.spec.nodes) do
@@ -1652,7 +1693,7 @@ suggestNodes = function(a)
 	local offBase
 	if offCfg then
 		withTemp(offCfg, nil, function()
-			local cf = build.calcsTab:GetMiscCalculator()
+			local cf = miscCalc()
 			local nb0 = cf({}, full)[metric] or 0
 			offBase = nb0
 			for _, r in ipairs(shown) do
@@ -1665,7 +1706,7 @@ suggestNodes = function(a)
 	local out, ascOut = {}, {}
 	for _, r in ipairs(shown) do
 		local nb = nodeBrief(r.node)
-		nb.gain = num(r.gain); nb.gain_pct = b0 ~= 0 and num(r.gain / math.abs(b0) * 100) or nil; nb.gain_per_point = num(r.gain / r.cost)
+		nb.gain = num(r.gain); nb.gain_pct = b0 ~= 0 and metric ~= "ManaNetPerSecond" and num(r.gain / math.abs(b0) * 100) or nil; nb.gain_per_point = num(r.gain / r.cost)
 		nb.target_gain = r.target and num(r.target) or nil
 		nb.gain_without_enemy_conditions = r.off and num(r.off) or nil
 		nb.gain_pct_without_enemy_conditions = r.off and offBase and offBase ~= 0 and num(r.off / math.abs(offBase) * 100) or nil
@@ -1788,7 +1829,7 @@ end
 
 -- Shared by the gear tools: one objective, one set of constraints, one calculator for every option.
 local function gearContext(a)
-	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local calcFunc = miscCalc()
 	local base0 = calcFunc({}, true)
 	-- A build that uses Full DPS reports it in every comparison, whatever the objective
 	local fullBuild = (base0.FullDPS or 0) > 0
@@ -1796,6 +1837,7 @@ local function gearContext(a)
 	local useFull = objective == "FullDPS"
 	local base = useFull and base0 or calcFunc({}, false)
 	local b0 = base[objective]
+	checkObjective(objective, base, "objective")
 	if type(b0) ~= "number" then error("Unknown objective '" .. objective .. "'", 0) end
 	local c = a.constraints or {}
 	-- A minimum on a name PoB does not output would hold for any plan: refuse it
@@ -1822,7 +1864,7 @@ local function gearContext(a)
 	function ctx.result(out, full)
 		local v = violations(out, c)
 		local newOnes = ctx.markAlready(v)
-		return { objective_value = num(out[objective]), objective_gain_pct = b0 ~= 0 and num((out[objective] - b0) / math.abs(b0) * 100) or nil,
+		return { objective_value = num(out[objective]), objective_gain_pct = b0 ~= 0 and objective ~= "ManaNetPerSecond" and num((out[objective] - b0) / math.abs(b0) * 100) or nil,
 			ok = newOnes == 0, violations = #v > 0 and v or nil, changes = deltas(full and base0 or base, out) }
 	end
 	function ctx.evaluate(equips)
@@ -2495,7 +2537,7 @@ function M.rank_mods(a)
 				rows[#rows + 1] = {
 					id = g.id, type = g.mod.type, text = table.concat(lines, " / "), possible_rolls = table.concat(g.mod, " / "),
 					tier_level = g.mod.level, tiers = g.tiers, gain = num((out[ctx.objective] or 0) - b0),
-					gain_pct = b0 ~= 0 and num(((out[ctx.objective] or 0) - b0) / math.abs(b0) * 100) or nil, changes = deltas(base, out),
+					gain_pct = b0 ~= 0 and ctx.objective ~= "ManaNetPerSecond" and num(((out[ctx.objective] or 0) - b0) / math.abs(b0) * 100) or nil, changes = deltas(base, out),
 					replaces = #replaced > 0 and table.concat(replaced, " / ") or nil,
 					no_free_affix = full or nil, tie = (out[tieStat] or 0) - (base[tieStat] or 0),
 				}
@@ -2575,7 +2617,7 @@ function M.rank_mods(a)
 					r.instead_of_weakest = { drops = w.text,
 						objective_change_if_dropped_pct = b0 ~= 0 and num(-w.loss / math.abs(b0) * 100) or nil,
 						[second and (second .. "_change_if_dropped_pct") or "_"] = second and b2 ~= 0 and num(-w.loss2 / math.abs(b2) * 100) or nil,
-						gain = num(gain), gain_pct = b0 ~= 0 and num(gain / math.abs(b0) * 100) or nil, changes = deltas(base2, o),
+						gain = num(gain), gain_pct = b0 ~= 0 and ctx.objective ~= "ManaNetPerSecond" and num(gain / math.abs(b0) * 100) or nil,
 						breaks = #w.breaks > 0 and w.breaks or nil }
 				end
 			end
@@ -2808,7 +2850,7 @@ function M.optimize_tree(a)
 		local function near(x, y, b) return math.abs(x - y) <= 1e-6 * math.max(1, math.abs(b)) end
 		local offCfg, offList = enemyConditionsOff()
 		local function offValue()
-			return withTemp(offCfg, nil, function() return build.calcsTab:GetMiscCalculator()({}, useFull)[objective] or 0 end)
+			return withTemp(offCfg, nil, function() return miscCalc()({}, useFull)[objective] or 0 end)
 		end
 		local offBefore = offCfg and offValue()
 
@@ -2845,7 +2887,7 @@ function M.optimize_tree(a)
 		local first = true
 		local stopped = {}
 		while freed < removeN and timeLeft() do
-			local calc = build.calcsTab:GetMiscCalculator()
+			local calc = miscCalc()
 			local base = calc({}, useFull2)
 			local b, b2 = base[objective] or 0, secondary and base[secondary] or 0
 			local function lossOf(node)
@@ -2921,7 +2963,7 @@ function M.optimize_tree(a)
 			return true
 		end
 		while used < points and timeLeft() do
-			local calc = build.calcsTab:GetMiscCalculator()
+			local calc = miscCalc()
 			local base = calc({}, useFull2)
 			local b, b2 = base[objective] or 0, secondary and base[secondary] or 0
 			local function gainOf(node)
@@ -3001,7 +3043,7 @@ function M.optimize_tree(a)
 		if removeN > 0 then
 			for _ = 1, 4 do
 				if not timeLeft() then break end
-				local calc = build.calcsTab:GetMiscCalculator()
+				local calc = miscCalc()
 				local base = calc({}, useFull2)
 				local b = base[objective] or 0
 				-- Leaf losses and neighbour gains are ranked (screened when that is cheaper); each swap is then computed exactly
@@ -3058,7 +3100,7 @@ function M.optimize_tree(a)
 			end
 		end
 
-		local calc = build.calcsTab:GetMiscCalculator()
+		local calc = miscCalc()
 		local reportFull = useFull2 or ctx.fullBuild
 		local out = calc({}, reportFull)
 		local reportBase = reportFull and ctx.baseFull or ctx.base
@@ -3125,7 +3167,7 @@ function M.optimize_tree(a)
 		return {
 			depends_on_config = #dependsOn > 0 and dependsOn or nil,
 			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
-			gain_pct = ctx.b0 ~= 0 and num(gain / math.abs(ctx.b0) * 100) or nil,
+			gain_pct = ctx.b0 ~= 0 and objective ~= "ManaNetPerSecond" and num(gain / math.abs(ctx.b0) * 100) or nil,
 			points_freed = freed, points_spent = used + allocCost, polish_swaps = swaps > 0 and swaps or nil, points_unspent = math.max(0, points - used), net_removed = #netRemove, net_added = #netAdd,
 			allocated = #forced > 0 and forced or nil, allocate_cost = allocCost > 0 and allocCost or nil, over_budget = points < 0 and -points or nil,
 			remove = netRemove, add = netAdd, plan_id = treePlanSeq, constraints_ok = #v == 0, no_new_violations = not worse(out), violations = #v > 0 and v or nil, changes = deltas(reportBase, out),
@@ -3304,7 +3346,10 @@ explain = function(a)
 	end
 	bkKeys[stat] = true
 	-- PoB's chance to hit table (by distance) is under the accuracy part
-	if stat == "HitChance" then bkKeys.AccuracyHitChance = true end
+	if stat == "HitChance" then
+		bkKeys.AccuracyHitChance = true
+		if type(out.Accuracy) == "number" then formula[#formula + 1] = string.format("Accuracy: %g (pob_explain Accuracy for its modifiers)", out.Accuracy) end
+	end
 	for k in pairs(bkKeys) do
 		local ns, name = k:match("^(%a+)%.(%a+)$")
 		local bd = ns and actor.breakdown[ns] and actor.breakdown[ns][name] or actor.breakdown[k]
@@ -3616,7 +3661,7 @@ function M.suggest_gems(a)
 		for k, gem in ipairs(grp.gemList or {}) do if gemName(gem) == name then return k end end
 	end
 	return withTemp(a.config, nil, function()
-		local calcFunc = build.calcsTab:GetMiscCalculator()
+		local calcFunc = miscCalc()
 		local base0 = calcFunc({}, true)
 		local metric, metricNote = a.metric, nil
 		if not metric then
@@ -3638,6 +3683,7 @@ function M.suggest_gems(a)
 		local useFull = metric == "FullDPS"
 		local base = useFull and base0 or calcFunc({}, false)
 		local b0 = base[metric]
+		checkObjective(metric, base, "metric")
 		if type(b0) ~= "number" then error("Unknown or empty metric '" .. metric .. "'", 0) end
 		local inGroup, usedElsewhere = {}, {}
 		for _, gem in ipairs(g.gemList) do inGroup[gemName(gem)] = true end
@@ -3673,20 +3719,34 @@ function M.suggest_gems(a)
 			if os.clock() - t0 > budget then break end
 			local out = withGem(gd, function() return calcFunc({}, useFull, fast) end)
 			evaluated = evaluated + 1
-			if out and type(out[metric]) == "number" then ranked[#ranked + 1] = { gd = gd, gain = out[metric] - fb0 } end
+			if out and type(out[metric]) == "number" then ranked[#ranked + 1] = { gd = gd, gain = out[metric] - fb0, dps = out.CombinedDPS or 0 } end
 		end
-		table.sort(ranked, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.gd.name < y.gd.name end)
+		-- Mana: the supports that make the skill affordable, the one that costs least damage first
+		-- (a cooldown support saves all the mana by barely using the skill)
+		local forMana = metric == "ManaNetPerSecond"
+		local function better(x, y)
+			if forMana then
+				local px, py = x.gain > 1e-6, y.gain > 1e-6
+				if px ~= py then return px end
+				if math.abs(x.dps - y.dps) > 1e-6 then return x.dps > y.dps end
+			end
+			if x.gain ~= y.gain then return x.gain > y.gain end
+			return (x.gd and x.gd.name or x.name) < (y.gd and y.gd.name or y.name)
+		end
+		table.sort(ranked, better)
 		for i = 1, math.min((a.limit or 10) + 5, #ranked) do
 			local gd = ranked[i].gd
 			local out, inst = withGem(gd, function() return calcFunc({}, useFull) end)
 			if out and type(out[metric]) == "number" then
 				local ms = mainSkillMana(out)
 				rows[#rows + 1] = {
-					name = gd.name, gain = num(out[metric] - b0), gain_pct = b0 ~= 0 and num((out[metric] - b0) / math.abs(b0) * 100) or nil,
+					name = gd.name, gain = num(out[metric] - b0), gain_pct = b0 ~= 0 and metric ~= "ManaNetPerSecond" and num((out[metric] - b0) / math.abs(b0) * 100) or nil,
 					lineage = gd.grantedEffect.isLineage or nil, used_in_another_group = usedElsewhere[gd.name] or nil,
 					level = inst.level ~= 1 and inst.level or nil, changes = deltas(base, out), seconds_of_casting = ms and ms.seconds_of_casting or nil, gd = gd,
 					needs = gemNeeds(gd.grantedEffect), description = type(gd.grantedEffect.description) == "string" and gd.grantedEffect.description or nil,
 					needs_kills = needsKills(gd.grantedEffect) or nil, limited_use = limitedUse(gd.grantedEffect) or nil,
+					dps = out.CombinedDPS or 0,
+					damage_change_pct = forMana and (base.CombinedDPS or 0) ~= 0 and num(((out.CombinedDPS or 0) - base.CombinedDPS) / math.abs(base.CombinedDPS) * 100) or nil,
 				}
 			end
 		end
@@ -3720,8 +3780,7 @@ function M.suggest_gems(a)
 		local killNames = {}
 		table.sort(rows, function(x, y)
 			if vsBoss and (x.needs_kills or false) ~= (y.needs_kills or false) then return not x.needs_kills end
-			if x.gain ~= y.gain then return x.gain > y.gain end
-			return x.name < y.name
+			return better(x, y)
 		end)
 		for _, r in ipairs(rows) do if r.needs_kills then killNames[#killNames + 1] = r.name end end
 		-- A support worth nothing frees its socket: the best pair is the top gem added plus another in its place
@@ -3752,14 +3811,14 @@ function M.suggest_gems(a)
 				end
 				if combo and combo.value <= b0 then combo = nil end
 				if combo then
-					combo.gain_pct = b0 ~= 0 and num((combo.value - b0) / math.abs(b0) * 100) or nil
+					combo.gain_pct = b0 ~= 0 and metric ~= "ManaNetPerSecond" and num((combo.value - b0) / math.abs(b0) * 100) or nil
 					combo.value = num(combo.value)
 				end
 			end
 		end
 		build.skillsTab:ProcessSocketGroup(g)
 		for _, t in ipairs(also) do build.skillsTab:ProcessSocketGroup(t.g) end
-		for _, r in ipairs(rows) do r.gd = nil end
+		for _, r in ipairs(rows) do r.gd = nil; r.dps = nil end
 		for _, c in ipairs(current) do c.index = nil end
 		local out = {}
 		for i = 1, math.min(a.limit or 10, #rows) do out[i] = rows[i] end
@@ -3767,6 +3826,7 @@ function M.suggest_gems(a)
 			group = gi, mode = replaceIdx and ("replace " .. gemName(g.gemList[replaceIdx])) or "add a support", metric = metric, base = num(b0), enemy = enemyInfo(),
 			candidates = #cands, evaluated = evaluated, results = out, current_supports = current, best_with_useless_support_replaced = combo,
 			no_gain = noGain > 0 and noGain or nil, metric_note = metricNote,
+			mana_note = forMana and "Ranked by damage kept among the supports that raise ManaNetPerSecond (gain is mana per second); damage_change_pct is the main skill's damage. A support with a cooldown saves mana by using the skill rarely." or nil,
 			group_full = (not replaceIdx and supports >= 5) and string.format("Group %d already holds %d supports, the most a skill gem can have: an added support needs a socket it does not have. Use replace, or read best_with_useless_support_replaced.", gi, supports) or nil,
 			config_note = (function()
 				local t = {}
@@ -3806,7 +3866,7 @@ end
 
 -- Compare the loaded build with another one: stats, passives, items, skills, config.
 local function snapshot()
-	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local calcFunc = miscCalc()
 	local full = calcFunc({}, true)
 	local nodes = {}
 	for id, node in pairs(build.spec.allocNodes or {}) do
@@ -3893,7 +3953,7 @@ function M.compare_builds(a)
 	end
 	-- What each of the other build's items is worth in the current build (same calculator, same config)
 	local metric = (A.stats.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS"
-	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local calcFunc = miscCalc()
 	local base = calcFunc({}, metric == "FullDPS")
 	local items, slots = {}, {}
 	for s in pairs(A.items) do slots[s] = true end
