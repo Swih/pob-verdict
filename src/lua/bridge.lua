@@ -918,6 +918,9 @@ function M.selfcheck()
 			local okI, il = pcall(function() return modLib.parseMod("Critical Hits Ignore Enemy Monster Lightning Resistance") end)
 			local im = okI and type(il) == "table" and il[1]
 			need(im and im.name == "IgnoreLightningResistance" and im[1] and im[1].type == "Condition" and im[1].var == "CriticalStrike", "modifier IgnoreLightningResistance on critical hits")
+			-- rank_mods: catalyst quality read from the item text
+			local okQ, q = pcall(function() return newItem("Rarity: RARE\nTest Ring\nRuby Ring\nQuality (Life Modifiers): 20%\n+50 to maximum Life") end)
+			need(okQ and q and q.catalystQuality == 20 and q.catalyst ~= nil, "item.catalyst / catalystQuality")
 		end
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
 		need(build.spec and type(build.spec.CreateUndoState) == "function" and type(build.spec.RestoreUndoState) == "function", "spec:CreateUndoState/RestoreUndoState")
@@ -1165,6 +1168,8 @@ local function groupWeaponSet(g)
 		local ok, set = pcall(st.GetSocketGroupWeaponSet, st, g)
 		if ok then return set end
 	end
+	-- A skill granted by an item in a swap slot (Weapon 1 Swap) is on weapon set 2
+	if type(g.slot) == "string" and g.slot:match("Swap$") then return 2 end
 	return build.itemsTab.activeItemSet and build.itemsTab.activeItemSet.useSecondWeaponSet and 2 or 1
 end
 local function swapNote(slots)
@@ -2476,6 +2481,10 @@ function M.rank_mods(a)
 		return {
 			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base" or ("current item: " .. tostring(cur.title or cur.name)),
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
+			-- PoB raises the affixes that carry the catalyst's tag by its quality: the gains include it, the texts do not
+			catalyst = (not onEmpty and (cur.catalystQuality or 0) > 0 and startRaw:match("Quality %(([%a%s]+) Modifiers%)")) and string.format(
+				"This item has %d%% quality on %s modifiers (a catalyst): affixes with that tag are %d%% stronger than their text shows, and the gains include it.",
+				cur.catalystQuality, startRaw:match("Quality %(([%a%s]+) Modifiers%)"), cur.catalystQuality) or nil,
 			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = #unknown > 0 and unknown or nil,
 				affixes = (function() local t = {} for _, x in ipairs(present) do t[#t + 1] = x.kind .. " " .. x.id .. ": " .. x.text .. (x.merged and " (part of a shared line)" or "") .. ((x.loose or x.outside) and " (value outside this base's tiers: corrupted, older or edited item)" or "") end return #t > 0 and t or nil end)() } or nil,
 			too_many_affixes = tooMany,
