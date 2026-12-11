@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.10.0";
+const VERSION = "0.10.1";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -193,6 +193,7 @@ tool("pob_apply", {
     deallocate: z.array(z.number().int()).optional(),
     add_skill: z.string().optional().describe("Skill group in PoB paste format, e.g. 'Fireball 20/0  1' (one gem per line: Name level/quality  count)"),
     main_skill: z.number().int().min(1).optional().describe("Index from pob_get_skills"),
+    main_active_skill: z.number().int().min(1).optional().describe("When the main group's gem grants several skills (pob_get_skills active_skills), which one is the main skill (1-based)"),
     level: z.number().int().min(1).max(100).optional(),
     gems: z.array(gemChange).max(20).optional(),
     config: configMap.optional(),

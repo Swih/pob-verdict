@@ -1,7 +1,7 @@
 {
   "name": "pob-verdict",
   "displayName": "PoB Verdict",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Min-max Path of Exile 2 builds with the Path of Building you already use: real PoB numbers, gear and respec decisions under your constraints, and why each number is what it is.",
   "author": {
     "name": "Swih",

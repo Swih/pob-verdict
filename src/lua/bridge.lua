@@ -998,6 +998,15 @@ function M.apply(a)
 		if not build.skillsTab.socketGroupList[a.main_skill] then error("No skill group #" .. a.main_skill, 0) end
 		build.mainSocketGroup = a.main_skill; done[#done + 1] = "main skill = group " .. a.main_skill
 	end
+	if a.main_active_skill then
+		-- A gem can grant several skills (Load Shockburst Rounds / Shockburst Rounds): which one is shown
+		recalc()
+		local g = build.skillsTab.socketGroupList[build.mainSocketGroup]
+		local names = activeSkillNames(g)
+		if not names[a.main_active_skill] then error("Skill group " .. build.mainSocketGroup .. " has " .. #names .. " active skill(s): " .. table.concat(names, ", "), 0) end
+		g.mainActiveSkill = a.main_active_skill
+		done[#done + 1] = "main active skill = " .. names[a.main_active_skill]
+	end
 	recalc()
 	local after = build.calcsTab.mainOutput
 	local w = {}
@@ -1915,12 +1924,14 @@ local function calcsEnvFor(index, activeIndex)
 	ct.input.skill_number = index
 	g.mainActiveSkillCalcs = activeIndex or g.mainActiveSkill
 	for _, gem in ipairs(g.gemList or {}) do
-		saved.gems[gem] = { gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs }
+		saved.gems[gem] = { gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs, gem.statSetCalcs }
 		gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs = gem.skillPart, gem.skillStageCount, gem.skillMineCount
+		-- The Calcs tab keeps its own stat set choice (Projectile / Pulse…): use the one the build counts
+		if gem.statSet then gem.statSetCalcs = copyTable(gem.statSet) end
 	end
 	local ok, env = pcall(ct.calcs.buildOutput, build, "CALCS")
 	ct.input.skill_number, g.mainActiveSkillCalcs = saved.num, saved.active
-	for gem, v in pairs(saved.gems) do gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs = v[1], v[2], v[3] end
+	for gem, v in pairs(saved.gems) do gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs, gem.statSetCalcs = v[1], v[2], v[3], v[4] end
 	if not ok then error(env, 0) end
 	return env
 end
