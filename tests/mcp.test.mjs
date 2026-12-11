@@ -644,6 +644,11 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
       const hc = await call("pob_explain", { stat: "HitChance", group: top.group, active_skill: top.active_skill });
       assert.ok(hc.formula?.some((l) => /\dm: /.test(l)), `${f}: ${JSON.stringify(hc).slice(0, 300)}`);
     }
+    if (top?.group) {
+      // A cost multiplier names the supports behind it
+      const mc = await call("pob_explain", { stat: "ManaCost", group: top.group, active_skill: top.active_skill });
+      if (mc.formula?.some((l) => /cost multiplier/.test(l) && !/x 1\.0000/.test(l))) assert.ok(mc.cost_multiplier_sources?.length > 0, `${f}: ${JSON.stringify(mc).slice(0, 300)}`);
+    }
     if (sm.mana_sustain) {
       assert.ok(sm.mana_sustain.skill, `${f}: ${JSON.stringify(sm.mana_sustain)}`);
       const ex = await call("pob_explain", { stat: "ManaNetPerSecond" });

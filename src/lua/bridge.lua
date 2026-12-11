@@ -977,6 +977,8 @@ function M.selfcheck()
 			-- Blind chance is the BlindChance modifier (summary checks a config that blinds the enemy against it)
 			local ok, list = pcall(function() return modLib.parseMod("25% chance to Blind Enemies on hit") end)
 			need(ok and type(list) == "table" and list[1] and list[1].name == "BlindChance", "modifier BlindChance")
+			-- explain *Cost names the supports behind the cost multiplier (PoB lists its modifier among the high-precision ones)
+			need(type(data) == "table" and type(data.highPrecisionMods) == "table" and data.highPrecisionMods.SupportManaMultiplier ~= nil, "modifier SupportManaMultiplier (cost multiplier of supports)")
 			local okE, acc = pcall(function() return calcLib.val(build.calcsTab.mainEnv.enemyDB, "Accuracy") end)
 			need(okE and type(acc) == "number" and acc > 0, "enemyDB Accuracy (enemy info: evade chance depends on it)")
 			local okB, vd = pcall(findVar, "enemyIsBoss")
@@ -3346,6 +3348,20 @@ explain = function(a)
 	end
 	bkKeys[stat] = true
 	-- PoB's chance to hit table (by distance) is under the accuracy part
+	-- The cost multiplier comes from support gems: name them
+	local costSources
+	if stat:find("Cost$") and actor.mainSkill and actor.mainSkill.skillModList then
+		local ok, list = pcall(actor.mainSkill.skillModList.Tabulate, actor.mainSkill.skillModList, "MORE", actor.mainSkill.skillCfg, "SupportManaMultiplier")
+		if ok and type(list) == "table" then
+			for _, e in ipairs(list) do
+				local okN, kind, name = pcall(modSourceName, e.mod)
+				if (e.value or 0) ~= 0 then
+					costSources = costSources or {}
+					costSources[#costSources + 1] = string.format("%s: %+g%% more cost", okN and tostring(name or kind) or tostring(e.mod.source), e.value)
+				end
+			end
+		end
+	end
 	if stat == "HitChance" then
 		bkKeys.AccuracyHitChance = true
 		if type(out.Accuracy) == "number" then formula[#formula + 1] = string.format("Accuracy: %g (pob_explain Accuracy for its modifiers)", out.Accuracy) end
@@ -3531,7 +3547,7 @@ explain = function(a)
 		other_active_skills = (function() local g = build.skillsTab.socketGroupList[group]; local n = activeSkillNames(g); return #n > 1 and n or nil end)(),
 		related_outputs = related, effective_multipliers = effective,
 		enemy = (effective or steps) and enemyInfo() or nil, config = hasKeys(gearConfig(a)) and gearConfig(a) or nil,
-		formula = #formula > 0 and formula or nil, steps = steps, tables = #tables > 0 and tables or nil,
+		formula = #formula > 0 and formula or nil, cost_multiplier_sources = costSources, steps = steps, tables = #tables > 0 and tables or nil,
 		modifier_totals = totalList, modifiers = shown, modifiers_total = #mods,
 		note = (modOnly and "Not a PoB output: the modifiers with this name that apply to the main skill, with their totals. " or "") ..
 			(seeAlso and "PoB's Calcs tab shows this stat through see_also: explain one of those for the full formula. " or "") ..
