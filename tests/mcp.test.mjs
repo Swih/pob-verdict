@@ -63,6 +63,8 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   const nb = await call("pob_new_build", { class: "Sorceress", level: 90, name: "test" });
   assert.equal(nb.class, "Sorceress");
   assert.ok(nb.key_stats.Life > 1000);
+  // Level 90 with no gear: every elemental resistance is under its cap, and the summary says so
+  assert.ok((await call("pob_summary")).checks?.some((c) => /under their cap: fire/.test(c)));
 
   const ap = await call("pob_apply", {
     add_skill: "Fireball 20/0  1", main_skill: 1,
@@ -304,11 +306,15 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
 
   const ru = await call("pob_rank_uniques", { slot: "Weapon 1", limit: 3 });
   assert.ok(!ru.error, ru.error);
-  assert.ok(ru.candidates > 10 && ru.evaluated === ru.candidates, JSON.stringify(ru).slice(0, 300));
+  assert.ok(ru.candidates >= 3 && ru.evaluated === ru.candidates, JSON.stringify(ru).slice(0, 300));
   const top = ru.best_that_keep_constraints[0];
   assert.ok(top.objective_value > ru.base_value);
   assert.match(ru.verdict, new RegExp(`Best unique that keeps your constraints: ${top.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
   assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats, "rank_uniques must not change the build");
+  // A wand build gets wands; any_weapon_type ranks the other weapons too
+  assert.match(ru.note, /Only Wands are ranked/);
+  const ruAny = await call("pob_rank_uniques", { slot: "Weapon 1", limit: 1, any_weapon_type: true, time_budget_s: 30 });
+  assert.ok(ruAny.candidates > ru.candidates, `${ruAny.candidates} vs ${ru.candidates}`);
 
   const rm = await call("pob_rank_mods", { slot: "Weapon 1", limit: 4 });
   assert.ok(!rm.error, rm.error);
@@ -327,6 +333,13 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.match((await call("pob_craft_item", { base: "Not A Base", mods: ["life"] })).error, /Unknown base type/);
   assert.match((await call("pob_craft_item", { base: "Withered Wand", mods: [ids[0], ids[0]] })).error, /same group/);
   assert.match((await call("pob_craft_item", { base: "Withered Wand", mods: ["to Strength and Dexterity and teleport"] })).error, /No affix matching/);
+  // Any tier by its id: a lower one gives the minimum of a trade search
+  const topId = ids.find((id) => /[2-9]$/.test(id));
+  const lowId = topId.replace(/\d+$/, "1");
+  const low = await call("pob_craft_item", { base: "Withered Wand", mods: [lowId] });
+  assert.ok(!low.error, low.error);
+  assert.equal([...low.prefixes, ...low.suffixes][0].id, lowId);
+  assert.ok([...low.prefixes, ...low.suffixes][0].tier_level < [...crafted.prefixes, ...crafted.suffixes].find((m) => m.id === topId).tier_level, JSON.stringify([low, crafted]));
 
   const cg = await call("pob_compare_gear", { candidates: [
     { label: "crafted", item_text: crafted.item_text },
@@ -473,8 +486,15 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     assert.ok(sk.groups.length > 0);
     const it = await call("pob_get_items");
     assert.ok(it.items.length > 0);
-    const sug = await call("pob_suggest_nodes", { metric: "Life", max_cost: 3, limit: 3 });
+    const sug = await call("pob_suggest_nodes", { metric: "Life", max_cost: 3, limit: 3, include_ascendancy: true });
     assert.ok(!sug.error, sug.error);
+    assert.ok(Array.isArray(sug.ascendancy?.results) && sug.results.every((r) => !r.ascendancy), `${f}: ascendancy nodes are ranked apart`);
+    // The skill that deals the damage can be explained, attacks included
+    for (const fs of (s.full_dps_skills || []).slice(0, 2)) {
+      if (!fs.group) continue;
+      const ex = await call("pob_explain", { stat: "AverageDamage", group: fs.group, active_skill: fs.active_skill, limit: 3 });
+      assert.ok(!ex.error && ex.value > 0, `${f}: explain ${fs.label}: ${ex.error}`);
+    }
     // Re-wearing an equipped item must give exactly the base value (no stale cache), Full DPS included
     const worn = it.items.find((i) => /^Ring/.test(i.slot)) || it.items[0];
     const cg = await call("pob_compare_gear", { candidates: [{ label: "same", item_text: worn.text, slot: worn.slot }], constraints: { res_cap: false } });

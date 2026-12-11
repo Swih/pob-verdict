@@ -448,7 +448,7 @@ local function manaSustain(o)
 	return { cost_per_second = cost, regen_per_second = regen, leech_per_second = leech > 0 and leech or nil, net_per_second = num(net),
 		seconds_of_casting = net < 0 and num(pool / -net) or nil }
 end
-local calcsEnvFor
+local calcsEnvFor, modSourceName
 -- Assumptions to question before trusting the DPS: an enemy state the main skill cannot cause, a skill that cannot be cast nonstop
 local AILMENT_SOURCES = {
 	Shocked = { "shock", "ShockChance", "ShockChanceOnHit", "ShockChanceOnCrit" }, Ignited = { "ignite", "IgniteChance", "IgniteChanceOnHit", "IgniteChanceOnCrit" },
@@ -470,37 +470,80 @@ local function assumptionChecks(o, enemy)
 		end
 		return known, any
 	end
-	-- Other skills counted in Full DPS, computed only when the main skill cannot cause a state
-	local others
-	local function otherOutputs()
-		if others then return others end
-		others = {}
-		if (o.FullDPS or 0) <= 0 then return others end
+	-- Skills to check when the main skill cannot cause a state: those counted in Full DPS, then any other skill
+	-- that hits (a mark, a herald, a trigger may be what applies it). Computed only when needed.
+	local fullOuts, otherOuts
+	local function skillOutputs()
+		if fullOuts then return fullOuts, otherOuts end
+		fullOuts, otherOuts = {}, {}
 		local mainG = build.skillsTab.socketGroupList[build.mainSocketGroup]
 		local seen = { [tostring(build.mainSocketGroup) .. ":" .. tostring(mainG and mainG.mainActiveSkill or 1)] = true }
-		for i, src in pairs(fullDpsSources(o)) do
-			local k = tostring(src.group) .. ":" .. tostring(src.active_skill)
-			if src.group and not seen[k] and ((o.SkillDPS[i].dps or 0) > 0) then
-				seen[k] = true
-				local ok, env = pcall(calcsEnvFor, src.group, src.active_skill)
-				if ok and env and env.player then others[#others + 1] = { label = src.label, out = env.player.output } end
+		local function add(list, gi, ai, label)
+			local key = tostring(gi) .. ":" .. tostring(ai)
+			if seen[key] or #otherOuts >= 10 then return end
+			seen[key] = true
+			local ok, env = pcall(calcsEnvFor, gi, ai)
+			if ok and env and env.player then list[#list + 1] = { label = label, env = env, out = env.player.output } end
+		end
+		if (o.FullDPS or 0) > 0 then
+			for i, src in pairs(fullDpsSources(o)) do
+				if src.group and (o.SkillDPS[i].dps or 0) > 0 then add(fullOuts, src.group, src.active_skill, src.label) end
 			end
 		end
-		return others
+		-- Skills that deal damage (attacks, spells), from the calculation's skill list
+		local gIndex = {}
+		for gi, g in ipairs(build.skillsTab.socketGroupList) do gIndex[g] = gi end
+		local env = build.calcsTab.mainEnv
+		for _, sk in ipairs(env and env.player and env.player.activeSkillList or {}) do
+			local g = sk.socketGroup
+			local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+			local st = sk.skillTypes or (ge and ge.skillTypes) or {}
+			local damaging = type(SkillType) == "table" and (st[SkillType.Damage] or st[SkillType.Attack] or st[SkillType.Spell])
+			if damaging and g and gIndex[g] and g.enabled ~= false then
+				for ai, d in ipairs(g.displaySkillList or {}) do
+					if d == sk or (d.activeEffect and d.activeEffect.grantedEffect == ge and d.activeEffect.srcInstance == sk.activeEffect.srcInstance) then
+						add(otherOuts, gIndex[g], ai, skillLabel(d)); break
+					end
+				end
+			end
+		end
+		return fullOuts, otherOuts
+	end
+	-- What stops a skill from causing it: "Cannot Shock" from a support or the skill itself
+	local function blockers(env, ailment)
+		local sk = env and env.player and env.player.mainSkill
+		if not (sk and sk.skillModList) then return {} end
+		local name = "Cannot" .. ailment:sub(1, 1):upper() .. ailment:sub(2)
+		local ok, list = pcall(sk.skillModList.Tabulate, sk.skillModList, "FLAG", sk.skillCfg, name)
+		local out, seen = {}, {}
+		for _, row in ipairs(ok and list or {}) do
+			local _, from = modSourceName(row.mod)
+			if from and not seen[from] then seen[from] = true; out[#out + 1] = from end
+		end
+		return out
 	end
 	for _, cond in ipairs(enemy.conditions or {}) do
 		local src = AILMENT_SOURCES[cond]
 		if src then
 			local known, any = chance(o, src)
 			if known and not any then
-				local by
-				for _, x in ipairs(otherOutputs()) do
-					local _, a = chance(x.out, src)
-					if a then by = x.label; break end
-				end
-				if not by then
-					checks[#checks + 1] = string.format("The config says the enemy is %s, but %s. Unless another skill or an ally does it, this inflates DPS: compare with config {\"conditionEnemy%s\": false}.",
-						cond, #otherOutputs() > 0 and ("no skill counted in Full DPS can " .. src[1]) or ("the main skill has 0% chance to " .. src[1]), cond)
+				local fulls, rest = skillOutputs()
+				local byFull, byOther
+				for _, x in ipairs(fulls) do local _, a = chance(x.out, src); if a then byFull = x.label; break end end
+				if not byFull then
+					for _, x in ipairs(rest) do local _, a = chance(x.out, src); if a then byOther = x.label; break end end
+					local who = #fulls > 0 and ("no skill counted in Full DPS can " .. src[1]) or ("the main skill has 0% chance to " .. src[1])
+					local b = blockers(#fulls > 0 and fulls[1].env or build.calcsTab.mainEnv, src[1])
+					local because = #b > 0 and string.format(" (%s: cannot %s)", table.concat(b, ", "), src[1]) or ""
+					if byOther then
+						checks[#checks + 1] = string.format("The config says the enemy is %s, but %s%s. %s can: the DPS counts on it keeping the enemy %s in every fight. If it does not, compare with config {\"conditionEnemy%s\": false}.",
+							cond, who, because, byOther, cond, cond)
+					else
+						local names = {}
+						for _, x in ipairs(rest) do names[#names + 1] = x.label end
+						checks[#checks + 1] = string.format("The config says the enemy is %s, but %s%s, and no other skill that PoB computes as a hit can either (%s). Unless something PoB does not model (an ally, a trigger) does it, this inflates DPS: compare with config {\"conditionEnemy%s\": false}.",
+							cond, who, because, #names > 0 and ("checked: " .. table.concat(names, ", ")) or "the build has no other", cond)
+					end
 				end
 			end
 		end
@@ -816,21 +859,47 @@ function M.summary()
 		table.sort(fullSkills, function(x, y) return (x.share_pct or 0) > (y.share_pct or 0) end)
 		local main = mainSkillInfo()
 		if main and (o.CombinedDPS or 0) < 0.25 * o.FullDPS and fullSkills[1] then
-			checks[#checks + 1] = string.format("The main skill (%s, %.0f DPS) is a small part of Full DPS (%.0f; %s deals %.0f%%). pob_explain, 'why' and the checks above describe the main skill: explain the skill that deals the damage with pob_explain group and active_skill, and use FullDPS as the objective.",
+			checks[#checks + 1] = string.format("The main skill (%s, %.0f DPS) is a small part of Full DPS (%.0f; %s deals %.0f%%). key_stats, 'changes' and pob_explain describe the main skill: explain the skill that deals the damage with pob_explain group and active_skill, use FullDPS as the objective, or make that skill the main one (pob_apply main_skill and main_active_skill: Full DPS does not change) so every key stat describes it.",
 				tostring(main.skill), o.CombinedDPS or 0, o.FullDPS, tostring(fullSkills[1].name), fullSkills[1].share_pct or 0)
 		end
 	end
-	-- What the custom modifiers are worth
-	if customModText():find("%S") then
+	-- What the custom modifiers are worth, all together and line by line
+	local customText = customModText()
+	if customText:find("%S") then
 		local metric = (o.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS"
-		local okW, without = pcall(withTemp, { customMods = "" }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS")[metric] end)
-		if okW and type(without) == "number" and (o[metric] or 0) ~= 0 then
-			for i, c in ipairs(checks) do
-				if c:find("custom modifiers", 1, true) then
-					checks[i] = c .. string.format(" Without them %s is %.0f (%+.1f%%).", metric, without, (without - o[metric]) / math.abs(o[metric]) * 100)
+		local function valueWith(text)
+			local okW, v = pcall(withTemp, { customMods = text }, nil, function() return build.calcsTab:GetMiscCalculator()({}, metric == "FullDPS")[metric] end)
+			return okW and type(v) == "number" and v or nil
+		end
+		local without = valueWith("")
+		if without and (o[metric] or 0) ~= 0 then
+			local function pc(v) return (v - o[metric]) / math.abs(o[metric]) * 100 end
+			local extra = string.format(" Without them %s is %.0f (%+.1f%%).", metric, without, pc(without))
+			local lines = {}
+			for line in customText:gmatch("[^\r\n]+") do if line:find("%S") and not line:match("^%s*#") then lines[#lines + 1] = line end end
+			if #lines > 1 and #lines <= 8 then
+				local each = {}
+				for i, line in ipairs(lines) do
+					local rest = {}
+					for j, l in ipairs(lines) do if j ~= i then rest[#rest + 1] = l end end
+					local v = valueWith(table.concat(rest, "\n"))
+					if v then each[#each + 1] = string.format("'%s' %+.1f%%", strip(line), pc(v)) end
 				end
+				if #each > 0 then extra = extra .. " Without one line: " .. table.concat(each, "; ") .. "." end
+			end
+			for i, c in ipairs(checks) do
+				if c:find("custom modifiers", 1, true) then checks[i] = c .. extra end
 			end
 		end
+	end
+	-- Elemental resistances under their cap: what the player takes more of now
+	local under = {}
+	for _, t in ipairs({ "Fire", "Cold", "Lightning" }) do
+		local v, cap = tonumber(o[t .. "Resist"]), tonumber(o[t .. "ResistMax"]) or 75
+		if v and v < cap then under[#under + 1] = string.format("%s %d%% (cap %d%%)", t:lower(), v, cap) end
+	end
+	if #under > 0 then
+		checks[#checks + 1] = "Elemental resistances under their cap: " .. table.concat(under, ", ") .. ". Gear and passive tools keep them from dropping further but do not raise them unless asked (pob_compare_gear 'owned', pob_rank_mods for a resistance)."
 	end
 	local okPts, points = pcall(pointBudget)
 	return {
@@ -971,6 +1040,16 @@ local function modTotals(o, target)
 	end
 	local edb = env.enemy and env.enemy.modDB
 	if edb then collect(edb, nil, "enemy ") end
+	-- A weapon's own damage, speed and crit are not modifiers: show them when the weapon changes
+	local wd = env.player.weaponData1
+	if type(wd) == "table" and wd.type and wd.type ~= "None" then
+		for _, dt in ipairs({ "Physical", "Lightning", "Cold", "Fire", "Chaos" }) do
+			local mn, mx = tonumber(wd[dt .. "Min"]), tonumber(wd[dt .. "Max"])
+			if mn and mx and (mn > 0 or mx > 0) then t["weapon " .. dt .. " damage (average)|BASE"] = (mn + mx) / 2 end
+		end
+		if tonumber(wd.AttackRate) then t["weapon attacks per second|BASE"] = wd.AttackRate end
+		if tonumber(wd.CritChance) then t["weapon critical hit chance|BASE"] = wd.CritChance end
+	end
 	return t
 end
 local TYPE_ORDER = { LEVEL = 0, MORE = 1, INC = 2, CHANCE = 3, BASE = 4, FLAG = 5 }
@@ -1209,10 +1288,15 @@ suggestNodes = function(a)
 		if gain > 0 then rows[#rows + 1] = { node = node, gain = gain, cost = #node.path } end
 	end
 	table.sort(rows, function(x, y) return x.gain / x.cost > y.gain / y.cost end)
+	-- Ascendancy points are a budget of their own: their nodes are ranked apart
+	local shown, nTree, nAsc = {}, 0, 0
+	for _, r in ipairs(rows) do
+		if r.node.ascendancyName then
+			if nAsc < limit then nAsc = nAsc + 1; shown[#shown + 1] = r end
+		elseif nTree < limit then nTree = nTree + 1; shown[#shown + 1] = r end
+	end
 	-- For the rows shown: what the target itself adds on top of its path, and the gain once the enemy conditions are off
 	local offCfg, offList = enemyConditionsOff()
-	local shown = {}
-	for i = 1, math.min(limit, #rows) do shown[i] = rows[i] end
 	for _, r in ipairs(shown) do
 		if r.cost > 1 then
 			local set = {}
@@ -1231,8 +1315,8 @@ suggestNodes = function(a)
 			end
 		end)
 	end
-	local out = {}
-	for i, r in ipairs(shown) do
+	local out, ascOut = {}, {}
+	for _, r in ipairs(shown) do
 		local nb = nodeBrief(r.node)
 		nb.gain = num(r.gain); nb.gain_pct = b0 ~= 0 and num(r.gain / math.abs(b0) * 100) or nil; nb.gain_per_point = num(r.gain / r.cost)
 		nb.target_gain = r.target and num(r.target) or nil
@@ -1247,11 +1331,21 @@ suggestNodes = function(a)
 		end
 		nb.path_ids = path
 		nb.via = #via > 0 and via or nil
-		out[i] = nb
+		local list = r.node.ascendancyName and ascOut or out
+		list[#list + 1] = nb
+	end
+	local ascInfo
+	if a.include_ascendancy then
+		local pb = pointBudget()
+		ascInfo = { used = pb.ascendancy_used, available = pb.ascendancy_available, results = ascOut,
+			note = (#ascOut == 0 and "No unallocated node of the build's ascendancy raises this metric. " or "") ..
+				(pb.ascendancy_used >= pb.ascendancy_available and "Every ascendancy point is spent: taking one of these means freeing another (pob_what_if deallocate + allocate)." or
+					string.format("%d ascendancy points are free (Labyrinth / Trials: the player must have earned them).", pb.ascendancy_available - pb.ascendancy_used)) }
 	end
 	return {
-		metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out,
+		metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out, ascendancy = ascInfo,
 		note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
+			(a.include_ascendancy and "Ascendancy nodes use their own points: they are ranked apart in 'ascendancy'. " or "") ..
 			"The gain is for the whole path: 'via' names the other nodes on it that carry stats, 'target_gain' is what the named node adds by itself. 'conditional' marks stat text with a condition (crit recently, enemy ignited…); 'conditions' names the config option behind it, whether it must be on or off (needs) or a threshold (needs_at_most: enemyDistance in units, 10 = 1 metre), and whether the config meets it now (met: false means PoB does not count that stat; assumed: met only through PoB's default value, which the player never set: ask, a ranged build rarely fights within 2 m). " ..
 			"gain_without_enemy_conditions is the gain once the enemy states of the config (enemy.conditions) are off: a big gap means the gain rests on them. " ..
 			"Attribute nodes (Str/Dex/Int choice) are skipped as targets; their value along a path is counted as 0.",
@@ -1622,10 +1716,16 @@ function M.rank_uniques(a)
 	return withTemp(gearConfig(a), nil, function()
 		local ctx = gearContext(a)
 		local cands = {}
+		-- A weapon slot keeps the weapon type the skills need (a crossbow build gets crossbows), unless any_weapon_type
+		local wantType = not a.any_weapon_type and a.slot:match("^Weapon") and cur and cur.type or nil
+		local skippedType = 0
 		for _, u in ipairs(uniqueList()) do
 			if u.level <= maxLevel and (q == "" or (u.name .. "\n" .. table.concat(u.mods, "\n")):lower():find(q, 1, true)) then
 				local item = newItem(u.raw, "UNIQUE", true)
-				if build.itemsTab:IsItemValidForSlot(item, a.slot) then cands[#cands + 1] = { u = u, item = item } end
+				if build.itemsTab:IsItemValidForSlot(item, a.slot) then
+					if wantType and item.type ~= wantType then skippedType = skippedType + 1
+					else cands[#cands + 1] = { u = u, item = item } end
+				end
 			end
 		end
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
@@ -1668,6 +1768,7 @@ function M.rank_uniques(a)
 			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking,
 			note = (evaluated < #cands and "Time budget reached: not every unique was evaluated. " or "") ..
 				"Each unique is computed in PoB with average rolls of its current version, in place of the item in this slot. Nothing was changed. best_that_keep_constraints is a ranking: worse_than_current marks entries that lose to the current item. " ..
+				(wantType and skippedType > 0 and ("Only " .. wantType .. "s are ranked, like the current weapon (" .. skippedType .. " other weapons left out: any_weapon_type includes them). ") or "") ..
 				"For a unique that breaks a constraint, pob_compare_gear with 'owned' items finds what restores it.",
 		}
 	end)
@@ -1737,6 +1838,7 @@ function M.rank_mods(a)
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
 			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = #unknown > 0 and unknown or nil } or nil,
 			corrupted = (not onEmpty and cur and cur.corrupted) and "The current item is corrupted: its affixes cannot be changed by crafting. These gains are for a new item of this base with the same affixes." or nil,
+			unique = (not onEmpty and cur and cur.rarity == "UNIQUE") and "The current item is a unique: no affix can be added to it in the game. These gains are for a rare of the same base with the unique's modifiers, which does not exist: use on = \"empty\" to rank affixes for a rare of this base." or nil,
 			note = (evaluated < #tiers and "Time budget reached. " or "") ..
 				"Each line is the best tier of one mod group, added on its own; when the item already has a mod of that group, the new tier replaces it ('replaces'). " ..
 				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first. current_affixes.unrecognised lists lines not in this base's affix pool at this item level (a desecrated, essence or invented line): they are not counted as prefix or suffix. " ..
@@ -1756,7 +1858,14 @@ function M.craft_item(a)
 	local chosen, used, count = {}, {}, { Prefix = 0, Suffix = 0 }
 	for _, want in ipairs(a.mods or {}) do
 		local w, matches, exact = normText(want), {}, {}
-		for _, g in ipairs(tiers) do
+		-- Any tier by its id (a lower tier gives the minimum of a trade search)
+		local byId = blank.affixes and blank.affixes[want]
+		if byId and (byId.type == "Prefix" or byId.type == "Suffix") then
+			if (byId.level or 0) > ilvl then error(string.format("Affix %s needs item level %d (item_level is %d)", want, byId.level, ilvl), 0) end
+			if blank:GetModSpawnWeight(byId) <= 0 then error("Affix " .. want .. " cannot roll on " .. a.base, 0) end
+			matches = { { id = want, mod = byId } }; exact = matches
+		end
+		for _, g in ipairs(#matches == 0 and tiers or {}) do
 			local text = normText(table.concat(g.mod, " / "))
 			if g.id:lower() == tostring(want):lower() then matches = { g }; exact = { g }; break end
 			if text:find(w, 1, true) then
@@ -1795,7 +1904,7 @@ function M.craft_item(a)
 	if not check.base then error("PoB could not read the crafted item", 0) end
 	return {
 		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl,
-		note = "Best tier available at this item level, rolled at 'roll' (0 = lowest, 1 = highest). Use item_text with pob_compare_gear, pob_what_if or pob_apply. Equipped in a slot, it takes the runes of the item it replaces and 20% quality (PoB's default), like an item pasted in PoB: add 'Rune: …' lines to choose them.",
+		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. Equipped in a slot, it takes the runes of the item it replaces and 20% quality (PoB's default), like an item pasted in PoB: add 'Rune: …' lines to choose them.",
 	}
 end
 
@@ -2076,7 +2185,7 @@ local function statRows(stat)
 	return rows
 end
 
-local function modSourceName(mod)
+modSourceName = function(mod)
 	local src = tostring(mod.source or "")
 	local kind = src:match("^[^:]+") or src
 	if kind == "Item" then
@@ -2129,7 +2238,18 @@ explain = function(a)
 	local env = calcsEnvFor(group, a.active_skill)
 	if not env or not env.player then error("PoB's calculation details are not available for this build", 0) end
 	local actor = env.player
-	local out, stat = actor.output, a.stat
+	local stat = a.stat
+	-- Attacks keep many outputs per weapon (MainHand / OffHand): read them there when the skill has none of its own
+	local out, fromHand = actor.output, false
+	if type(out.MainHand) == "table" then
+		fromHand = out[stat] == nil and out.MainHand[stat] ~= nil
+		local m = {}
+		for k, v in pairs(out) do m[k] = v end
+		for k, v in pairs(out.MainHand) do if m[k] == nil then m[k] = v end end
+		out = m
+	end
+	-- Weapon flags (attack, crossbow…) are in weapon1Cfg for attacks: without them their damage and speed modifiers do not apply
+	local skillCfgName = (actor.mainSkill and actor.mainSkill.weapon1Cfg) and "weapon1" or "skill"
 	-- Not an output: maybe a modifier name (FirePenetration, ManaRecoveryRate…), summed for the main skill
 	local modOnly = false
 	if out[stat] == nil and actor.mainSkill and actor.mainSkill.skillModList then
@@ -2174,6 +2294,7 @@ explain = function(a)
 	for k in pairs(bkKeys) do
 		local ns, name = k:match("^(%a+)%.(%a+)$")
 		local bd = ns and actor.breakdown[ns] and actor.breakdown[ns][name] or actor.breakdown[k]
+			or (type(actor.breakdown.MainHand) == "table" and actor.breakdown.MainHand[k]) or nil
 		if type(bd) == "table" then
 			for _, line in ipairs(bd) do if type(line) == "string" then formula[#formula + 1] = strip(line) end end
 			if bd.rowList and bd.colList and #bd.rowList > 0 then
@@ -2204,7 +2325,7 @@ explain = function(a)
 	local function addDamage(t)
 		local names = { "Damage", t .. "Damage" }
 		if t ~= "Physical" and t ~= "Chaos" then names[#names + 1] = "ElementalDamage" end
-		modEntries[#modEntries + 1] = { modName = names, cfg = "skill" }
+		modEntries[#modEntries + 1] = { modName = names, cfg = skillCfgName }
 	end
 	local dmgType = stat:match("^(%u%l+)Min$") or stat:match("^(%u%l+)Max$") or stat:match("^(%u%l+)HitAverage$")
 	if dmgType and ({ Physical = 1, Lightning = 1, Cold = 1, Fire = 1, Chaos = 1 })[dmgType] then
@@ -2213,10 +2334,12 @@ explain = function(a)
 		for _, t in ipairs({ "Physical", "Lightning", "Cold", "Fire", "Chaos" }) do
 			if type(out[t .. "HitAverage"]) == "number" and out[t .. "HitAverage"] > 0 then addDamage(t) end
 		end
-		modEntries[#modEntries + 1] = { modName = { "CritChance", "CritMultiplier" }, cfg = "skill" }
-		if stat:find("DPS") then modEntries[#modEntries + 1] = { modName = "Speed", cfg = "skill" } end
+		modEntries[#modEntries + 1] = { modName = { "CritChance", "CritMultiplier" }, cfg = skillCfgName }
+		if stat:find("DPS") then modEntries[#modEntries + 1] = { modName = "Speed", cfg = skillCfgName } end
 	end
-	if #modEntries == 0 then modEntries[1] = { modName = stat, cfg = modOnly and "skill" or nil } end
+	-- No Calcs row: a skill stat reads the skill's modifiers (with its weapon), a character stat the player's
+	local skillStat = fromHand or ({ Speed = 1, CritChance = 1, CritMultiplier = 1, HitChance = 1 })[stat]
+	if #modEntries == 0 then modEntries[1] = { modName = stat, cfg = (modOnly or skillStat) and skillCfgName or nil } end
 	local mods, totals, seenMod = {}, {}, {}
 	for _, e in ipairs(modEntries) do
 		local cfg = (e.cfg and actor.mainSkill and actor.mainSkill[e.cfg .. "Cfg"] and copyTable(actor.mainSkill[e.cfg .. "Cfg"], true)) or {}
@@ -2311,7 +2434,7 @@ explain = function(a)
 		note = (modOnly and "Not a PoB output: the modifiers with this name that apply to the main skill, with their totals. " or "") ..
 			(seeAlso and "PoB's Calcs tab shows this stat through see_also: explain one of those for the full formula. " or "") ..
 			(steps and "TotalEHP = hits you survive x enemy damage per hit (totalEnemyDamageIn, set by the enemy config): 'steps' break the hits down. " or "") ..
-			"From Path of Building's Calcs tab (the breakdown shown on hover). Values are for the main skill and current config. " ..
+			"From Path of Building's Calcs tab (the breakdown shown on hover). Values are for the skill named in 'skill' (the main skill unless group / active_skill say otherwise) and the current config. " ..
 			(#mods > limit and ("Showing the " .. limit .. " largest modifiers of " .. #mods .. ". ") or ""),
 	}
 end

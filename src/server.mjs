@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.12.1";
+const VERSION = "0.13.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -68,7 +68,7 @@ const scenario = z.object({
   equip: z.union([equipItem, z.array(equipItem).max(10)]).optional().describe("One item, or several (e.g. a two-handed weapon and the ring that keeps resistances capped)"),
   tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree: this exact passive tree (combine it with gems or items)"),
   gems: z.array(gemChange).max(10).optional().describe("Gem changes for this scenario"),
-  config: configMap.optional().describe("Config changes for this scenario only"),
+  config: configMap.optional().describe("Config changes for this scenario only: 'before' keeps the build's config, so the gain mixes the config change with the scenario's other changes. To compare plans under another config, use the top-level config instead"),
 });
 
 // A build given as a code, a paste link, a file or raw XML.
@@ -263,6 +263,7 @@ tool("pob_rank_uniques", {
   description: "Tries every unique item that fits a slot in place of the current one and ranks them for this build, under the same constraints as pob_compare_gear (resistance caps, spirit, minimums) and the same enemy/config. Also lists stronger uniques that break a constraint, and why. Each one is computed in PoB. Nothing is changed.",
   inputSchema: {
     slot: z.string().describe("Slot to fill, e.g. 'Body Armour', 'Weapon 1', 'Ring 2', 'Amulet'"),
+    any_weapon_type: z.boolean().optional().describe("Weapon slots: also rank other weapon types than the current one (the skills may not work with them)"),
     ...gearGoal,
     constraints: z.object({
       res_cap: z.boolean().optional().describe("Fire/Cold/Lightning must stay at their cap (default true)"),
@@ -297,7 +298,7 @@ tool("pob_craft_item", {
   description: "Builds a rare item from a base type and up to 3 prefixes and 3 suffixes that PoB's data says can roll on it (best tier at the item level, one per mod group). Returns item text to test with pob_compare_gear, pob_what_if or pob_apply, e.g. to see what an ideal upgrade would give.",
   inputSchema: {
     base: z.string().describe("Base type, e.g. 'Sapphire Ring' (search with pob_find_items kind 'base')"),
-    mods: z.array(z.string()).min(1).max(6).describe("Affix ids from pob_rank_mods, or text like 'to maximum Life', 'Cold Resistance'"),
+    mods: z.array(z.string()).min(1).max(6).describe("Affix ids from pob_rank_mods (any tier of PoB's data, e.g. a lower one for a trade minimum), or text like 'to maximum Life', 'Cold Resistance' (best tier)"),
     item_level: z.number().int().min(1).max(100).optional().describe("Default 82"),
     roll: z.number().min(0).max(1).optional().describe("0 lowest, 0.5 average (default), 1 highest"),
     name: z.string().max(60).optional(),

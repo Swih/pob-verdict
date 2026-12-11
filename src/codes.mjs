@@ -4,7 +4,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 const MAX_BYTES = 4 * 1024 * 1024;
-const UA = "pob-verdict/0.12 (+local MCP server)";
+const UA = "pob-verdict/0.13 (+local MCP server)";
 
 export function decodeCode(code) {
   const clean = String(code).trim().replace(/\s+/g, "");

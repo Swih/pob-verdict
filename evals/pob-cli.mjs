@@ -32,7 +32,7 @@ try {
     for (const c of calls) {
       if (!c.tool.startsWith("pob_")) c.tool = `pob_${c.tool}`;
       const res = await client.callTool({ name: c.tool, arguments: c.args ?? {} }, undefined, { timeout: 180_000 });
-      if (calls.length > 1) console.log(`--- ${c.tool}`);
+      if (name === "batch") console.log(`--- ${c.tool}`);
       console.log((res.isError ? "ERROR: " : "") + res.content.map((x) => x.text ?? "").join("\n"));
     }
   }

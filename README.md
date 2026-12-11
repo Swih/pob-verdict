@@ -115,12 +115,12 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 | `pob_what_if` | Compare up to 25 changes without applying them: passives, a respec plan, items, gems, config, or any mix in one scenario; optionally the gem levels and modifier totals that moved, to say why |
 | `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB, what each support already there is worth, and the best pair when one of them is worth nothing |
 | `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances, EHP…) or modifier (penetration…), every modifier behind it with its source (passive, item, gem, config), and for DPS the enemy side (resistance, penetration, shock); under your current config or a corrected one |
-| `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB: what the node adds by itself, and what is left of the gain without the enemy states of your config |
+| `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB: what the node adds by itself, and what is left of the gain without the enemy states of your config. Ascendancy nodes are ranked apart, with the points left |
 | `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP; a defensive respec keeps as much damage (Full DPS when the build uses it) as it can, or within a limit you set; keystones stay unless you allow it. Returns a plan to test with `pob_what_if` or apply with `pob_apply tree_plan` |
 | `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level |
-| `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints |
+| `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints. A weapon slot keeps your weapon type |
 | `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it |
-| `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade |
+| `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade; a lower tier by its id gives the minimum of a trade search |
 | `pob_compare_builds` | Compare your build with another: stats, gems and their levels, config, each item that differs (line by line), each notable and ascendancy node that differs, and what each is worth in your build, the other whole tree included |
 | `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill (and which skill of a multi-skill gem) or level. All or nothing: if one change fails, the build is left as it was |
 | `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
