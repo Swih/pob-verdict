@@ -111,8 +111,8 @@ In Claude Code, the `min-max` skill loads by itself when you talk about your bui
 | `pob_get_skills` / `pob_get_items` | Skill groups and gems (with their level after +level modifiers), equipped items |
 | `pob_config` | Read the combat config (what the DPS assumes), find options, change them |
 | `pob_search_tree` | Find passives by name or stat, with their point cost and the config option behind each condition, or list your allocated tree |
-| `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap; the verdict states what the choice costs (an off-hand taken out, energy shield, mana) |
-| `pob_what_if` | Compare up to 25 changes without applying them: passives, a respec plan, items, gems, config, or any mix in one scenario; the mana per second of the skill that deals the damage when the main skill is a "Load" or a buff; optionally the gem levels and modifier totals that moved, to say why |
+| `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap; the verdict states what the choice costs (an off-hand taken out, energy shield, mana, an anoint or a granted skill) |
+| `pob_what_if` | Compare up to 25 changes without applying them: passives, a respec plan, items, gems, config, or any mix in one scenario; the mana per second of the skill that deals the damage when the main skill is a "Load" or a buff; the passives and skills an item swap loses (an amulet's anoint); at the current level or one the player will reach; optionally the gem levels and modifier totals that moved, to say why |
 | `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB, what each support already there is worth, and the best pair when one of them is worth nothing |
 | `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances, EHP…) or modifier (penetration…), every modifier behind it with its source (passive, item, gem, config), and for DPS the enemy side (resistance, penetration, shock); under your current config or a corrected one |
 | `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB: what the node adds by itself, and what is left of the gain without the enemy states of your config. Ascendancy nodes are ranked apart, with the points left |
@@ -155,6 +155,7 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`.
 - `pob_suggest_gems` assumes a free support socket when adding, and does not know which gems you own.
 - Uniques are tested with average rolls of their current version. `pob_rank_mods` adds one affix at a time to the item; `pob_craft_item` respects tiers, item level and the 3+3 limit, but not every special crafting rule.
 - No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs.
+- An item text is tested exactly as written. Unlike a paste in PoB, it does not take the anoint or runes of the item it replaces.
 - DPS depends on PoB's config (enemy, charges, buffs, custom modifiers). `pob_config changed_only` shows what the build assumes; every comparison tool accepts a `config` to test under the same conditions.
 
 ## Troubleshooting
