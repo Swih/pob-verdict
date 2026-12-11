@@ -80,6 +80,13 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   // 'why' names the modifier totals behind the change
   const why = await call("pob_what_if", { why: true, scenarios: [{ label: "robe", equip: { item_text: robe } }] });
   assert.ok(why.results[0].why.some((w) => w.stat === "FireResist" && w.type === "BASE" && w.after - w.before === 40), JSON.stringify(why.results[0].why));
+  assert.ok(!why.results[0].why.some((w) => w.stat.includes(":")), "PoB's Condition:/Multiplier: plumbing stays out of 'why'");
+  assert.equal(wi.results[0].changes.FireResist.pct, undefined, "a resistance moves in points, not in % of itself");
+  const lvl = await call("pob_what_if", { why: true, scenarios: [{ label: "levels", equip: { item_text: "Rarity: RARE\nLevel Wand\nWithered Wand\n80% increased Spell Damage\n+2 to Level of all Spell Skills" } }] });
+  assert.ok(lvl.results[0].why.some((w) => w.type === "LEVEL" && w.stat.startsWith("Fireball") && w.after - w.before === 2), JSON.stringify(lvl.results[0].why));
+  // A conditional node names the config option behind its condition
+  const crit = await call("pob_search_tree", { query: "haven't dealt a critical hit recently", limit: 5 });
+  assert.ok(crit.nodes.some((n) => n.conditions?.some((c) => c.option === "conditionCritRecently" && c.needs === false)), JSON.stringify(crit.nodes).slice(0, 600));
   const unchanged = await call("pob_summary");
   assert.equal(unchanged.key_stats.Life, nb.key_stats.Life, "what-if must not change the build");
   assert.equal(unchanged.enemy.type, "Pinnacle", "the summary shows the enemy PoB computes against, even at its default");
@@ -220,6 +227,21 @@ test("config, gems and build comparison: predictions match real changes, failure
   const rep = await call("pob_suggest_gems", { group: 1, replace: best, limit: 2 });
   assert.ok(!rep.error && rep.mode.startsWith("replace"), JSON.stringify(rep).slice(0, 300));
 
+  // A support worth nothing for DPS: suggest_gems tries the best pair with its socket freed, exactly as a what-if gives it
+  await call("pob_apply", { gems: [{ group: 1, add: "Magnified Area I" }] });
+  const sg2 = await call("pob_suggest_gems", { group: 1, limit: 4 });
+  const pair = sg2.best_with_useless_support_replaced;
+  assert.ok(pair && pair.replace === "Magnified Area I" && pair.gain_pct > sg2.results[0].gain_pct, JSON.stringify(sg2).slice(0, 600));
+  const wiPair = await call("pob_what_if", { scenarios: [{ label: "pair", gems: [{ group: 1, add: pair.add }, { group: 1, replace: pair.replace, with: pair.with }] }] });
+  assert.equal(wiPair.results[0].changes.CombinedDPS.after, pair.value, JSON.stringify(wiPair.results[0]));
+  // explain takes the same gems and config as a what-if, without changing the build
+  const exGem = await call("pob_explain", { stat: "CombinedDPS", limit: 1, gems: [{ group: 1, add: pair.add }, { group: 1, replace: pair.replace, with: pair.with }] });
+  assert.equal(exGem.value, pair.value);
+  const exCfg = await call("pob_explain", { stat: "CombinedDPS", limit: 1, config: { conditionEnemyShocked: true } });
+  assert.ok(exCfg.value > ap.key_stats.CombinedDPS && exCfg.config.conditionEnemyShocked === true, JSON.stringify(exCfg).slice(0, 300));
+  await call("pob_apply", { gems: [{ group: 1, remove: "Magnified Area I" }] });
+  assert.deepEqual((await call("pob_summary")).key_stats, ap.key_stats, "suggest_gems and explain leave the build as it was");
+
   const set = await call("pob_config", { set: { conditionEnemyShocked: true } });
   assert.ok(set.changes.CombinedDPS.diff > 0);
   const variant = (await call("pob_export")).code;
@@ -302,6 +324,8 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const st = `Rarity: RARE\nTest Staff\n${staff}\n50% increased Spell Damage`;
   const cg = await call("pob_compare_gear", { candidates: [{ label: "staff", item_text: st }], constraints: { res_cap: false } });
   assert.equal(cg.results[0].changes.EnergyShield?.after, 0, JSON.stringify(cg.results[0].changes));
+  const wiStaff = await call("pob_what_if", { scenarios: [{ label: "staff", equip: { item_text: st } }] });
+  assert.equal(wiStaff.results[0].changes.EnergyShield?.after, 0, "a one-item what-if also takes the focus off");
 
   // A what-if with several items equipped at once predicts exactly what equipping them gives
   const ring = "Rarity: RARE\nRes Ring\nSapphire Ring\n+30% to Cold Resistance\n+40 to maximum Life";

@@ -55,11 +55,13 @@ local function isConditional(line)
 	for _, w in ipairs(CONDITION_WORDS) do if l:find(w, 1, true) then return true end end
 	return false
 end
+local nodeConditions -- defined after the config helpers
 local function nodeBrief(node)
 	local stats, cond = {}, false
 	for _, line in ipairs(node.sd or {}) do stats[#stats + 1] = strip(line); cond = cond or isConditional(stats[#stats]) end
+	local needs = nodeConditions(node)
 	return {
-		id = node.id, name = node.dn, type = node.type, stats = stats, allocated = node.alloc or false, conditional = cond or nil,
+		id = node.id, name = node.dn, type = node.type, stats = stats, allocated = node.alloc or false, conditional = (cond or needs) and true or nil, conditions = needs,
 		path_cost = (not node.alloc and node.path) and #node.path or nil,
 		ascendancy = node.ascendancyName, attribute_choice = node.isAttribute and true or nil,
 		weapon_set = (node.alloc and (node.allocMode or 0) ~= 0) and node.allocMode or nil,
@@ -120,7 +122,9 @@ local function deltas(before, after)
 	for _, k in ipairs(KEY_STATS) do
 		local a, b = num(before[k]) or 0, num(after[k]) or 0
 		if a ~= b then
-			d[k] = { before = a, after = b, diff = num(b - a), pct = a ~= 0 and num((b - a) / math.abs(a) * 100) or nil }
+			-- Resistances and chances are already percentages: their diff is in points, a % of them would mislead
+			local points = k:find("Resist$") or k:find("Chance$")
+			d[k] = { before = a, after = b, diff = num(b - a), pct = (a ~= 0 and not points) and num((b - a) / math.abs(a) * 100) or nil }
 		end
 	end
 	return next(d) and d or nil
@@ -201,17 +205,14 @@ local function override(sc)
 			end
 		end
 	end
-	-- Several items are equipped for real during the calculation (see withEquips); one item uses PoB's own override
-	if sc.equip and sc.equip[1] ~= nil then
+	-- Items are equipped for real during the calculation (see withEquips): PoB's own one-item override
+	-- would keep an off-hand that a two-handed weapon takes out
+	if sc.equip then
 		o.equips = {}
-		for i, e in ipairs(sc.equip) do
+		for i, e in ipairs(sc.equip[1] ~= nil and sc.equip or { sc.equip }) do
 			local item = itemFrom(e)
 			o.equips[i] = { item = item, slot = itemSlot(item, e.slot) }
 		end
-	elseif sc.equip then
-		local item = itemFrom(sc.equip)
-		o.repSlotName = itemSlot(item, sc.equip.slot)
-		o.repItem = item
 	end
 	return o
 end
@@ -239,6 +240,40 @@ local function configValue(vd)
 	local v = build.configTab.input[vd.var]
 	if v == nil then return def, true end
 	return v, tostring(v) == tostring(def) or (vd.type == "text" and v == "")
+end
+-- The config options a node's conditional modifiers depend on: PoB counts them only when the option is set that way
+local varIndex
+nodeConditions = function(node)
+	if not node.modList then return nil end
+	if not varIndex then
+		varIndex = {}
+		for _, vd in ipairs(configVars()) do if vd.var and vd.type then varIndex[vd.var] = vd end end
+	end
+	local out, seen = {}, {}
+	for _, mod in ipairs(node.modList) do
+		for _, tag in ipairs(mod) do
+			if type(tag) == "table" and (tag.type == "Condition" or (tag.type == "ActorCondition" and tag.actor == "enemy")) then
+				local prefix = tag.type == "ActorCondition" and "conditionEnemy" or "condition"
+				local opts, on = {}, {}
+				for _, v in ipairs(tag.varList or { tag.var }) do
+					local vd = varIndex[prefix .. v]
+					if vd then
+						opts[#opts + 1] = vd.var
+						if configValue(vd) == true then on[#on + 1] = vd.var end
+					end
+				end
+				local key = table.concat(opts, ",") .. tostring(tag.neg)
+				if #opts > 0 and not seen[key] then
+					seen[key] = true
+					-- needs true: the option (or one of the list) must be on; false: it (all of them) must be off
+					local need = not tag.neg
+					out[#out + 1] = { option = #opts == 1 and opts[1] or nil, any_of = #opts > 1 and opts or nil, needs = need,
+						on = #opts > 1 and #on > 0 and on or nil, met = (#on > 0) == need }
+				end
+			end
+		end
+	end
+	return #out > 0 and out or nil
 end
 -- Config options whose value differs from PoB's default (PoB also stores many default values in the build)
 local function changedConfig()
@@ -269,6 +304,42 @@ local function enemyInfo()
 		resist = { fire = v("enemyFireResist"), cold = v("enemyColdResist"), lightning = v("enemyLightningResist"), chaos = v("enemyChaosResist") },
 		armour = v("enemyArmour"), evasion = v("enemyEvasion"), conditions = #conditions > 0 and conditions or nil,
 	}
+end
+-- Can the main skill be cast without stopping? Regeneration and leech against the cost per second
+local function manaSustain(o)
+	local cost, regen, leech = num(o.ManaPerSecondCost) or 0, num(o.ManaRegenRecovery) or 0, num(o.ManaLeechGainRate) or 0
+	if cost <= 0 then return nil end
+	local net, pool = regen + leech - cost, num(o.ManaUnreserved) or num(o.Mana) or 0
+	return { cost_per_second = cost, regen_per_second = regen, leech_per_second = leech > 0 and leech or nil, net_per_second = num(net),
+		seconds_of_casting = net < 0 and num(pool / -net) or nil }
+end
+-- Assumptions to question before trusting the DPS: an enemy state the main skill cannot cause, a skill that cannot be cast nonstop
+local AILMENT_SOURCES = {
+	Shocked = { "shock", "ShockChanceOnHit", "ShockChanceOnCrit" }, Ignited = { "ignite", "IgniteChance", "IgniteChanceOnHit", "IgniteChanceOnCrit" },
+	Frozen = { "freeze", "FreezeChanceOnHit", "FreezeChanceOnCrit" }, Poisoned = { "poison", "PoisonChance", "PoisonChanceOnHit", "PoisonChanceOnCrit" },
+	Bleeding = { "bleed", "BleedChance", "BleedChanceOnHit", "BleedChanceOnCrit" },
+}
+local function assumptionChecks(o, enemy)
+	local checks = {}
+	for _, cond in ipairs(enemy.conditions or {}) do
+		local src = AILMENT_SOURCES[cond]
+		if src then
+			local known, any = false, false
+			for i = 2, #src do
+				local v = o[src[i]]
+				if v ~= nil then known = true; if (tonumber(v) or 0) > 0 then any = true end end
+			end
+			if known and not any then
+				checks[#checks + 1] = string.format("The config says the enemy is %s, but the main skill has 0%% chance to %s. Unless another skill or an ally does it, this inflates DPS: compare with config {\"conditionEnemy%s\": false}.", cond, src[1], cond)
+			end
+		end
+	end
+	local ms = manaSustain(o)
+	if ms and ms.seconds_of_casting then
+		checks[#checks + 1] = string.format("Casting nonstop costs %.0f mana/s for %.0f/s recovered: the mana pool runs dry after about %.1f s (flasks and mana on kill not counted). PoB's DPS assumes nonstop casting.",
+			ms.cost_per_second, ms.cost_per_second + ms.net_per_second, ms.seconds_of_casting)
+	end
+	return #checks > 0 and checks or nil
 end
 local function coerce(vd, val)
 	if vd.type == "check" then
@@ -441,6 +512,12 @@ function M.selfcheck()
 		need(pcall(require, "Modules.CalcSections"), "Modules.CalcSections")
 		local env = build.calcsTab.mainEnv
 		need(env and env.player and env.player.modDB and type(env.player.modDB.Tabulate) == "function", "modDB:Tabulate")
+		need(env and env.player and env.player.modDB and type(env.player.modDB.Flag) == "function" and type(env.player.modDB.More) == "function"
+			and type(env.player.modDB.mods) == "table", "modDB:Flag / More / mods (what_if why)")
+		need(env and env.player and type(env.player.activeSkillList) == "table", "player.activeSkillList (effective gem levels)")
+		local nodeMods = false
+		for _, n in pairs(build.spec and build.spec.nodes or {}) do if type(n.modList) == "table" and #n.modList > 0 then nodeMods = true; break end end
+		need(nodeMods, "passive node modList (node conditions)")
 		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
 		need(type(itemLib) == "table" and type(itemLib.applyRange) == "function", "itemLib.applyRange")
 		local anyBase = type(data) == "table" and data.itemBases and next(baseIndex())
@@ -501,38 +578,8 @@ function M.summary()
 	end
 	for _, w in pairs(build.controls.warnings.lines or {}) do warnings[#warnings + 1] = strip(w) end
 	local config, enemy = changedConfig(), enemyInfo()
-	-- Can the main skill be cast without stopping? Regeneration and leech against the cost per second
-	local sustain
-	local cost, regen, leech = num(o.ManaPerSecondCost) or 0, num(o.ManaRegenRecovery) or 0, num(o.ManaLeechGainRate) or 0
-	if cost > 0 then
-		local net = regen + leech - cost
-		sustain = { cost_per_second = cost, regen_per_second = regen, leech_per_second = leech > 0 and leech or nil, net_per_second = num(net),
-			seconds_of_casting = net < 0 and num((num(o.ManaUnreserved) or num(o.Mana) or 0) / -net) or nil,
-			text = net < 0 and string.format("Casting nonstop costs %.0f mana/s for %.0f/s recovered: the mana pool runs dry after about %.1f s (flasks and mana on kill not counted). PoB's DPS assumes nonstop casting.", cost, regen + leech, (num(o.ManaUnreserved) or num(o.Mana) or 0) / -net) or nil }
-	end
-	-- Assumptions to question: an enemy state the main skill cannot cause, a skill that cannot be cast nonstop
-	local checks = {}
-	local SOURCES = {
-		Shocked = { "shock", "ShockChanceOnHit", "ShockChanceOnCrit" }, Ignited = { "ignite", "IgniteChance", "IgniteChanceOnHit", "IgniteChanceOnCrit" },
-		Frozen = { "freeze", "FreezeChanceOnHit", "FreezeChanceOnCrit" }, Poisoned = { "poison", "PoisonChance", "PoisonChanceOnHit", "PoisonChanceOnCrit" },
-		Bleeding = { "bleed", "BleedChance", "BleedChanceOnHit", "BleedChanceOnCrit" },
-	}
-	for _, cond in ipairs(enemy.conditions or {}) do
-		local src = SOURCES[cond]
-		if src then
-			local known, any = false, false
-			for i = 2, #src do
-				local v = o[src[i]]
-				if v ~= nil then known = true; if (tonumber(v) or 0) > 0 then any = true end end
-			end
-			if known and not any then
-				checks[#checks + 1] = string.format("The config says the enemy is %s, but the main skill has 0%% chance to %s. Unless another skill or an ally does it, this inflates DPS: compare with pob_what_if config {\"conditionEnemy%s\": false}.", cond, src[1], cond)
-			end
-		end
-	end
-	if sustain and sustain.text then checks[#checks + 1] = sustain.text end
 	return {
-		enemy = enemy, mana_sustain = sustain, checks = #checks > 0 and checks or nil,
+		enemy = enemy, mana_sustain = manaSustain(o), checks = assumptionChecks(o, enemy),
 		name = buildName, class = build.spec.curClassName, ascendancy = build.spec.curAscendClassName,
 		level = build.characterLevel, main_skill = mainSkillInfo(),
 		key_stats = key(o), sidebar = sidebar, warnings = warnings, config = config,
@@ -562,10 +609,20 @@ end
 function M.skills()
 	needBuild()
 	local out = {}
+	-- Level after "+N to level" modifiers, as PoB computes it (the gem's own level is what is socketed)
+	local effective = {}
+	pcall(function()
+		for _, skill in ipairs(build.calcsTab.mainEnv.player.activeSkillList or {}) do
+			for _, eff in ipairs(skill.effectList or {}) do
+				if eff.srcInstance and eff.level then effective[eff.srcInstance] = math.max(effective[eff.srcInstance] or 0, eff.level) end
+			end
+		end
+	end)
 	for i, g in ipairs(build.skillsTab.socketGroupList) do
 		local gems = {}
 		for _, gem in ipairs(g.gemList or {}) do
-			gems[#gems + 1] = { name = gem.nameSpec, level = gem.level, quality = gem.quality, enabled = gem.enabled }
+			local eff = effective[gem]
+			gems[#gems + 1] = { name = gem.nameSpec, level = gem.level, effective_level = eff and eff ~= gem.level and eff or nil, quality = gem.quality, enabled = gem.enabled }
 		end
 		out[#out + 1] = {
 			index = i, label = strip(g.label), slot = g.slot, enabled = g.enabled, is_main = (i == build.mainSocketGroup),
@@ -617,28 +674,34 @@ local function modTotals(o)
 	local env = calcs.initEnv(build, "CALCULATOR", o or {})
 	calcs.perform(env)
 	local t, skill = {}, env.player.mainSkill
-	if skill and skill.skillModList then
-		local list, cfg, names = skill.skillModList, skill.skillCfg, {}
-		for name in pairs(env.player.modDB.mods or {}) do names[name] = true end
-		for _, m in ipairs(list) do if m.name then names[m.name] = true end end
-		for name in pairs(names) do
-			local b, i, m = list:Sum("BASE", cfg, name), list:Sum("INC", cfg, name), list:More(cfg, name)
-			if b ~= 0 then t[name .. "|BASE"] = b end
-			if i ~= 0 then t[name .. "|INC"] = i end
-			if m ~= 1 then t[name .. "|MORE"] = (m - 1) * 100 end
+	-- Every modifier name and type in play (Condition:/Multiplier: names are PoB plumbing, their effects show elsewhere)
+	local function collect(store, cfg, prefix, extra)
+		local kinds = {}
+		local function see(m) if m.name and m.type and not m.name:find(":", 1, true) then kinds[m.name .. "|" .. m.type] = { m.name, m.type } end end
+		for _, list in pairs(store.mods or {}) do for _, m in ipairs(list) do see(m) end end
+		for _, m in ipairs(extra or {}) do see(m) end
+		for k, nt in pairs(kinds) do
+			local name, kind = nt[1], nt[2]
+			local v
+			if kind == "MORE" then v = (store:More(cfg, name) - 1) * 100; if math.abs(v) < 1e-9 then v = nil end
+			elseif kind == "FLAG" then v = store:Flag(cfg, name) and 1 or nil
+			elseif kind == "BASE" or kind == "INC" or kind == "CHANCE" then v = store:Sum(kind, cfg, name); if v == 0 then v = nil end end
+			if v then t[prefix .. k] = v end
 		end
+	end
+	if skill and skill.skillModList then
+		local list = skill.skillModList
+		-- skillModList holds the skill's own mods and reads the player's through its parent
+		local proxy = setmetatable({ mods = env.player.modDB.mods }, { __index = function(_, f) return function(_, ...) return list[f](list, ...) end end })
+		collect(proxy, skill.skillCfg, "", list)
+		local eff = skill.activeEffect
+		if eff and eff.grantedEffect and eff.level then t[eff.grantedEffect.name .. " level|LEVEL"] = eff.level end
 	end
 	local edb = env.enemy and env.enemy.modDB
-	if edb then
-		for name in pairs(edb.mods or {}) do
-			local b, i = edb:Sum("BASE", nil, name), edb:Sum("INC", nil, name)
-			if b ~= 0 then t["enemy " .. name .. "|BASE"] = b end
-			if i ~= 0 then t["enemy " .. name .. "|INC"] = i end
-		end
-	end
+	if edb then collect(edb, nil, "enemy ") end
 	return t
 end
-local TYPE_ORDER = { MORE = 1, INC = 2, BASE = 3 }
+local TYPE_ORDER = { LEVEL = 0, MORE = 1, INC = 2, CHANCE = 3, BASE = 4, FLAG = 5 }
 local function modDiff(before, after)
 	local d = {}
 	for k in pairs(before) do if after[k] == nil then after[k] = 0 end end
@@ -698,15 +761,20 @@ function M.what_if(a)
 				freed = freed + out.refunded
 				out = out.out
 				local d = deltas(base, out)
+				local ms = manaSustain(out)
 				return { label = sc.label or ("scenario " .. i), passive_points = cost > 0 and cost or nil, points_refunded = freed > 0 and freed or nil,
-					changes = d, no_effect = not d or nil, why = whyMods,
-					no_effect_reason = not d and hasKeys(sc.config) and "The option is applied, but nothing in this build depends on it (for example charges with no modifier per charge)" or nil }
+					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
+					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
+						and "The option is applied, but nothing in this build depends on it (for example charges with no modifier per charge)"
+						or not d and "The changes cancel out or touch nothing PoB counts (a node can also need a condition the config turns off)") or nil }
 			end)
 			results[#results + 1] = ok and res or { label = sc.label or ("scenario " .. i), error = tostring(res) }
 		end
-		return { base = key(base), config = a.config, enemy = enemyInfo(), results = results,
+		local enemy = enemyInfo()
+		local bms = manaSustain(base)
+		return { base = key(base), config = a.config, enemy = enemy, checks = assumptionChecks(base, enemy), base_seconds_of_casting = bms and bms.seconds_of_casting or nil, results = results,
 			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved)." ..
-				(a.why and " 'why' lists the modifier totals that moved for the main skill (MORE in % more, INC in % increased, BASE flat) and for the enemy ('enemy …'): the causes behind 'changes'." or "") }
+				(a.why and " 'why' lists what moved for the main skill: its level (LEVEL), modifier totals (MORE in % more, INC in % increased, CHANCE as a 0-1 chance, BASE flat, FLAG on/off) and the enemy's ('enemy …'): the causes behind 'changes'." or "") }
 	end)
 end
 
@@ -863,7 +931,7 @@ suggestNodes = function(a)
 	return {
 		metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out,
 		note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
-			"The gain is for the whole path: 'via' names the other nodes on it that carry stats, 'target_gain' is what the named node adds by itself. 'conditional' marks stat text with a condition (crit recently, enemy ignited…); " ..
+			"The gain is for the whole path: 'via' names the other nodes on it that carry stats, 'target_gain' is what the named node adds by itself. 'conditional' marks stat text with a condition (crit recently, enemy ignited…); 'conditions' names the config option behind it, whether it must be on or off (needs), and whether the config meets it now (met: false means PoB does not count that stat). " ..
 			"gain_without_enemy_conditions is the gain once the enemy states of the config (enemy.conditions) are off: a big gap means the gain rests on them. " ..
 			"Attribute nodes (Str/Dex/Int choice) are skipped as targets; their value along a path is counted as 0.",
 	}
@@ -964,6 +1032,8 @@ local function gearContext(a)
 			if v and v > 0 then over[e:lower()] = v end
 		end
 		r.resist_over_cap = next(over) and over or nil
+		local ms = manaSustain(out)
+		r.seconds_of_casting = ms and ms.seconds_of_casting or nil
 		return r
 	end
 	return ctx
@@ -1001,15 +1071,18 @@ function M.compare_gear(a)
 			local r = evaluate({ cand })
 			r.label, r.slot = cand.label, cand.slot
 			if not r.ok and #owned > 0 then
-				local best
+				local best, tried = nil, {}
 				for _, o in ipairs(owned) do
 					if o.slot ~= cand.slot then
 						local f = evaluate({ cand, o })
+						tried[o.label] = tried[o.label] or {}
+						table.insert(tried[o.label], o.slot)
 						if f.ok and (not best or f.objective_value > best.objective_value) then
 							best = f; best.with, best.with_slot = o.label, o.slot
 						end
 					end
 				end
+				if best then best.slots_tried = tried[best.with] end
 				r.best_fix = best
 			end
 			rows[#rows + 1] = r
@@ -1019,7 +1092,7 @@ function M.compare_gear(a)
 			if not raw or r.objective_value > raw.objective_value then raw = r end
 			if r.ok and (not valid or r.objective_value > valid.objective_value) then valid = r end
 			local v = r.ok and r.objective_value or (r.best_fix and r.best_fix.objective_value)
-			if v and (not overall or v > overall.value) then overall = { label = r.label, value = v, with = (not r.ok) and (r.best_fix.with .. " in " .. r.best_fix.with_slot) or nil } end
+			if v and (not overall or v > overall.value) then overall = { label = r.label, value = v, with = (not r.ok) and (r.best_fix.with .. " in " .. r.best_fix.with_slot) or nil, pick = r.ok and r or r.best_fix } end
 		end
 		local lines = {}
 		local enemy = configValue(findVar("enemyIsBoss"))
@@ -1037,12 +1110,26 @@ function M.compare_gear(a)
 		elseif overall then
 			lines[#lines + 1] = string.format("Best overall: %s.", overall.label)
 		end
+		-- What the recommended option costs
+		if overall and overall.pick then
+			local p, costs = overall.pick, {}
+			if p.removes then costs[#costs + 1] = "it takes " .. table.concat(p.removes, ", ") .. " out" end
+			for _, st in ipairs({ "Life", "EnergyShield", "TotalEHP" }) do
+				local ch = p.changes and p.changes[st]
+				if ch and ch.pct and ch.pct < -1 then costs[#costs + 1] = string.format("%s %.1f%%", st, ch.pct) end
+			end
+			local baseMs = manaSustain(ctx.base)
+			if p.seconds_of_casting and (not baseMs or not baseMs.seconds_of_casting or p.seconds_of_casting < baseMs.seconds_of_casting - 0.05) then
+				costs[#costs + 1] = string.format("nonstop casting lasts %.1f s%s", p.seconds_of_casting, baseMs and baseMs.seconds_of_casting and string.format(" (now %.1f s)", baseMs.seconds_of_casting) or "")
+			end
+			if #costs > 0 then lines[#lines + 1] = "Costs: " .. table.concat(costs, "; ") .. "." end
+		end
 		return {
 			objective = objective, base_value = num(b0), enemy = enemy, config = hasKeys(a.config) and a.config or nil, constraints = {
 				res_cap = c.res_cap ~= false, chaos_cap = c.chaos_cap or false, keep_spirit = c.keep_spirit ~= false, min = c.min },
-			verdict = table.concat(lines, " "), results = rows,
+			verdict = table.concat(lines, " "), results = rows, checks = assumptionChecks(ctx.base, enemyInfo()),
 			weapon_set_warning = (function() local sl = {}; for _, x in ipairs(cands) do sl[#sl + 1] = x.slot end; return swapNote(sl) end)(),
-			note = "All options were computed by Path of Building with the same config. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
+			note = "All options were computed by Path of Building with the same config. A result with ok=false breaks a constraint on its own: only its best_fix keeps them. seconds_of_casting appears when the skill cannot be cast nonstop. 'checks' lists assumptions to question. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
 		}
 	end)
 end
@@ -1258,7 +1345,7 @@ function M.rank_mods(a)
 		local b0 = base[ctx.objective] or 0
 		local tiers = affixTiers(blank, ilvl)
 		-- Affixes already on the item, recognised by mod group
-		local used, unknown = { Prefix = 0, Suffix = 0 }, 0
+		local used, unknown = { Prefix = 0, Suffix = 0 }, {}
 		if not onEmpty then
 			for _, e in ipairs(cur.explicitModLines or {}) do
 				local s, kind = modSig(e.line), nil
@@ -1266,7 +1353,7 @@ function M.rank_mods(a)
 					for _, l in ipairs(g.mod) do if modSig(l) == s then kind = g.mod.type end end
 					if kind then break end
 				end
-				if kind and used[kind] then used[kind] = used[kind] + 1 else unknown = unknown + 1 end
+				if kind and used[kind] then used[kind] = used[kind] + 1 else unknown[#unknown + 1] = strip(e.line) end
 			end
 		end
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
@@ -1297,10 +1384,10 @@ function M.rank_mods(a)
 		return {
 			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base" or ("current item: " .. tostring(cur.title or cur.name)),
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
-			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = unknown > 0 and unknown or nil } or nil,
+			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = #unknown > 0 and unknown or nil } or nil,
 			note = (evaluated < #tiers and "Time budget reached. " or "") ..
 				"Each line is the best tier of one mod group, added on its own; when the item already has a mod of that group, the new tier replaces it ('replaces'). " ..
-				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first. " ..
+				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first. current_affixes.unrecognised lists lines not in this base's affix pool at this item level (a desecrated, essence or invented line): they are not counted as prefix or suffix. " ..
 				"Gains are for this objective; 'changes' shows every key stat it moves (resistances, life…). Build the item with pob_craft_item.",
 		}
 	end)
@@ -1379,7 +1466,8 @@ function M.optimize_tree(a)
 	local function nb(node)
 		local stats, cond = {}, false
 		for _, line in ipairs(node.sd or {}) do stats[#stats + 1] = strip(line); cond = cond or isConditional(stats[#stats]) end
-		return { id = node.id, name = node.dn, type = node.type, stats = #stats > 0 and stats or nil, conditional = cond or nil }
+		local needs = nodeConditions(node)
+		return { id = node.id, name = node.dn, type = node.type, stats = #stats > 0 and stats or nil, conditional = (cond or needs) and true or nil, conditions = needs }
 	end
 	-- Described now: a freed attribute node loses its choice (Intelligence…) and reads "+5 to any Attribute"
 	local startBrief = {}
@@ -1547,7 +1635,7 @@ function M.optimize_tree(a)
 			keystones_taken = #keystones > 0 and keystones or nil, gems = a.gems,
 			note = (timeLeft() and "" or "Time budget reached: the search stopped early. ") ..
 				"Greedy search computed in PoB: a good respec, not a proven optimum. Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
-				"Between nodes of equal value for the objective, the one that keeps more of 'protected' wins. Nodes marked conditional depend on a config condition: check it with pob_config. " ..
+				"Between nodes of equal value for the objective, the one that keeps more of 'protected' wins. Nodes marked conditional depend on a config condition: 'conditions' names the option and whether the config meets it (met). " ..
 				"without_enemy_conditions repeats the objective with the enemy states of the config off: a smaller gain there means the plan rests on them. Keystones change the rules of the game: read their drawbacks before recommending one. " ..
 				"remove and add are net lists (a node freed and taken back is not listed), so they can be shorter than points_freed and points_spent. " ..
 				"New points count for both weapon sets; weapon set passives are left alone. " ..
@@ -1622,8 +1710,12 @@ local function calcsEnvFor(index)
 	return env
 end
 
+local explain
 function M.explain(a)
 	needBuild()
+	return withTemp(gearConfig(a), a.gems, function() return explain(a) end)
+end
+explain = function(a)
 	local group = a.group or build.mainSocketGroup or 1
 	local env = calcsEnvFor(group)
 	if not env or not env.player then error("PoB's calculation details are not available for this build", 0) end
@@ -1689,6 +1781,14 @@ function M.explain(a)
 				tables[#tables + 1] = t
 			end
 		end
+	end
+	-- PoB writes the crit multiplier formula only when the enemy changes it: rebuild it the way CalcOffence computes it
+	if stat == "CritMultiplier" and #formula == 0 and actor.mainSkill and actor.mainSkill.skillModList and type(out.CritMultiplier) == "number" then
+		local list, cfg = actor.mainSkill.skillModList, actor.mainSkill.skillCfg
+		local b, i, m = list:Sum("BASE", cfg, "CritMultiplier"), list:Sum("INC", cfg, "CritMultiplier"), list:More(cfg, "CritMultiplier")
+		formula = { string.format("%g%% extra damage on crit (base)", b), string.format("x %.2f (%+g%% increased)", 1 + i / 100, i) }
+		if m ~= 1 then formula[#formula + 1] = string.format("x %.2f (more/less)", m) end
+		formula[#formula + 1] = string.format("= 1 + %.2f = %.2f (crit multiplier)", out.CritMultiplier - 1, out.CritMultiplier)
 	end
 	-- Modifiers behind the stat. Hit damage and DPS also get the damage, crit and speed modifiers of the skill,
 	-- which PoB lists on other rows of the Calcs tab.
@@ -1764,7 +1864,11 @@ function M.explain(a)
 			if type(out[t .. "HitAverage"]) == "number" and out[t .. "HitAverage"] > 0 and type(m) == "number" then
 				local lines = {}
 				for _, line in ipairs(actor.breakdown[t .. "EffMult"] or {}) do if type(line) == "string" then lines[#lines + 1] = strip(line) end end
-				effective[#effective + 1] = { type = t, multiplier = num(m), formula = #lines > 0 and lines or nil }
+				local pen
+				if t ~= "Physical" and t ~= "Chaos" and actor.mainSkill and actor.mainSkill.skillModList then
+					pen = actor.mainSkill.skillModList:Sum("BASE", actor.mainSkill.skillCfg, t .. "Penetration", "ElementalPenetration")
+				end
+				effective[#effective + 1] = { type = t, multiplier = num(m), penetration = pen and pen ~= 0 and num(pen) or nil, formula = #lines > 0 and lines or nil }
 			end
 		end
 		if #effective == 0 then effective = nil end
@@ -1790,7 +1894,7 @@ function M.explain(a)
 	return {
 		stat = stat, value = num(out[stat]), shown_as = #labels > 0 and labels or nil, kind = modOnly and "modifier" or nil, see_also = seeAlso,
 		skill_group = group, skill = skill and skill.name or nil, related_outputs = related, effective_multipliers = effective,
-		enemy = (effective or steps) and enemyInfo() or nil,
+		enemy = (effective or steps) and enemyInfo() or nil, config = hasKeys(gearConfig(a)) and gearConfig(a) or nil,
 		formula = #formula > 0 and formula or nil, steps = steps, tables = #tables > 0 and tables or nil,
 		modifier_totals = totalList, modifiers = shown, modifiers_total = #mods,
 		note = (modOnly and "Not a PoB output: the modifiers with this name that apply to the main skill, with their totals. " or "") ..
@@ -1882,7 +1986,8 @@ function M.suggest_gems(a)
 		local cands, seen = {}, {}
 		for _, gd in pairs(build.data.gems) do
 			local ge = gd.grantedEffect
-			if ge and ge.support and not ge.fromItem and not ge.fromTree and not ge.legacy and not inGroup[gd.name] and not seen[gd.name] then
+			if ge and ge.support and not ge.fromItem and not ge.fromTree and not ge.legacy and not inGroup[gd.name] and not seen[gd.name]
+				and not (a.exclude_lineage and ge.isLineage) then
 				for _, act in ipairs(actives) do
 					if calcLib.canGrantedEffectSupportActiveSkill(ge, act) then seen[gd.name] = true; cands[#cands + 1] = gd; break end
 				end
@@ -1913,10 +2018,11 @@ function M.suggest_gems(a)
 			local gd = ranked[i].gd
 			local out, inst = withGem(gd, function() return calcFunc({}, useFull) end)
 			if out and type(out[metric]) == "number" then
+				local ms = manaSustain(out)
 				rows[#rows + 1] = {
 					name = gd.name, gain = num(out[metric] - b0), gain_pct = b0 ~= 0 and num((out[metric] - b0) / math.abs(b0) * 100) or nil,
 					lineage = gd.grantedEffect.isLineage or nil, used_in_another_group = usedElsewhere[gd.name] or nil,
-					level = inst.level, changes = deltas(base, out),
+					level = inst.level ~= 1 and inst.level or nil, changes = deltas(base, out), seconds_of_casting = ms and ms.seconds_of_casting or nil, gd = gd,
 				}
 			end
 		end
@@ -1930,19 +2036,55 @@ function M.suggest_gems(a)
 				local ok, out = pcall(calcFunc, {}, useFull)
 				table.insert(g.gemList, i, gem)
 				if ok and type(out[metric]) == "number" then
-					table.insert(current, 1, { name = gemName(gem), worth = num(b0 - out[metric]), worth_pct = b0 ~= 0 and num((b0 - out[metric]) / math.abs(b0) * 100) or nil })
+					local manaDiff = num((base.ManaCost or 0) - (out.ManaCost or 0))
+					table.insert(current, 1, { name = gemName(gem), index = i, worth = num(b0 - out[metric]), worth_pct = b0 ~= 0 and num((b0 - out[metric]) / math.abs(b0) * 100) or nil,
+						mana_cost = manaDiff ~= 0 and manaDiff or nil })
+				end
+			end
+		end
+		table.sort(rows, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.name < y.name end)
+		-- A support worth nothing frees its socket: the best pair is the top gem added plus another in its place
+		local combo
+		if not replaceIdx and #rows >= 2 then
+			local useless
+			for _, c in ipairs(current) do
+				if (c.worth_pct or 0) <= 0.1 and (not useless or (c.worth or 0) < (useless.worth or 0)) then useless = c end
+			end
+			if useless then
+				local top = math.min(4, #rows)
+				for i = 1, top do
+					for j = 1, top do
+						if i ~= j then
+							local addInst, repInst = newGem(rows[i].gd, nil, a.quality), newGem(rows[j].gd, nil, a.quality)
+							local old = g.gemList[useless.index]
+							g.gemList[useless.index] = repInst
+							table.insert(g.gemList, addInst)
+							local ok, out = pcall(calcFunc, {}, useFull)
+							table.remove(g.gemList)
+							g.gemList[useless.index] = old
+							if ok and type(out[metric]) == "number" and (not combo or out[metric] > combo.value) then
+								combo = { value = out[metric], add = rows[i].name, replace = useless.name, with = rows[j].name }
+							end
+						end
+					end
+				end
+				if combo then
+					combo.gain_pct = b0 ~= 0 and num((combo.value - b0) / math.abs(b0) * 100) or nil
+					combo.value = num(combo.value)
 				end
 			end
 		end
 		build.skillsTab:ProcessSocketGroup(g)
-		table.sort(rows, function(x, y) if x.gain ~= y.gain then return x.gain > y.gain end return x.name < y.name end)
+		for _, r in ipairs(rows) do r.gd = nil end
+		for _, c in ipairs(current) do c.index = nil end
 		local out = {}
 		for i = 1, math.min(a.limit or 10, #rows) do out[i] = rows[i] end
 		return {
 			group = gi, mode = replaceIdx and ("replace " .. gemName(g.gemList[replaceIdx])) or "add a support", metric = metric, base = num(b0), enemy = enemyInfo(),
-			candidates = #cands, evaluated = evaluated, results = out, current_supports = current,
+			candidates = #cands, evaluated = evaluated, results = out, current_supports = current, best_with_useless_support_replaced = combo,
 			note = (evaluated < #cands and "Time budget reached: not every support was evaluated. " or "") ..
-				"Nothing was changed. 'add' assumes a free support socket (PoB does not know how many sockets the gem has: ask the player). current_supports: what each support in the group is worth now (0 means it adds nothing to this metric: a free socket). " ..
+				"Nothing was changed. 'add' assumes a free support socket (PoB does not know how many sockets the gem has: ask the player). current_supports: what each support in the group is worth now for this metric, and the mana cost it adds per cast. " ..
+				"Worth 0 means it adds nothing to this metric, but it may still give area, speed or an ailment: check before swapping it. best_with_useless_support_replaced tests the top gem added together with another in place of the support worth least. " ..
 				"Look at 'changes' for side effects (e.g. an ailment or speed that drops). Lineage supports are rare; a support already used in another group may not be allowed twice (PoB warns after pob_apply).",
 		}
 	end)

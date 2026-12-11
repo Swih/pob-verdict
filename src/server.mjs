@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.8.0";
+const VERSION = "0.9.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -133,18 +133,21 @@ tool("pob_summary", {
 
 tool("pob_explain", {
   title: "Why a number is what it is",
-  description: "Explains one PoB output the way PoB's Calcs tab does: the formula (e.g. average hit x cast rate, base x increased x more), and every modifier behind it with its source (passive node, item and slot, gem, config, quest). For hit damage and DPS it also lists the skill's damage, crit and speed modifiers and the related outputs, so you can follow the chain (TotalDPS -> AverageHit -> LightningHitAverage -> Speed). Use it to understand a build before changing it, and to explain a gain or a loss. Read-only.",
+  description: "Explains one PoB output the way PoB's Calcs tab does: the formula (e.g. average hit x cast rate, base x increased x more), and every modifier behind it with its source (passive node, item and slot, gem, config, quest). For hit damage and DPS it also lists the skill's damage, crit and speed modifiers and the related outputs, so you can follow the chain (TotalDPS -> AverageHit -> LightningHitAverage -> Speed). Use it to understand a build before changing it, and to explain a gain or a loss. Pass enemy, config or gems to explain under a corrected config or with a candidate gem, without changing the build. Read-only.",
   inputSchema: {
     stat: z.string().max(60).describe("PoB output name from pob_summary key_stats or related_outputs: TotalDPS, AverageHit, Speed, CritChance, CritMultiplier, LightningHitAverage, Life, EnergyShield, FireResist, Armour, Evasion…"),
     group: z.number().int().min(1).optional().describe("Skill group index from pob_get_skills (default: the main skill)"),
     limit: z.number().int().min(1).max(100).optional().describe("Max modifiers listed, largest first (default 40)"),
+    enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Enemy for this explanation only (default: the build's config)"),
+    config: z.record(z.string(), z.union([z.boolean(), z.number(), z.string()])).optional().describe("Config options for this explanation only, as in pob_what_if (e.g. {\"conditionEnemyShocked\": false})"),
+    gems: z.array(gemChange).max(10).optional().describe("Gem changes for this explanation only, as in pob_what_if: explain a candidate support without applying it"),
   },
   annotations: RO,
 }, async (a) => engine.call("explain", a));
 
 tool("pob_get_skills", {
   title: "Skill groups",
-  description: "Lists the build's skill groups with gems, which one is the main skill, and which count toward Full DPS. Use an index with pob_apply main_skill to change the main skill.",
+  description: "Lists the build's skill groups with gems, which one is the main skill, and which count toward Full DPS. effective_level is a gem's level after '+N to level' modifiers (from items, for example), when it differs. Use an index with pob_apply main_skill to change the main skill.",
   annotations: RO,
 }, async () => engine.call("skills"));
 
@@ -156,7 +159,7 @@ tool("pob_get_items", {
 
 tool("pob_search_tree", {
   title: "Search the passive tree",
-  description: "Finds passive nodes by name or stat text (e.g. 'life', 'critical', 'Raw Power'), or lists the allocated tree (allocated_only). Returns ids, stats and the point cost to reach unallocated nodes, cheapest first. 'conditional' marks stats that depend on a config condition.",
+  description: "Finds passive nodes by name or stat text (e.g. 'life', 'critical', 'Raw Power'), or lists the allocated tree (allocated_only). Returns ids, stats and the point cost to reach unallocated nodes, cheapest first. 'conditional' marks stats that depend on a config condition; 'conditions' names the option, whether it must be on or off, and whether the config meets it now.",
   inputSchema: {
     query: z.string().describe("Case-insensitive text matched against node names and stat lines"),
     type: z.enum(["Normal", "Notable", "Keystone", "Socket"]).optional(),
@@ -343,6 +346,7 @@ tool("pob_suggest_gems", {
   inputSchema: {
     group: z.number().int().min(1).optional().describe("Skill group index from pob_get_skills (default: the main skill)"),
     replace: z.string().optional().describe("Name of a support in the group to replace; omit to test adding one"),
+    exclude_lineage: z.boolean().optional().describe("Leave out lineage supports (rare, unique-like gems)"),
     metric: z.string().optional().describe("PoB output to maximise: FullDPS (default when the group counts in Full DPS), CombinedDPS, TotalDot, AverageHit…"),
     quality: z.number().int().min(0).max(30).optional().describe("Quality for the tested gems (default 0)"),
     config: configMap.optional().describe("Config used for the ranking (e.g. a Pinnacle boss)"),
