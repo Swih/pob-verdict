@@ -87,6 +87,11 @@ test("new build, apply changes, what-if, suggestions, export/import roundtrip", 
   // A conditional node names the config option behind its condition
   const crit = await call("pob_search_tree", { query: "haven't dealt a critical hit recently", limit: 5 });
   assert.ok(crit.nodes.some((n) => n.conditions?.some((c) => c.option === "conditionCritRecently" && c.needs === false)), JSON.stringify(crit.nodes).slice(0, 600));
+  // PoB's default enemy is a pinnacle boss, which counts as rare or unique even with that option unticked
+  const rare = await call("pob_search_tree", { query: "against rare or unique", limit: 3 });
+  assert.ok(rare.nodes.some((n) => n.conditions?.some((c) => c.option === "conditionEnemyRareOrUnique" && c.met === true)), JSON.stringify(rare.nodes).slice(0, 600));
+  const pts = (await call("pob_summary")).passive_points;
+  assert.ok(pts && pts.used === 0 && pts.available > 80 && pts.ascendancy_available === 8, JSON.stringify(pts));
   const unchanged = await call("pob_summary");
   assert.equal(unchanged.key_stats.Life, nb.key_stats.Life, "what-if must not change the build");
   assert.equal(unchanged.enemy.type, "Pinnacle", "the summary shows the enemy PoB computes against, even at its default");
@@ -200,6 +205,11 @@ test("config, gems and build comparison: predictions match real changes, failure
   assert.ok(all.total_matches > 20 && hidden.total_matches > all.total_matches, "hidden options are skipped by default");
   assert.match((await call("pob_config", { set: { notAnOption: true } })).error, /Unknown config option/);
   assert.match((await call("pob_config", { set: { enemyIsBoss: "Dragon" } })).error, /must be one of/);
+  await call("pob_config", { set: { customMods: "# a comment\n50% more Damage" } });
+  const custom = (await call("pob_summary")).checks ?? [];
+  assert.ok(custom.some((c) => /custom modifiers.*50% more Damage.*Without them CombinedDPS/.test(c) && !c.includes("a comment")), JSON.stringify(custom));
+  await call("pob_config", { set: { customMods: "default" } });
+  assert.deepEqual((await call("pob_summary")).key_stats, start.key_stats);
   const wiCfg = await call("pob_what_if", { scenarios: [{ label: "shocked", config: { conditionEnemyShocked: true } }] });
   assert.ok(wiCfg.results[0].changes.CombinedDPS.diff > 0, JSON.stringify(wiCfg));
 
@@ -364,6 +374,40 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   // A defensive respec reports the damage it protects, and never takes an avoided node
   const def = await call("pob_optimize_tree", { remove_points: 3, objective: "EnergyShield" });
   assert.ok(!def.error && def.protected?.stat === "CombinedDPS" && def.after >= def.before, JSON.stringify(def).slice(0, 400));
+  // Uncapped resistances were broken before the plan: reported as such, not as the plan's fault
+  assert.ok(def.constraints_ok && def.violations?.length && def.violations.every((v) => v.already), JSON.stringify(def.violations));
+  // A list of nodes applied gives exactly what the same list gives in a what-if (same order, same paths)
+  const ex2 = await call("pob_optimize_tree", { extra_points: 4 });
+  const list = ex2.add.map((n) => n.id).reverse();
+  const wl = await call("pob_what_if", { scenarios: [{ label: "list", allocate: list }] });
+  const al = await call("pob_apply", { allocate: list });
+  assert.ok(!al.error, al.error);
+  for (const [k, c] of Object.entries(wl.results[0].changes)) assert.equal(al.key_stats[k], c.after, `apply and what-if of a node list differ on ${k}`);
+  assert.equal(al.done.filter((d) => d.startsWith("allocated")).length, wl.results[0].passive_points, JSON.stringify(al.done));
+  // Keystones stay allocated unless the search is allowed to remove them
+  const ks = (await call("pob_search_tree", { query: "Eldritch Battery", limit: 1 })).nodes[0] ?? (await call("pob_search_tree", { query: "Mind Over Matter", limit: 1 })).nodes[0];
+  if (ks?.type === "Keystone") {
+    const withKs = await call("pob_apply", { allocate: [ks.id] });
+    assert.ok(!withKs.error, withKs.error);
+    const keep = await call("pob_optimize_tree", { remove_points: 8, extra_points: 0, objective: "CombinedDPS" });
+    assert.ok(!keep.error && !keep.remove.some((n) => n.type === "Keystone") && !keep.keystones_removed, JSON.stringify(keep.remove));
+  }
+  // More points than the character has: the what-if says so
+  await call("pob_apply", { level: 1 });
+  const pp = (await call("pob_summary")).passive_points;
+  const far = (await call("pob_search_tree", { query: "", limit: 300 })).nodes.find((n) => n.path_cost > Math.max(0, pp.unspent));
+  assert.ok(far, JSON.stringify(pp));
+  const ob = await call("pob_what_if", { scenarios: [{ label: "over", allocate: [far.id] }] });
+  assert.match(ob.results[0].over_budget ?? "", /passive points used, \d+ available at level 1/, JSON.stringify(ob.results[0]));
+  await call("pob_apply", { level: 90 });
+  // Typed rune lines count like the runes PoB writes
+  const jacket = "Rarity: RARE\nRune Jacket\nSleek Jacket\n+50 to maximum Life";
+  const runes = await call("pob_what_if", { scenarios: [
+    { label: "plain", equip: { item_text: jacket } },
+    { label: "runes", equip: { item_text: jacket.replace("Sleek Jacket\n", "Sleek Jacket\nSockets: S S\nRune: Iron Rune\nRune: Iron Rune\n") } },
+  ] });
+  const es = (r) => (r.changes.EnergyShield?.after ?? 0) + (r.changes.Evasion?.after ?? 0);
+  assert.ok(es(runes.results[1]) > es(runes.results[0]), JSON.stringify(runes.results));
   if (def.add.length) {
     const avoided = await call("pob_optimize_tree", { remove_points: 3, objective: "EnergyShield", avoid: def.add.map((n) => n.id) });
     assert.ok(!avoided.add.some((n) => def.add.some((d) => d.id === n.id)), JSON.stringify(avoided.add));
@@ -378,6 +422,7 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   const life = await call("pob_explain", { stat: "Life" });
   assert.ok(life.modifiers.some((m) => m.type === "BASE" && m.value > 0), JSON.stringify(life).slice(0, 400));
   assert.match((await call("pob_explain", { stat: "Lif" })).error, /Close names: .*Life/);
+  assert.match((await call("pob_explain", { stat: "TotalDPS", active_skill: 2 })).error, /has 1 active skill/);
   // A modifier name is explained too, a stat PoB shows under another name points to it, and EHP shows its two halves
   const dmg = await call("pob_explain", { stat: "Damage" });
   assert.ok(dmg.kind === "modifier" && dmg.modifiers.some((m) => /^Old Wand/.test(m.from) && m.value === 20), JSON.stringify(dmg).slice(0, 400));

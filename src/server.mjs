@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.9.0";
+const VERSION = "0.10.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -127,7 +127,7 @@ tool("pob_new_build", {
 
 tool("pob_summary", {
   title: "Build summary",
-  description: "Class, level, main skill, key stats (DPS, life, ES, EHP, max hits, resistances…), PoB's own sidebar lines and warnings, and active config. Start here before giving advice.",
+  description: "Class, level, main skill, key stats (DPS, life, ES, EHP, max hits, resistances…), PoB's own sidebar lines and warnings, active config, passive points used and available, the skills Full DPS adds up, and the assumptions to question (checks). Start here before giving advice.",
   annotations: RO,
 }, async () => engine.call("summary"));
 
@@ -137,6 +137,7 @@ tool("pob_explain", {
   inputSchema: {
     stat: z.string().max(60).describe("PoB output name from pob_summary key_stats or related_outputs: TotalDPS, AverageHit, Speed, CritChance, CritMultiplier, LightningHitAverage, Life, EnergyShield, FireResist, Armour, Evasion…"),
     group: z.number().int().min(1).optional().describe("Skill group index from pob_get_skills (default: the main skill)"),
+    active_skill: z.number().int().min(1).optional().describe("Which active skill of the group, when its gem grants several (pob_get_skills active_skills, 1-based; default: the group's main one)"),
     limit: z.number().int().min(1).max(100).optional().describe("Max modifiers listed, largest first (default 40)"),
     enemy: z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional().describe("Enemy for this explanation only (default: the build's config)"),
     config: z.record(z.string(), z.union([z.boolean(), z.number(), z.string()])).optional().describe("Config options for this explanation only, as in pob_what_if (e.g. {\"conditionEnemyShocked\": false})"),
@@ -175,7 +176,7 @@ tool("pob_what_if", {
   description: "Evaluates up to 25 scenarios against the current build with PoB's calculator and returns only the stats that change. A scenario can combine passives to add or remove, a respec plan, items to equip, gem changes and config changes: test a full plan as one scenario. Nothing is modified. Use this to compare options before pob_apply.",
   inputSchema: {
     scenarios: z.array(scenario).min(1).max(25),
-    full_dps: z.boolean().optional().describe("Also compute Full DPS (all skills); slower"),
+    full_dps: z.boolean().optional().describe("Compute Full DPS (all skills). Default: on when the build uses Full DPS"),
     config: configMap.optional().describe("Config used for the base and every scenario (e.g. compare everything against a Pinnacle boss)"),
     why: z.boolean().optional().describe("Also list, per scenario, the modifier totals that moved (e.g. FirePenetration BASE 87 -> 117, enemy FireResist): why the stats changed. Slower"),
   },
@@ -320,7 +321,9 @@ tool("pob_optimize_tree", {
     keep: z.array(z.number().int()).optional().describe("Node ids that must stay allocated"),
     avoid: z.array(z.number().int()).optional().describe("Node ids never to take (e.g. a keystone the player does not want)"),
     gems: z.array(gemChange).max(10).optional().describe("Gem changes to plan under, e.g. the support the player plans to add"),
-    protect: z.string().optional().describe("PoB output to keep as high as possible between equal choices (default with a defensive objective: CombinedDPS)"),
+    protect: z.string().optional().describe("PoB output to keep as high as possible between equal choices (default with a defensive objective: FullDPS if the build uses it, else CombinedDPS)"),
+    protect_tolerance_pct: z.number().min(0).max(100).optional().describe("Never let the protected stat drop by more than this % (default: no floor, it only breaks ties)"),
+    allow_keystone_removal: z.boolean().optional().describe("Let the search remove allocated keystones (default false: PoB often gives them no value, yet they define the build)"),
     include_ascendancy: z.boolean().optional().describe("Also respec ascendancy points (default false)"),
     attribute: z.enum(["str", "dex", "int"]).optional().describe("Choice for attribute nodes on new paths (default: the build's current choice)"),
   },
@@ -358,7 +361,7 @@ tool("pob_suggest_gems", {
 
 tool("pob_compare_builds", {
   title: "Compare two builds",
-  description: "Compares the loaded build with another one (a code, link, file or XML): key stats including Full DPS, passives only in one of them, different items per slot, different skill groups, and config differences. The loaded build stays loaded. To compare two outside builds, load the first with pob_load_build.",
+  description: "Compares the loaded build with another one (a code, link, file or XML): key stats including Full DPS, passives only in one of them, items that differ per slot (lines, the other item's text and what it is worth in the loaded build), skill groups and gem levels, and config differences. The loaded build stays loaded. To compare two outside builds, load the first with pob_load_build.",
   inputSchema: { ...buildSource, name: z.string().optional().describe("Name for the other build") },
   annotations: { readOnlyHint: true, openWorldHint: true },
 }, async (a) => {
