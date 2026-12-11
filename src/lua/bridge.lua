@@ -914,6 +914,10 @@ function M.selfcheck()
 			local okB, vd = pcall(findVar, "enemyIsBoss")
 			need(okB and vd and configValue(vd) ~= nil, "config enemyIsBoss (supports that need kills against a boss)")
 			need(type(SkillType) == "table" and SkillType.HasUsageCondition ~= nil, "SkillType.HasUsageCondition (supports that limit use)")
+			-- explain: resistance ignored by critical hits only (a flag with the CriticalStrike condition of PoB's crit pass)
+			local okI, il = pcall(function() return modLib.parseMod("Critical Hits Ignore Enemy Monster Lightning Resistance") end)
+			local im = okI and type(il) == "table" and il[1]
+			need(im and im.name == "IgnoreLightningResistance" and im[1] and im[1].type == "Condition" and im[1].var == "CriticalStrike", "modifier IgnoreLightningResistance on critical hits")
 		end
 		need(build.spec and type(build.spec.allocNodes) == "table", "spec.allocNodes")
 		need(build.spec and type(build.spec.CreateUndoState) == "function" and type(build.spec.RestoreUndoState) == "function", "spec:CreateUndoState/RestoreUndoState")
@@ -3272,7 +3276,23 @@ explain = function(a)
 				if t ~= "Physical" and t ~= "Chaos" and actor.mainSkill and actor.mainSkill.skillModList then
 					pen = actor.mainSkill.skillModList:Sum("BASE", actor.mainSkill.skillCfg, t .. "Penetration", "ElementalPenetration")
 				end
-				effective[#effective + 1] = { type = t, multiplier = num(m), penetration = pen and pen ~= 0 and num(pen) or nil, formula = #lines > 0 and lines or nil }
+				-- "Critical Hits ignore Lightning Resistance" (Choir of the Storm): PoB computes crits and non-crits in two
+				-- passes and the formula shows the non-crit one, so the resistance looks applied to every hit
+				local critNote
+				local sk = actor.mainSkill
+				if t ~= "Physical" and sk and sk.skillModList and sk.skillCfg then
+					local ele = t ~= "Chaos" and "IgnoreElementalResistances" or nil
+					-- The skill's cfg keeps the CriticalStrike condition of PoB's last pass: set it both ways
+					local function pass(isCrit)
+						local cfg = setmetatable({ skillCond = setmetatable({ CriticalStrike = isCrit }, { __index = sk.skillCfg.skillCond or {} }) }, { __index = sk.skillCfg })
+						return sk.skillModList:Flag(cfg, "Ignore" .. t .. "Resistance", ele) and true or false
+					end
+					local okC, crit = pcall(function() return pass(true) and not pass(false) end)
+					if okC and crit then
+						critNote = string.format("Critical hits ignore the enemy's %s resistance: the formula is for non-critical hits; PoB computes critical hits (%s%% chance) without the resistance.", t, tostring(num(out.CritChance) or "?"))
+					end
+				end
+				effective[#effective + 1] = { type = t, multiplier = num(m), penetration = pen and pen ~= 0 and num(pen) or nil, formula = #lines > 0 and lines or nil, crits = critNote }
 			end
 		end
 		if #effective == 0 then effective = nil end

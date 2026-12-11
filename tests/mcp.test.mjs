@@ -566,6 +566,12 @@ test("more skill groups than skill slots: the summary says so, and a group can b
   const sk = await call("pob_get_skills");
   const groups = Array.isArray(sk) ? sk : sk.groups;
   assert.equal(groups[1].enabled, true, "group 2 is enabled again");
+  // Critical hits that ignore a resistance: explain says the formula shown is the non-critical one
+  const eq = await call("pob_apply", { equip: { unique: "Choir of the Storm" } });
+  assert.ok(!eq.error, eq.error);
+  const ex = await call("pob_explain", { stat: "AverageHit", group: 3 });
+  const lt = (ex.effective_multipliers || []).find((e) => e.type === "Lightning");
+  assert.match(lt?.crits ?? "", /Critical hits ignore/, JSON.stringify(ex.effective_multipliers ?? ex.error).slice(0, 400));
 });
 
 test("bad inputs are refused cleanly", async () => {
