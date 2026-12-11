@@ -10,7 +10,7 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 
-const VERSION = "0.25.2";
+const VERSION = "0.26.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.

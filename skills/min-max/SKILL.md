@@ -52,6 +52,7 @@ Before quoting a gain, check what it rests on:
 - Then a short ranked table of the options: gain, cost (points, slot, gem), and the constraint each one keeps or breaks.
 - For each recommendation, say why, using `pob_explain` or the `changes` the tools return (which stats move).
 - Make the assumptions visible: objective, enemy, config, average rolls.
+- An item text is tested exactly as written: unlike a paste in PoB, it does not take the anoint or runes of the item it replaces. `loses_passives` names what a swap loses (an amulet's "Allocates …"): add that line to the text if the player will anoint the new item. The gear tools add `mana` to an option that leaves the damage skill unable to fire nonstop.
 - Change the build only when the player asks: `pob_apply`, then `pob_export save_as` so they can open the variant in Path of Building. A `pob_apply` that also changes the config reports `changes_from_config` and `changes_from_the_rest` apart.
 
 ## Pitfalls

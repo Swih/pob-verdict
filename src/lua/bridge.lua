@@ -25,8 +25,8 @@ local function recalc() build.buildFlag = true; runCallback("OnFrame") end
 -- ManaNetPerSecond = mana left per second while the main skill is used nonstop
 local function miscCalc()
 	local raw = build.calcsTab:GetMiscCalculator()
-	return function(o, full)
-		local out = raw(o, full)
+	return function(o, full, ...)
+		local out = raw(o, full, ...)
 		if type(out) == "table" and out.ManaNetPerSecond == nil and (tonumber(out.ManaPerSecondCost) or 0) > 0 then
 			out.ManaNetPerSecond = (tonumber(out.ManaRegenRecovery) or 0) + (tonumber(out.ManaLeechGainRate) or 0) - out.ManaPerSecondCost
 		end
@@ -143,7 +143,13 @@ local function nodeBrief(node)
 end
 
 local function parseItem(text)
-	build.itemsTab:CreateDisplayItemFromRaw(text, true)
+	-- PoB's paste copies the equipped item's anoint and runes onto the new one (a UI convenience): a pasted item
+	-- here is exactly its text, and the tools say which granted passives a swap loses
+	local it = build.itemsTab
+	it.CopyAnointsAndAugments = function() end
+	local okP, errP = pcall(it.CreateDisplayItemFromRaw, it, text, true)
+	it.CopyAnointsAndAugments = nil
+	if not okP then error(errP, 0) end
 	local item = build.itemsTab.displayItem
 	build.itemsTab:SetDisplayItem()
 	if not item or not item.base then error("PoB could not parse this item text (copy it in game with Ctrl+C, or include the base type line)", 0) end
@@ -962,6 +968,9 @@ function M.selfcheck()
 		need(build.spec and type(build.spec.SelectClass) == "function" and build.spec.tree and build.spec.tree.classes, "spec:SelectClass / tree.classes")
 		need(build.itemsTab and type(build.itemsTab.CreateDisplayItemFromRaw) == "function" and type(build.itemsTab.IsItemValidForSlot) == "function", "itemsTab item parsing")
 		need(build.itemsTab and build.itemsTab.slots and build.itemsTab.orderedSlots, "itemsTab slots")
+		-- parseItem turns off PoB's paste convenience that copies the equipped anoint and runes onto a new item
+		need(build.itemsTab and type(build.itemsTab.CopyAnointsAndAugments) == "function", "itemsTab:CopyAnointsAndAugments (item texts taken as written)")
+		need(build.spec and type(build.spec.ResolveGrantedPassiveNodes) == "function", "spec:ResolveGrantedPassiveNodes (passives an item grants)")
 		need(build.skillsTab and type(build.skillsTab.PasteSocketGroup) == "function", "skillsTab:PasteSocketGroup")
 		need(build.controls and build.controls.statBox and build.controls.warnings, "sidebar statBox/warnings")
 		need(type(build.SaveDB) == "function", "build:SaveDB")
@@ -1476,9 +1485,10 @@ function M.what_if(a)
 						if asc > pb.ascendancy_available then msg[#msg + 1] = string.format("%d ascendancy points used, %d available", asc, pb.ascendancy_available) end
 						over = #msg > 0 and table.concat(msg, "; ") or nil
 					end
-					local out
+					local out, eqInfo
 					if hasKeys(sc.config) or (sc.gems and #sc.gems > 0) or equips then
 						-- A config change needs a calculator built with it; gems, items and passives are read from the build by any calculator
+						eqInfo = {}
 						out = withTemp(sc.config, sc.gems, function()
 							local function run()
 								local cf = hasKeys(sc.config) and miscCalc() or calcFunc
@@ -1487,7 +1497,7 @@ function M.what_if(a)
 								if dmgSrc then dmgOut = calcAsSkill(dmgSrc, cf, o) end
 								return r
 							end
-							if equips then return withEquips(equips, run) end
+							if equips then return withEquips(equips, run, eqInfo) end
 							return run()
 						end)
 					else
@@ -1495,10 +1505,10 @@ function M.what_if(a)
 						if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
 						if dmgSrc then dmgOut = calcAsSkill(dmgSrc, calcFunc, o) end
 					end
-					return { out = out, refunded = refunded or 0, over = over, dealloc = deallocNames }
+					return { out = out, refunded = refunded or 0, over = over, dealloc = deallocNames, lost = eqInfo and eqInfo.loses_passives }
 				end)
 				freed = freed + out.refunded
-				local overBudget = out.over
+				local overBudget, lostPassives = out.over, out.lost
 				-- Every node the scenario takes or frees: paths, attribute choices and the nodes that hang on a freed one
 				local removedNames = {}
 				for _, n in ipairs(planRemoved or {}) do removedNames[#removedNames + 1] = n end
@@ -1518,6 +1528,7 @@ function M.what_if(a)
 					nodes_added = addedNames and #addedNames > 0 and addedNames or nil, nodes_removed = #removedNames > 0 and removedNames or nil,
 					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
 					forced_by_config = sc.gems and forcedStates(sc.gems) or nil, damage_skill_mana = dmgMana(dmgOut),
+					loses_passives = lostPassives,
 					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
 						and "The option is applied, but nothing PoB counts changed at this value: either nothing in this build depends on it (charges with no modifier per charge), or it matters only past a threshold (enemyDistance changes hit chance only at longer range): try other values"
 						or not d and "The changes cancel out or touch nothing PoB counts (a node can also need a condition the config turns off)") or nil }
@@ -1762,6 +1773,28 @@ withEquips = function(equips, fn, info)
 			if l then info.replaces[#info.replaces + 1] = l end
 		end
 	end
+	-- Passives an item grants ("Allocates X" on an amulet) go with it: say which ones a scenario loses
+	local function grants(item)
+		local t = {}
+		for _, m in ipairs(item and item.modList or {}) do
+			if m.name == "GrantedPassive" then
+				local okR, nodes = pcall(build.spec.ResolveGrantedPassiveNodes, build.spec, m.value)
+				for _, node in ipairs(okR and nodes or {}) do t[node.id] = node end
+			end
+		end
+		return t
+	end
+	local lost, kept = {}, {}
+	for _, e in ipairs(equips) do
+		local old = it.slots[e.slot] and it.items[it.slots[e.slot].selItemId]
+		for id, node in pairs(grants(old)) do lost[id] = node end
+		for id in pairs(grants(e.item)) do kept[id] = true end
+	end
+	if info then
+		info.loses_passives = {}
+		for id, node in pairs(lost) do if not kept[id] then info.loses_passives[#info.loses_passives + 1] = node.dn end end
+		if #info.loses_passives == 0 then info.loses_passives = nil end
+	end
 	for i, e in ipairs(equips) do
 		local slot = it.slots[e.slot]
 		saved[#saved + 1] = { slot = slot, sel = slot.selItemId }
@@ -1869,12 +1902,27 @@ local function gearContext(a)
 		return { objective_value = num(out[objective]), objective_gain_pct = b0 ~= 0 and objective ~= "ManaNetPerSecond" and num((out[objective] - b0) / math.abs(b0) * 100) or nil,
 			ok = newOnes == 0, violations = #v > 0 and v or nil, changes = deltas(full and base0 or base, out) }
 	end
+	-- Mana of the skill that deals the damage (the main skill, or the Full DPS skill when the main one is a "Load")
+	local dmgSrc = fullBuild and damageSource(base0) or nil
+	local function dmgSustain(o) return manaSustain(dmgSrc and calcAsSkill(dmgSrc, calcFunc, {}) or o) end
+	local manaBefore = dmgSustain(base)
 	function ctx.evaluate(equips)
 		local info = {}
 		local full = useFull or fullBuild
-		local out = withEquips(equips, function() return calcFunc({}, full) end, info)
+		local mAfter
+		local out = withEquips(equips, function()
+			local o = calcFunc({}, full)
+			mAfter = dmgSustain(o)
+			return o
+		end, info)
 		local r = ctx.result(out, full)
+		-- An option that leaves the skill unable to fire nonstop says so, even when it keeps every constraint
+		local nb, na = manaBefore and manaBefore.net_per_second or 0, mAfter and mAfter.net_per_second or 0
+		if (manaBefore or mAfter) and na < 0 and na < nb - 0.5 then
+			r.mana = { skill = dmgSrc and dmgSrc.label or nil, net_per_second_before = num(nb), net_per_second_after = num(na), seconds_of_casting = mAfter and mAfter.seconds_of_casting or nil }
+		end
 		r.replaces = #info.replaces > 0 and info.replaces or nil
+		r.loses_passives = info.loses_passives
 		r.removes = #info.removes > 0 and info.removes or nil
 		local over = {}
 		for _, e in ipairs({ "Fire", "Cold", "Lightning", "Chaos" }) do
@@ -1986,7 +2034,7 @@ function M.compare_gear(a)
 			verdict = table.concat(lines, " "), results = rows, checks = assumptionChecks(ctx.base, enemyInfo()),
 			weapon_set_warning = (function() local sl = {}; for _, x in ipairs(cands) do sl[#sl + 1] = x.slot end; return swapNote(sl) end)(),
 			note = "All options were computed by Path of Building with the same config. A result with ok=false breaks a constraint on its own: only its best_fix keeps them; a violation marked 'already' was broken before any change and does not count against an option. " ..
-				"Like PoB, a pasted item without runes keeps the runes of the item it replaces, and an item that is not corrupted counts at 20% quality. seconds_of_casting appears when the skill cannot be cast nonstop. 'checks' lists assumptions to question. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
+				"An item text is taken exactly as written (unlike a paste in PoB, it does not take the anoint or runes of the item it replaces; loses_passives names an anoint the swap loses), and an item that is not corrupted counts at 20% quality. seconds_of_casting appears when the skill cannot be cast nonstop. 'checks' lists assumptions to question. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
 		}
 	end)
 end
@@ -2741,7 +2789,7 @@ function M.craft_item(a)
 	if not check.base then error("PoB could not read the crafted item", 0) end
 	return {
 		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl,
-		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. Equipped in a slot, it takes the runes of the item it replaces and 20% quality (PoB's default), like an item pasted in PoB: add 'Rune: …' lines to choose them.",
+		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
 	}
 end
 

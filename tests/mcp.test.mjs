@@ -618,6 +618,13 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
       const ex = await call("pob_explain", { stat: "AverageDamage", group: fs.group, active_skill: fs.active_skill, limit: 3 });
       assert.ok(!ex.error && ex.value > 0, `${f}: explain ${fs.label}: ${ex.error}`);
     }
+    // An item text is exactly what it says: an amulet without the anoint loses the anointed passive
+    const am = it.items.find((i) => i.slot === "Amulet" && /\{enchant\}Allocates /.test(i.text));
+    if (am) {
+      const bare = am.text.split("\n").filter((l) => !/^\{enchant\}Allocates /.test(l)).join("\n");
+      const wa = await call("pob_what_if", { scenarios: [{ label: "bare", equip: { item_text: bare, slot: "Amulet" } }, { label: "same", equip: { item_text: am.text, slot: "Amulet" } }] });
+      assert.ok(wa.results[0].loses_passives?.length === 1 && !wa.results[1].loses_passives && wa.results[1].no_effect, `${f}: ${JSON.stringify(wa.results).slice(0, 400)}`);
+    }
     // Re-wearing an equipped item must give exactly the base value (no stale cache), Full DPS included
     const worn = it.items.find((i) => /^Ring/.test(i.slot)) || it.items[0];
     const cg = await call("pob_compare_gear", { candidates: [{ label: "same", item_text: worn.text, slot: worn.slot }], constraints: { res_cap: false } });
