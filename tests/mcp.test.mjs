@@ -527,6 +527,10 @@ test("passive respec and two-handed weapons: plans match real changes, the build
   assert.match((await call("pob_optimize_tree", {})).error, /remove_points/);
   // A minimum on a name PoB does not output would hold for any plan
   assert.match((await call("pob_optimize_tree", { remove_points: 2, constraints: { min: { Lif: 1 } } })).error ?? "", /not a PoB output/);
+  // At a level the player will reach: more points available, the build's own level unchanged
+  const lv = (await call("pob_summary")).level;
+  const wlv = await call("pob_what_if", { level: Math.min(100, lv + 2), scenarios: [{ label: "none" }] });
+  assert.ok(!wlv.error && wlv.level === Math.min(100, lv + 2) && (await call("pob_summary")).level === lv, wlv.error);
   // A cost is better lower: the tools raise their objective, so they refuse it
   assert.match((await call("pob_suggest_nodes", { metric: "ManaPerSecondCost" })).error ?? "", /better lower/);
 
@@ -624,6 +628,11 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
       const bare = am.text.split("\n").filter((l) => !/^\{enchant\}Allocates /.test(l)).join("\n");
       const wa = await call("pob_what_if", { scenarios: [{ label: "bare", equip: { item_text: bare, slot: "Amulet" } }, { label: "same", equip: { item_text: am.text, slot: "Amulet" } }] });
       assert.ok(wa.results[0].loses_passives?.length === 1 && !wa.results[1].loses_passives && wa.results[1].no_effect, `${f}: ${JSON.stringify(wa.results).slice(0, 400)}`);
+      // A skill the amulet grants goes with it
+      if (/Grants Skill:/.test(am.text)) {
+        const ju = await call("pob_what_if", { scenarios: [{ label: "plain", equip: { item_text: "Rarity: RARE\nPlain\nJade Amulet", slot: "Amulet" } }] });
+        assert.ok(ju.results[0].loses_skills?.length >= 1, `${f}: ${JSON.stringify(ju.results[0]).slice(0, 300)}`);
+      }
     }
     // Re-wearing an equipped item must give exactly the base value (no stale cache), Full DPS included
     const worn = it.items.find((i) => /^Ring/.test(i.slot)) || it.items[0];

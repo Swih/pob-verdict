@@ -709,12 +709,18 @@ local function assumptionChecks(o, enemy)
 				local byFull, byOther
 				for _, x in ipairs(fulls) do local _, a = chance(x.out, src); if a then byFull = x.label; break end end
 				if not byFull then
-					for _, x in ipairs(rest) do local _, a = chance(x.out, src); if a then byOther = x.label; break end end
+					-- Every other skill that can cause it: the player may rely on any of them
+					local others, seenO = {}, {}
+					for _, x in ipairs(rest) do
+						local _, a = chance(x.out, src)
+						if a and not seenO[x.label] and #others < 5 then seenO[x.label] = true; others[#others + 1] = x.label end
+					end
+					if #others > 0 then byOther = table.concat(others, ", ") end
 					local who = #fulls > 0 and ("no skill counted in Full DPS can " .. src[1]) or ("the main skill has 0% chance to " .. src[1])
 					local b = blockers(#fulls > 0 and fulls[1].env or build.calcsTab.mainEnv, src[1])
 					local because = #b > 0 and string.format(" (%s: cannot %s)", table.concat(b, ", "), src[1]) or ""
 					if byOther then
-						checks[#checks + 1] = string.format("The config says the enemy is %s, but %s%s. %s can: the DPS counts on it keeping the enemy %s in every fight. If it does not, compare with config {\"conditionEnemy%s\": false}.",
+						checks[#checks + 1] = string.format("The config says the enemy is %s, but %s%s. Only other skills can (%s): the DPS counts on them keeping the enemy %s in every fight. If it does not, compare with config {\"conditionEnemy%s\": false}.",
 							cond, who, because, byOther, cond, cond)
 					else
 						local names = {}
@@ -776,7 +782,7 @@ local function assumptionChecks(o, enemy)
 			local d = okD and type(dOut) == "table" and dOut[metric]
 			-- PoB shows the shock it computes as CurrentShock
 			local own = okD and type(dOut) == "table" and e[2] == "shock" and num(dOut.CurrentShock) or nil
-			checks[#checks + 1] = string.format("The config sets the %s effect by hand to %g%%, in place of what PoB computes from the build%s. Check the player's real value.", e[2], v,
+			checks[#checks + 1] = string.format("The config sets the %s effect by hand to %g%%, in place of what PoB computes from the build%s. Check the player's real value; config {\"" .. e[1] .. "\": \"default\"} goes back to PoB's.", e[2], v,
 				type(d) == "number" and string.format(" (PoB's own value%s: %s %+.1f%%)", own and string.format(" is %g%%", own) or "", metric, (d - o[metric]) / math.abs(o[metric]) * 100) or "")
 		end
 	end
@@ -988,6 +994,8 @@ function M.selfcheck()
 			need(ok and type(list) == "table" and list[1] and list[1].name == "BlindChance", "modifier BlindChance")
 			-- explain *Cost names the supports behind the cost multiplier (PoB lists its modifier among the high-precision ones)
 			need(type(data) == "table" and type(data.highPrecisionMods) == "table" and data.highPrecisionMods.SupportManaMultiplier ~= nil, "modifier SupportManaMultiplier (cost multiplier of supports)")
+			local okS, sl = pcall(function() return modLib.parseMod("Cannot gain Spirit from Equipment") end)
+			need(okS and type(sl) == "table" and sl[1] and sl[1].name == "CannotGainSpiritFromEquipment", "flag CannotGainSpiritFromEquipment (rank_mods: Spirit on items)")
 			local okE, acc = pcall(function() return calcLib.val(build.calcsTab.mainEnv.enemyDB, "Accuracy") end)
 			need(okE and type(acc) == "number" and acc > 0, "enemyDB Accuracy (enemy info: evade chance depends on it)")
 			local okB, vd = pcall(findVar, "enemyIsBoss")
@@ -1426,6 +1434,17 @@ end
 
 function M.what_if(a)
 	needBuild()
+	-- At a level the player will reach: the base and every scenario, then back
+	if a.level and a.level ~= build.characterLevel then
+		local was = build.characterLevel
+		build.characterLevel = a.level
+		local b = copyTable(a, true); b.level = nil
+		local ok, res = pcall(M.what_if, b)
+		build.characterLevel = was
+		if not ok then error(res, 0) end
+		res.level = a.level
+		return res
+	end
 	return withTemp(a.config, nil, function()
 		-- The base is recomputed under this call's config (GetMiscCalculator's second value is the stored build output)
 		local calcFunc = miscCalc()
@@ -1505,10 +1524,10 @@ function M.what_if(a)
 						if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
 						if dmgSrc then dmgOut = calcAsSkill(dmgSrc, calcFunc, o) end
 					end
-					return { out = out, refunded = refunded or 0, over = over, dealloc = deallocNames, lost = eqInfo and eqInfo.loses_passives }
+					return { out = out, refunded = refunded or 0, over = over, dealloc = deallocNames, lost = eqInfo and eqInfo.loses_passives, lostSkills = eqInfo and eqInfo.loses_skills }
 				end)
 				freed = freed + out.refunded
-				local overBudget, lostPassives = out.over, out.lost
+				local overBudget, lostPassives, lostSkills = out.over, out.lost, out.lostSkills
 				-- Every node the scenario takes or frees: paths, attribute choices and the nodes that hang on a freed one
 				local removedNames = {}
 				for _, n in ipairs(planRemoved or {}) do removedNames[#removedNames + 1] = n end
@@ -1528,7 +1547,7 @@ function M.what_if(a)
 					nodes_added = addedNames and #addedNames > 0 and addedNames or nil, nodes_removed = #removedNames > 0 and removedNames or nil,
 					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
 					forced_by_config = sc.gems and forcedStates(sc.gems) or nil, damage_skill_mana = dmgMana(dmgOut),
-					loses_passives = lostPassives,
+					loses_passives = lostPassives, loses_skills = lostSkills,
 					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
 						and "The option is applied, but nothing PoB counts changed at this value: either nothing in this build depends on it (charges with no modifier per charge), or it matters only past a threshold (enemyDistance changes hit chance only at longer range): try other values"
 						or not d and "The changes cancel out or touch nothing PoB counts (a node can also need a condition the config turns off)") or nil }
@@ -1784,16 +1803,32 @@ withEquips = function(equips, fn, info)
 		end
 		return t
 	end
-	local lost, kept = {}, {}
+	-- And skills it grants ("Grants Skill: Lightning Bolt"): the groups that hold them lose their skill
+	local function skillsOf(item)
+		local t = {}
+		for _, m in ipairs(item and item.modList or {}) do
+			if m.name == "ExtraSkill" and type(m.value) == "table" and m.value.skillId then
+				local ge = data.skills and data.skills[m.value.skillId]
+				t[m.value.skillId] = ge and ge.name or m.value.skillId
+			end
+		end
+		return t
+	end
+	local lost, kept, lostSkills, keptSkills = {}, {}, {}, {}
 	for _, e in ipairs(equips) do
 		local old = it.slots[e.slot] and it.items[it.slots[e.slot].selItemId]
 		for id, node in pairs(grants(old)) do lost[id] = node end
 		for id in pairs(grants(e.item)) do kept[id] = true end
+		for id, name in pairs(skillsOf(old)) do lostSkills[id] = name end
+		for id in pairs(skillsOf(e.item)) do keptSkills[id] = true end
 	end
 	if info then
 		info.loses_passives = {}
 		for id, node in pairs(lost) do if not kept[id] then info.loses_passives[#info.loses_passives + 1] = node.dn end end
 		if #info.loses_passives == 0 then info.loses_passives = nil end
+		info.loses_skills = {}
+		for id, name in pairs(lostSkills) do if not keptSkills[id] then info.loses_skills[#info.loses_skills + 1] = name end end
+		if #info.loses_skills == 0 then info.loses_skills = nil end
 	end
 	for i, e in ipairs(equips) do
 		local slot = it.slots[e.slot]
@@ -1923,6 +1958,7 @@ local function gearContext(a)
 		end
 		r.replaces = #info.replaces > 0 and info.replaces or nil
 		r.loses_passives = info.loses_passives
+		r.loses_skills = info.loses_skills
 		r.removes = #info.removes > 0 and info.removes or nil
 		local over = {}
 		for _, e in ipairs({ "Fire", "Cold", "Lightning", "Chaos" }) do
@@ -2577,6 +2613,7 @@ function M.rank_mods(a)
 		-- Without one affix of the item: its share of each line is taken off
 		local function without(aff) return withoutAffix(startRaw, dec, aff) end
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
+		local noGearSpirit = (function() local env = build.calcsTab.mainEnv; local ok, f = pcall(function() return env.player.modDB:Flag(nil, "CannotGainSpiritFromEquipment") end); return ok and f or false end)()
 		local tieStat = ctx.objective:find("DPS") and "TotalEHP" or "CombinedDPS"
 		for _, g in ipairs(tiers) do
 			if os.clock() - t0 > budget then break end
@@ -2597,6 +2634,9 @@ function M.rank_mods(a)
 					gain_pct = b0 ~= 0 and ctx.objective ~= "ManaNetPerSecond" and num(((out[ctx.objective] or 0) - b0) / math.abs(b0) * 100) or nil, changes = deltas(base, out),
 					replaces = #replaced > 0 and table.concat(replaced, " / ") or nil,
 					no_free_affix = full or nil, tie = (out[tieStat] or 0) - (base[tieStat] or 0),
+					-- PoB counts nothing from Spirit on items when a passive forbids it ("cannot gain Spirit from equipment")
+					no_effect_reason = noGearSpirit and table.concat(lines, " "):find("Spirit") and not deltas(base, out)
+						and "The build cannot gain Spirit from equipment (a passive forbids it): Spirit on items gives nothing" or nil,
 				}
 			end
 		end
