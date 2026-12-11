@@ -364,6 +364,20 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   const full = rr.results.filter((r) => r.no_free_affix);
   assert.ok(full.length > 0 && full.every((r) => r.type === "Prefix" && r.instead_of_weakest), JSON.stringify(full).slice(0, 400));
   assert.ok(!/maximum Life/.test(full[0].instead_of_weakest.drops), "the Life prefix is not the weakest for a Life objective");
+  // The game shows one line per stat: 94% Energy Shield here is a pure prefix plus the hybrid that gives the Stun Threshold.
+  // The boots are full (3 prefixes, 3 suffixes, 20% rarity being an older tier), and dropping the hybrid keeps the pure part.
+  const boots = "Rarity: RARE\nOld Boots\nLuxurious Slippers\nItem Level: 81\n30% increased Movement Speed\n94% increased Energy Shield\n20% increased Rarity of Items found\n+29 to Intelligence\n+38% to Cold Resistance\n+8 to Stun Threshold";
+  assert.ok(!(await call("pob_apply", { equip: { item_text: boots, slot: "Boots" } })).error);
+  const keep = (await call("pob_summary")).key_stats;
+  const rb = await call("pob_rank_mods", { slot: "Boots", objective: "EnergyShield", limit: 40 });
+  assert.equal(rb.current_affixes.prefixes, 3, JSON.stringify(rb.current_affixes));
+  assert.equal(rb.current_affixes.suffixes, 3, JSON.stringify(rb.current_affixes));
+  assert.ok(!rb.current_affixes.unrecognised && rb.current_affixes.affixes.filter((x) => /shared line/.test(x)).length === 2, JSON.stringify(rb.current_affixes));
+  for (const r of rb.results.filter((x) => x.instead_of_weakest)) assert.ok(!/Movement Speed/.test(r.instead_of_weakest.drops), `movement speed dropped for ${r.id}`);
+  // Replacing the pure Energy Shield tier keeps the hybrid's share: the gain of the best pure tier is small, not a loss
+  const pure = rb.results.find((x) => /^LocalIncreasedEnergyShieldPercent/.test(x.id));
+  assert.ok(pure && /increased Energy Shield/.test(pure.replaces) && pure.gain >= 0, JSON.stringify(pure));
+  assert.deepEqual((await call("pob_summary")).key_stats, keep, "rank_mods changed the build");
 });
 
 test("passive respec and two-handed weapons: plans match real changes, the build stays intact", async () => {

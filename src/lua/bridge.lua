@@ -848,6 +848,12 @@ function M.selfcheck()
 		need(nodeMods, "passive node modList (node conditions)")
 		need(build.configTab.modList and build.configTab.enemyModList, "configTab.modList / enemyModList (node conditions)")
 		need(build.spec and type(build.spec.CountAllocNodes) == "function" and type(build.acts) == "table" and build.maxActs, "spec:CountAllocNodes / build.acts (point budget)")
+		do
+			-- Crafted lines keep their range and roll: the affix split reads them through itemLib.applyRange
+			local ok, it = pcall(newItem, "Rarity: RARE\nX\nIron Ring\n{range:0.5}+(10-20) to maximum Life")
+			local e = ok and it and it.explicitModLines and it.explicitModLines[1]
+			need(e and e.range == 0.5 and e.line:find("%(10%-20%)"), "explicitModLines range/line (affix split)")
+		end
 		need(build.spec and type(build.spec.SwitchAttributeNode) == "function" and type(build.spec.BuildAllDependsAndPaths) == "function", "spec:SwitchAttributeNode / BuildAllDependsAndPaths")
 		need(type(data) == "table" and data.itemMods and data.itemMods.Runes, "data.itemMods.Runes (typed rune lines)")
 		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
@@ -1810,17 +1816,262 @@ local function withExtraLines(raw, lines, modTags)
 end
 -- A mod line without its numbers: "18% increased Cast Speed" and "(30-34)% increased Cast Speed" match
 local function modSig(line) return (strip(line):gsub("%b()", "#"):gsub("[%d%.]+", "#"):lower()) end
--- Like withExtraLines, but a line of the same mod group as an existing one replaces it (an item has one mod per group)
-local function withMod(raw, lines, modTags)
-	local item, replaced = newItem(raw), {}
-	for _, l in ipairs(lines) do
-		local s, done = modSig(l), false
-		for _, e in ipairs(item.explicitModLines) do
-			if not done and modSig(e.line) == s then replaced[#replaced + 1] = strip(e.line); e.line = l; done = true end
+-- The numbers of a rolled line, and the {min, max} of each number of a mod line ("(39-42)%": {39, 42})
+local function lineNums(line)
+	local t = {}
+	for n in strip(line):gsub("%b[]", ""):gmatch("%d+%.?%d*") do t[#t + 1] = tonumber(n) end
+	return t
+end
+local function rangeNums(line)
+	local ranges = {}
+	local s = strip(line):gsub("%((%d+%.?%d*)%-(%d+%.?%d*)%)", function(x, y) ranges[#ranges + 1] = { tonumber(x), tonumber(y) }; return "\1" end)
+	local out, k, pos = {}, 0, 1
+	while true do
+		local i = s:find("[\1%d]", pos)
+		if not i then break end
+		if s:sub(i, i) == "\1" then k = k + 1; out[#out + 1] = ranges[k]; pos = i + 1
+		else
+			local n = s:match("^%d+%.?%d*", i)
+			out[#out + 1] = { tonumber(n), tonumber(n) }; pos = i + #n
 		end
-		if not done then table.insert(item.explicitModLines, { line = l, modTags = modTags or {} }) end
 	end
-	return newItem(item:BuildRaw()), replaced
+	return out
+end
+local function fmtNum(n) return (math.abs(n - math.floor(n + 0.5)) < 1e-9) and tostring(math.floor(n + 0.5)) or string.format("%.2f", n):gsub("0+$", "") end
+local function withNums(line, nums)
+	local k = 0
+	return (strip(line):gsub("%d+%.?%d*", function(n) k = k + 1; return nums[k] and fmtNum(nums[k]) or n end))
+end
+
+-- Which affixes make up an item's explicit lines. The game shows one line per stat: "94% increased Energy Shield" can be
+-- a pure Energy Shield prefix plus the Energy Shield part of a hybrid. The search finds tiers whose rolls add up to every
+-- line, preferring a split within 3 prefixes and 3 suffixes, then the fewest affixes.
+-- Returns { used = {Prefix, Suffix}, unknown = {lines}, affixes = { {kind, key, id, parts = {sig = nums}, text} }, sigs }
+-- A line as the game shows it (PoB keeps crafted lines as "(39-42)% ..." with a roll)
+local function rolledLine(e)
+	if e.range and e.line:find("%((%-?%d+%.?%d*)%-(%-?%d+%.?%d*)%)") then return itemLib.applyRange(e.line:gsub("\n", " "), e.range) end
+	return e.line
+end
+local function share_any(share, s)
+	for _, parts in pairs(share) do if parts[s] then return true end end
+	return false
+end
+-- slack: { [line signature] = 0.25 } lets those lines be up to 25% outside the tier ranges
+local function decomposeAffixes(item, base, ilvl, slack)
+	slack = slack or {}
+	local sigs, order = {}, {}
+	for idx, e in ipairs(item.explicitModLines or {}) do
+		local text = rolledLine(e)
+		local s = modSig(text)
+		local v = sigs[s]
+		if not v then
+			v = { nums = lineNums(text), idx = { idx }, line = text }
+			sigs[s] = v; order[#order + 1] = s
+		else
+			local n = lineNums(text)
+			for i = 1, #v.nums do v.nums[i] = v.nums[i] + (n[i] or 0) end
+			table.insert(v.idx, idx)
+		end
+	end
+	-- Mod groups of the base whose every line is on the item, with their tiers. A tier that no longer rolls (weight 0
+	-- everywhere) still counts when its group rolls on this base: older items keep it.
+	local inPool = {}
+	for _, mod in pairs(base.affixes or {}) do
+		if (mod.type == "Prefix" or mod.type == "Suffix") and base:GetModSpawnWeight(mod) > 0 then inPool[mod.type .. ":" .. tostring(mod.group)] = true end
+	end
+	local groups, byKey = {}, {}
+	for id, mod in pairs(base.affixes or {}) do
+		if (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 0) <= ilvl and inPool[mod.type .. ":" .. tostring(mod.group)] and #mod > 0 then
+			local ranges, ok = {}, true
+			for _, l in ipairs(mod) do
+				local s = modSig(l)
+				if not sigs[s] then ok = false; break end
+				ranges[s] = rangeNums(l)
+			end
+			if ok then
+				local key = mod.type .. ":" .. tostring(mod.group)
+				local g = byKey[key]
+				if not g then g = { kind = mod.type, key = key, tiers = {} }; byKey[key] = g; groups[#groups + 1] = g end
+				g.tiers[#g.tiers + 1] = { id = id, ranges = ranges, level = mod.level or 0 }
+			end
+		end
+	end
+	table.sort(groups, function(x, y) return x.key < y.key end)
+	for _, g in ipairs(groups) do table.sort(g.tiers, function(x, y) return x.level > y.level end) end
+	local coverBy = {}
+	for _, s in ipairs(order) do
+		coverBy[s] = {}
+		for _, g in ipairs(groups) do if g.tiers[1].ranges[s] then table.insert(coverBy[s], g) end end
+	end
+	-- Does the sum of the chosen tiers' ranges contain the line's numbers?
+	local function fits(s, chosen)
+		local v, sl = sigs[s].nums, slack[s] or 0
+		for i = 1, #v do
+			local lo, hi = 0, 0
+			for _, t in ipairs(chosen) do local r = t.ranges[s][i]; if not r then return false end lo = lo + r[1] * (1 - sl); hi = hi + r[2] * (1 + sl) end
+			if v[i] < lo - 1e-6 or v[i] > hi + 1e-6 then return false end
+		end
+		return true
+	end
+	local best, nodes = nil, 0
+	local pick, state = {}, {} -- state[key] = tier or false (excluded)
+	local function score(explained)
+		local n = { Prefix = 0, Suffix = 0 }
+		local count = 0
+		for _, g in ipairs(groups) do if state[g.key] then n[g.kind] = n[g.kind] + 1; count = count + 1 end end
+		local capOK = n.Prefix <= 3 and n.Suffix <= 3
+		return { explained, capOK and 1 or 0, -count }, n
+	end
+	local function better(a, b)
+		for i = 1, 3 do if a[i] ~= b[i] then return a[i] > b[i] end end
+		return false
+	end
+	local function dfs(i, explained)
+		nodes = nodes + 1
+		if nodes > 20000 then return end
+		if i > #order then
+			local sc, n = score(explained)
+			if not best or better(sc, best.score) then
+				local snap = {}
+				for k, v in pairs(state) do if v then snap[k] = v end end
+				best = { score = sc, state = snap, used = n }
+			end
+			return
+		end
+		local s = order[i]
+		local decided, open = {}, {}
+		for _, g in ipairs(coverBy[s]) do
+			if state[g.key] then decided[#decided + 1] = state[g.key]
+			elseif state[g.key] == nil then open[#open + 1] = g end
+		end
+		-- Every subset of the open groups, each with each of its tiers
+		local function choose(j, chosen, added)
+			if j > #open then
+				if #chosen > 0 and fits(s, chosen) then dfs(i + 1, explained + 1) end
+				return
+			end
+			local g = open[j]
+			for _, t in ipairs(g.tiers) do
+				state[g.key] = t
+				chosen[#chosen + 1] = t
+				choose(j + 1, chosen, added + 1)
+				chosen[#chosen] = nil
+			end
+			state[g.key] = false
+			choose(j + 1, chosen, added)
+			state[g.key] = nil
+		end
+		local chosen = {}
+		for _, t in ipairs(decided) do chosen[#chosen + 1] = t end
+		choose(1, chosen, 0)
+		-- Or the line comes from outside the pool: no chosen group may touch it
+		if #decided == 0 then
+			for _, g in ipairs(open) do state[g.key] = false end
+			dfs(i + 1, explained)
+			for _, g in ipairs(open) do state[g.key] = nil end
+		end
+	end
+	dfs(1, 0)
+	local res = { used = { Prefix = 0, Suffix = 0 }, unknown = {}, affixes = {}, sigs = sigs }
+	if not best then
+		for _, s in ipairs(order) do res.unknown[#res.unknown + 1] = strip(sigs[s].line) end
+		return res
+	end
+	res.used = best.used
+	-- Share of each affix in each line: every tier starts at its minimum, the rest goes in order up to each maximum
+	local share = {}
+	for _, s in ipairs(order) do
+		local list = {}
+		for _, g in ipairs(coverBy[s]) do if best.state[g.key] then list[#list + 1] = g end end
+		if #list > 0 then
+			local v, sl = sigs[s].nums, slack[s] or 0
+			for _, g in ipairs(list) do share[g.key] = share[g.key] or {}; share[g.key][s] = {} end
+			for i = 1, #v do
+				local rest = v[i]
+				for _, g in ipairs(list) do local r = best.state[g.key].ranges[s][i]; local lo = r[1] * (1 - sl); share[g.key][s][i] = lo; rest = rest - lo end
+				for _, g in ipairs(list) do
+					local r = best.state[g.key].ranges[s][i]
+					local add = math.max(0, math.min(rest, r[2] * (1 + sl) - r[1] * (1 - sl)))
+					share[g.key][s][i] = share[g.key][s][i] + add; rest = rest - add
+				end
+			end
+		end
+	end
+	-- A line no tier explains, but shaped like a mod group of the base that is not used yet (a value from another
+	-- patch, or typed by hand in PoB): it is taken as that group's affix
+	local lost = {}
+	for _, s in ipairs(order) do if not share_any(share, s) then lost[s] = true end end
+	local loose = {}
+	table.sort(groups, function(x, y)
+		local nx, ny = 0, 0
+		for _ in pairs(x.tiers[1].ranges) do nx = nx + 1 end
+		for _ in pairs(y.tiers[1].ranges) do ny = ny + 1 end
+		if nx ~= ny then return nx > ny end
+		return x.key < y.key
+	end)
+	for _, g in ipairs(groups) do
+		if not best.state[g.key] then
+			local all = true
+			for s in pairs(g.tiers[1].ranges) do if not lost[s] then all = false end end
+			if all then
+				best.state[g.key] = g.tiers[1]; loose[g.key] = true; share[g.key] = {}
+				for s in pairs(g.tiers[1].ranges) do
+					lost[s] = nil
+					share[g.key][s] = {}
+					for i, n in ipairs(sigs[s].nums) do share[g.key][s][i] = n end
+				end
+				res.used[g.kind] = res.used[g.kind] + 1
+			end
+		end
+	end
+	table.sort(groups, function(x, y) return x.key < y.key end)
+	res.unknown, res.lost = {}, {}
+	for _, s in ipairs(order) do if lost[s] then res.unknown[#res.unknown + 1] = strip(sigs[s].line); res.lost[s] = true end end
+	for key in pairs(loose) do for s in pairs(share[key]) do res.lost[s] = true end end
+	for _, g in ipairs(groups) do
+		local t = best.state[g.key]
+		if t then
+			local texts, merged, outside = {}, false, false
+			for _, s in ipairs(order) do
+				if share[g.key][s] then
+					for i, n in ipairs(share[g.key][s]) do
+						local r = t.ranges[s] and t.ranges[s][i]
+						if r and (n < r[1] - 1e-6 or n > r[2] + 1e-6) then outside = true end
+						share[g.key][s][i] = math.floor(n * 100 + 0.5) / 100
+					end
+					texts[#texts + 1] = withNums(sigs[s].line, share[g.key][s])
+					local n = 0
+					for _, h in ipairs(coverBy[s]) do if best.state[h.key] then n = n + 1 end end
+					if n > 1 then merged = true end
+				end
+			end
+			res.affixes[#res.affixes + 1] = { kind = g.kind, key = g.key, id = t.id, parts = share[g.key], text = table.concat(texts, " / "), merged = merged or nil, loose = loose[g.key], outside = (outside and not loose[g.key]) or nil }
+		end
+	end
+	return res
+end
+-- The item without one affix: its part of each line is taken off (a line left at zero goes)
+local function withoutAffix(raw, dec, aff)
+	local item = newItem(raw)
+	local keep, seen = {}, {}
+	for _, e in ipairs(item.explicitModLines) do
+		local s = modSig(e.line)
+		local part = aff.parts[s]
+		if not part then keep[#keep + 1] = e
+		elseif not seen[s] then
+			seen[s] = true
+			local total, left, any = dec.sigs[s].nums, {}, false
+			for i = 1, #total do left[i] = total[i] - (part[i] or 0); if left[i] > 1e-6 then any = true end end
+			if any then
+				local copy = {}
+				for k, v in pairs(e) do copy[k] = v end
+				copy.line, copy.range = withNums(dec.sigs[s].line, left), nil
+				keep[#keep + 1] = copy
+			end
+		end
+	end
+	item.explicitModLines = keep
+	return newItem(item:BuildRaw()):BuildRaw()
 end
 
 function M.find_items(a)
@@ -1943,46 +2194,41 @@ function M.rank_mods(a)
 		local base = calc(newItem(startRaw))
 		local b0 = base[ctx.objective] or 0
 		local tiers = affixTiers(blank, ilvl)
-		-- Affixes already on the item, recognised by mod group
-		-- An affix with two lines (hybrid) counts once
-		local used, unknown, counted = { Prefix = 0, Suffix = 0 }, {}, {}
-		local present = {} -- affixes on the item: { kind, lines }, one per mod group
+		-- Affixes already on the item, split by value: a hybrid counts once, a line shared by two affixes is split
+		local used, unknown, counted, present, dec = { Prefix = 0, Suffix = 0 }, {}, {}, {}, nil
 		if not onEmpty then
-			for _, e in ipairs(cur.explicitModLines or {}) do
-				local s, kind, group = modSig(e.line), nil, nil
-				for _, g in ipairs(tiers) do
-					for _, l in ipairs(g.mod) do if modSig(l) == s then kind, group = g.mod.type, g end end
-					if kind then break end
-				end
-				if kind and used[kind] then
-					if not counted[group] then
-						counted[group] = { kind = kind, lines = {} }
-						present[#present + 1] = counted[group]
-						used[kind] = used[kind] + 1
-					end
-					table.insert(counted[group].lines, e.line)
-				else unknown[#unknown + 1] = strip(e.line) end
+			local il = (cur.itemLevel or 0) > 1 and cur.itemLevel or 100
+			dec = decomposeAffixes(cur, blank, il)
+			-- An item level PoB got wrong (or a line from a higher tier): try every tier
+			-- Lines no tier explains: try every tier, then values up to 25% outside the tiers (a corrupted or older item)
+			local function misses(d) local n = #d.unknown for _, x in ipairs(d.affixes) do if x.loose then n = n + 1 end end return n end
+			if misses(dec) > 0 and il < 100 then
+				local d2 = decomposeAffixes(cur, blank, 100)
+				if misses(d2) < misses(dec) then dec = d2 end
 			end
+			if misses(dec) > 0 then
+				local sl = {}
+				for s in pairs(dec.lost) do sl[s] = 0.25 end
+				for _, lvl in ipairs({ il, 100 }) do
+					local d2 = decomposeAffixes(cur, blank, lvl, sl)
+					if misses(d2) < misses(dec) then dec = d2 end
+				end
+			end
+			used, unknown, present = dec.used, dec.unknown, dec.affixes
+			for _, aff in ipairs(present) do counted[aff.key] = aff end
 		end
-		-- Without one affix of the item: the raw text, and what the item is worth without it
-		local function without(aff)
-			local item = newItem(startRaw)
-			local drop = {}
-			for _, l in ipairs(aff.lines) do drop[l] = true end
-			local keep = {}
-			for _, e in ipairs(item.explicitModLines) do if not drop[e.line] then keep[#keep + 1] = e end end
-			item.explicitModLines = keep
-			return newItem(item:BuildRaw()):BuildRaw()
-		end
+		-- Without one affix of the item: its share of each line is taken off
+		local function without(aff) return withoutAffix(startRaw, dec, aff) end
 		local t0, budget, rows, evaluated = os.clock(), a.time_budget_s or 60, {}, 0
 		for _, g in ipairs(tiers) do
 			if os.clock() - t0 > budget then break end
 			local lines = modLines(g.mod, roll)
 			local replaced
 			local ok, out = pcall(function()
-				local item
-				item, replaced = withMod(startRaw, lines, g.mod.modTags)
-				return calc(item)
+				-- The new tier takes the place of the item's affix of the same group; other affixes with the same stat stay
+				local same = counted[g.mod.type .. ":" .. tostring(g.mod.group)]
+				replaced = same and { same.text } or {}
+				return calc(withExtraLines(same and without(same) or startRaw, lines, g.mod.modTags))
 			end)
 			evaluated = evaluated + 1
 			if ok then
@@ -2023,7 +2269,10 @@ function M.rank_mods(a)
 		local function calc2(item) return withEquips({ { item = item, slot = a.slot } }, function() return ctx.calcFunc({}, full2) end) end
 		local base2 = full2 and not ctx.useFull and calc2(newItem(startRaw)) or base
 		local b2 = second and (base2[second] or 0) or 0
+		-- PoB gives movement speed no value: it goes last
 		local function lessLoss(x, y)
+			local mx, my = x.text:find("Movement Speed") ~= nil, y.text:find("Movement Speed") ~= nil
+			if mx ~= my then return my end
 			if math.abs(x.loss - y.loss) > 1e-3 * math.max(1, math.abs(b0)) then return x.loss < y.loss end
 			return (x.loss2 or 0) < (y.loss2 or 0)
 		end
@@ -2051,10 +2300,10 @@ function M.rank_mods(a)
 			if w then
 				local g
 				for _, t in ipairs(tiers) do if t.id == r.id then g = t; break end end
-				local okR, o = pcall(function() return calc2((withMod(without(w), modLines(g.mod, roll), g.mod.modTags))) end)
+				local okR, o = pcall(function() return calc2(withExtraLines(without(w), modLines(g.mod, roll), g.mod.modTags)) end)
 				if okR then
 					local gain = (o[ctx.objective] or 0) - b0
-					r.instead_of_weakest = { drops = table.concat(w.lines, " / "),
+					r.instead_of_weakest = { drops = w.text,
 						objective_change_if_dropped_pct = b0 ~= 0 and num(-w.loss / math.abs(b0) * 100) or nil,
 						[second and (second .. "_change_if_dropped_pct") or "_"] = second and b2 ~= 0 and num(-w.loss2 / math.abs(b2) * 100) or nil,
 						gain = num(gain), gain_pct = b0 ~= 0 and num(gain / math.abs(b0) * 100) or nil, changes = deltas(base2, o),
@@ -2067,13 +2316,14 @@ function M.rank_mods(a)
 		return {
 			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base" or ("current item: " .. tostring(cur.title or cur.name)),
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
-			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = #unknown > 0 and unknown or nil } or nil,
+			current_affixes = not onEmpty and { prefixes = used.Prefix, suffixes = used.Suffix, unrecognised = #unknown > 0 and unknown or nil,
+				affixes = (function() local t = {} for _, x in ipairs(present) do t[#t + 1] = x.kind .. " " .. x.id .. ": " .. x.text .. (x.merged and " (part of a shared line)" or "") .. ((x.loose or x.outside) and " (value outside this base's tiers: corrupted, older or edited item)" or "") end return #t > 0 and t or nil end)() } or nil,
 			too_many_affixes = tooMany,
 			corrupted = (not onEmpty and cur and cur.corrupted) and "The current item is corrupted: its affixes cannot be changed by crafting. These gains are for a new item of this base with the same affixes." or nil,
 			unique = (not onEmpty and cur and cur.rarity == "UNIQUE") and "The current item is a unique: no affix can be added to it in the game. These gains are for a rare of the same base with the unique's modifiers, which does not exist: use on = \"empty\" to rank affixes for a rare of this base." or nil,
 			note = (evaluated < #tiers and "Time budget reached. " or "") ..
 				"Each line is the best tier of one mod group, added on its own; when the item already has a mod of that group, the new tier replaces it ('replaces'). " ..
-				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first: instead_of_weakest is the result once the affix of that type worth least for the objective is replaced by it ('drops'; between equal ones, the one that costs least damage), chosen among the affixes whose removal keeps the constraints ('breaks' lists them when every one breaks some). Its *_change_if_dropped_pct say what dropping that affix alone does (negative: a loss); its 'changes' are the whole swap, damage included. current_affixes.unrecognised lists lines not in this base's affix pool at this item level (a desecrated, essence or invented line): they are not counted as prefix or suffix. " ..
+				"A rare has at most 3 prefixes and 3 suffixes, one mod per group: no_free_affix means it needs another affix of that type removed first: instead_of_weakest is the result once the affix of that type worth least for the objective is replaced by it ('drops'; between equal ones, the one that costs least damage), chosen among the affixes whose removal keeps the constraints ('breaks' lists them when every one breaks some). Its *_change_if_dropped_pct say what dropping that affix alone does (negative: a loss); its 'changes' are the whole swap, damage included. current_affixes.affixes is how the item's lines split into affixes, found from their values: the game shows one line per stat, so two affixes can share a line (a pure Energy Shield prefix and a hybrid), and dropping one keeps the other's part. current_affixes.unrecognised lists lines not in this base's affix pool (a desecrated, essence or invented line): they are not counted as prefix or suffix. Movement speed, which PoB does not value, is dropped last. " ..
 				"Gains are for this objective; 'changes' shows every key stat it moves (resistances, life…). Build the item with pob_craft_item. " ..
 				"For a trade search's minimums, show_tiers lists every tier of each mod group with its id and range (all_tiers): craft lower tiers by id with pob_craft_item, or roll 0, and check how much of the gain is left.",
 		}
