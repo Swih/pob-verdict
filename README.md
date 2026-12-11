@@ -36,34 +36,35 @@ The assistant then equips the winning combination and saves it as a new build. Y
 
 ## Install
 
-**Claude Code**, one command:
-
-```powershell
-claude mcp add --scope user pob -- cmd /c npx -y github:Swih/pob-verdict
-```
-
-**Claude Desktop**: add this to `%APPDATA%\Claude\claude_desktop_config.json`, then restart Claude Desktop:
-
-```json
-{
-  "mcpServers": {
-    "pob": { "command": "cmd", "args": ["/c", "npx", "-y", "github:Swih/pob-verdict"] }
-  }
-}
-```
-
-<details>
-<summary>From a local clone instead</summary>
+In PowerShell, in the folder where you want to keep it:
 
 ```powershell
 git clone https://github.com/Swih/pob-verdict
 cd pob-verdict
 npm install
+```
+
+(No git? Download the ZIP from the green **Code** button, extract it, and run `npm install` inside.)
+
+**Claude Code**, from the same folder:
+
+```powershell
 claude mcp add --scope user pob -- node "$PWD\src\server.mjs"
 ```
-</details>
+
+**Claude Desktop**: add this to `%APPDATA%\Claude\claude_desktop_config.json` with your own path, then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "pob": { "command": "node", "args": ["C:\\path\\to\\pob-verdict\\src\\server.mjs"] }
+  }
+}
+```
 
 Open a **new** conversation after installing. The first call starts the engine in about 2 seconds.
+
+To update PoB Verdict later: `git pull` then `npm install` in its folder. Path of Building itself keeps updating on its own as usual.
 
 ## Things to ask
 
@@ -122,7 +123,7 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`.
 ## Troubleshooting
 
 - **"Path of Building (PoE2) not found"**: install it, or set `POB_MCP_POB_DIR` to its folder (the one with `Launch.lua` and `lua51.dll`).
-- **Compatibility warning in `pob_status`**: a new PoB version changed something PoB Verdict uses. Update PoB Verdict: with the `npx` install, restarting your client is enough.
+- **Compatibility warning in `pob_status`**: a new PoB version changed something PoB Verdict uses. Update PoB Verdict (`git pull`, `npm install`), then restart your client.
 - **Tools don't appear**: open a new conversation, and check that `claude mcp list` shows `pob` as connected.
 
 ## How it works
