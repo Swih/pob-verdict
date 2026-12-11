@@ -546,6 +546,13 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     const ot = await call("pob_optimize_tree", { remove_points: 2, time_budget_s: 40 });
     assert.ok(!ot.error && ot.after >= ot.before && ot.no_new_violations, `${f}: ${ot.error || JSON.stringify(ot).slice(0, 300)}`);
     assert.deepEqual((await call("pob_summary")).key_stats, before, `${f}: optimize_tree changed the build`);
+    // The plan as stored (polish swaps included) gives exactly the number the search reported
+    const big = await call("pob_optimize_tree", { remove_points: 6, time_budget_s: 40 });
+    if (!big.error && big.net_added > 0) {
+      const wpb = await call("pob_what_if", { full_dps: big.objective === "FullDPS", scenarios: [{ tree_plan: big.plan_id }] });
+      const c = wpb.results[0].changes?.[big.objective];
+      assert.ok(c && Math.abs(c.after - big.after) <= 1e-6 * Math.max(1, Math.abs(big.after)), `${f}: plan ${big.after} vs what-if ${JSON.stringify(c)}`);
+    }
     const sum = await call("pob_summary");
     if (cg.objective === "FullDPS") assert.ok(Math.abs(cg.base_value - sum.key_stats.FullDPS) / sum.key_stats.FullDPS < 0.001, `${f}: FullDPS ${cg.base_value} vs sidebar ${sum.key_stats.FullDPS}`);
   }

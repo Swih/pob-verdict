@@ -2332,6 +2332,59 @@ function M.optimize_tree(a)
 			spec:AllocNode(best)
 		end
 
+		-- 3. Polish: one-point swaps between an allocated leaf and a node next to the tree, while one raises the objective.
+		-- The greedy steps cannot undo an early choice; this catches the cheap cases.
+		local swaps = 0
+		if removeN > 0 then
+			for _ = 1, 4 do
+				if not timeLeft() then break end
+				local calc = build.calcsTab:GetMiscCalculator()
+				local base = calc({}, useFull2)
+				local b = base[objective] or 0
+				-- Leaves that free one point, cheapest first
+				local leaves = {}
+				for _, node in pairs(spec.allocNodes) do
+					if removable(node) and #node.depends == 1 and not node.isAttribute then
+						local o = { removeNodes = { [node] = true, [node.id] = true } }
+						local out = calc(o, useFull2)
+						if not worse(out) then leaves[#leaves + 1] = { node = node, loss = b - (out[objective] or 0) } end
+					end
+					if not timeLeft() then break end
+				end
+				table.sort(leaves, function(x, y) return x.loss < y.loss end)
+				-- Nodes one point away, best first
+				local adds = {}
+				for _, node in pairs(spec.nodes) do
+					if addable(node) and #node.path == 1 and not node.isAttribute then
+						local out = calc({ addNodes = { [node] = true } }, useFull2)
+						if not worse(out) then adds[#adds + 1] = { node = node, gain = (out[objective] or 0) - b } end
+					end
+					if not timeLeft() then break end
+				end
+				table.sort(adds, function(x, y) return x.gain > y.gain end)
+				local done = false
+				for i = 1, math.min(5, #leaves) do
+					for j = 1, math.min(5, #adds) do
+						local l, n = leaves[i].node, adds[j].node
+						-- The added node must not hang on the removed one
+						local hangs = false
+						for _, p in ipairs(n.linked or {}) do if p == l then hangs = true end end
+						if not hangs and adds[j].gain > leaves[i].loss + 1e-6 * math.max(1, math.abs(b)) then
+							local out = calc({ addNodes = { [n] = true }, removeNodes = { [l] = true, [l.id] = true } }, useFull2)
+							if not worse(out) and (out[objective] or 0) > b + 1e-6 * math.max(1, math.abs(b)) then
+								spec:DeallocNode(l)
+								if n.path and #n.path == 1 then spec:AllocNode(n); swaps = swaps + 1; done = true
+								else spec:AllocNode(l) end
+							end
+						end
+						if done then break end
+					end
+					if done then break end
+				end
+				if not done then break end
+			end
+		end
+
 		local calc = build.calcsTab:GetMiscCalculator()
 		local reportFull = useFull2 or ctx.fullBuild
 		local out = calc({}, reportFull)
@@ -2359,7 +2412,7 @@ function M.optimize_tree(a)
 		return {
 			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
 			gain_pct = ctx.b0 ~= 0 and num(gain / math.abs(ctx.b0) * 100) or nil,
-			points_freed = freed, points_spent = used + allocCost, points_unspent = math.max(0, points - used), net_removed = #netRemove, net_added = #netAdd,
+			points_freed = freed, points_spent = used + allocCost, polish_swaps = swaps > 0 and swaps or nil, points_unspent = math.max(0, points - used), net_removed = #netRemove, net_added = #netAdd,
 			allocated = #forced > 0 and forced or nil, allocate_cost = allocCost > 0 and allocCost or nil, over_budget = points < 0 and -points or nil,
 			remove = netRemove, add = netAdd, plan_id = treePlanSeq, constraints_ok = #v == 0, no_new_violations = not worse(out), violations = #v > 0 and v or nil, changes = deltas(reportBase, out),
 			stopped = #stopped > 0 and stopped or nil,
@@ -2371,7 +2424,7 @@ function M.optimize_tree(a)
 				gain_pct = offBefore ~= 0 and num((offAfter - offBefore) / math.abs(offBefore) * 100) or nil } or nil,
 			keystones_taken = #keystones > 0 and keystones or nil, keystones_removed = #keystonesOut > 0 and keystonesOut or nil, gems = a.gems,
 			note = (timeLeft() and "" or "Time budget reached: the search stopped early. ") ..
-				"Greedy search computed in PoB: a good respec, not a proven optimum. Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
+				"Greedy search computed in PoB, then one-point swaps while one helps (polish_swaps): a good respec, not a proven optimum. Life, Energy Shield and EHP may not drop by more than defence_tolerance_pct (raise it to trade defence for damage). " ..
 				"Between nodes of equal value for the objective, the one that keeps more of 'protected' wins; protect_tolerance_pct makes it a floor. Allocated keystones are kept unless allow_keystone_removal. " ..
 				"constraints_ok: every constraint holds after the plan; no_new_violations: none is worse than at the start (violations marked 'already' were broken before the plan and are not fixed by it). 'stopped' says why fewer points were freed or spent than asked. Nodes marked conditional depend on a config condition: 'conditions' names the option and whether the config meets it (met). " ..
 				"without_enemy_conditions repeats the objective with the enemy states of the config off: a smaller gain there means the plan rests on them. Keystones change the rules of the game: read their drawbacks before recommending one. " ..
