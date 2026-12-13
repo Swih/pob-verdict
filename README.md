@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/banner.jpg" width="100%" alt="PoB Verdict: a gavel that is also a pair of scales weighs a sword against an amulet, and the sword wins"></p>
+<p align="center"><img src="docs/banner.jpg" width="100%" alt="PoB Verdict: in a dark cathedral, a gavel that is also a pair of scales weighs Mageblood against Headhunter, with Kalandra's Touch hanging from its gem. Weighed. Measured. Judged."></p>
 
 # PoB Verdict: ask an AI about your Path of Exile 2 build
 
@@ -344,6 +344,6 @@ MIT © Swih. See [LICENSE](LICENSE).
 
 Built on [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) (MIT). `pob-shim/` contains two of its headless files, unmodified, with its license. The exact respec uses the [HiGHS](https://highs.dev) solver through the `highs` npm package (MIT).
 
-The artwork was made with Gemini.
+The artwork is fan art made with Gemini. Mageblood, Headhunter and Kalandra's Touch are items of Path of Exile 2, designed by Grinding Gear Games.
 
 PoB Verdict is a fan project. It is not affiliated with or endorsed by Path of Building Community or Grinding Gear Games. Path of Exile is a trademark of Grinding Gear Games.
