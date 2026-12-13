@@ -1,0 +1,7 @@
+name: Idea
+description: A question about your build that PoB Verdict should be able to answer
+body:
+  - type: textarea
+    id: idea
+    attributes: { label: "What would you like to ask it?" }
+    validations: { required: true }

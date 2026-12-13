@@ -1,9 +1,8 @@
-<p align="center"><img src="icon.png" width="96" alt=""></p>
+<p align="center"><img src="docs/banner.jpg" width="100%" alt="PoB Verdict: a gavel that is also a pair of scales weighs a sword against an amulet, and the sword wins"></p>
 
-<h1 align="center">PoB Verdict</h1>
+# PoB Verdict: ask an AI about your Path of Exile 2 build
 
-<p align="center"><b>Min-max your Path of Exile 2 build with Path of Building, in plain words.</b><br>
-Every number in the answer is computed by Path of Building itself, on your PC.</p>
+**PoB Verdict connects Claude, Codex or any MCP client to your own Path of Building (PoE2).** Ask about your Path of Exile 2 build in plain words: which item to wear, what to upgrade first, where the next passive points go. Every number in the answer is computed by Path of Building itself, on your PC.
 
 **Copy this, give it to Claude Code or Codex, and ask about your build:**
 
@@ -13,13 +12,20 @@ Then tell me how to give you my Path of Exile 2 build.
 ```
 
 <p align="center">
-  <a href="https://github.com/Swih/pob-verdict/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Swih/pob-verdict?label=release"></a>
-  <a href="https://github.com/Swih/pob-verdict/actions/workflows/pob-canary.yml"><img alt="Tested against every new PoB release" src="https://github.com/Swih/pob-verdict/actions/workflows/pob-canary.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/Swih/pob-verdict"></a>
-  <a href="https://glama.ai/mcp/servers/Swih/pob-verdict"><img alt="PoB Verdict on Glama" src="https://glama.ai/mcp/servers/Swih/pob-verdict/badges/score.svg" height="20"></a>
+  <a href="https://github.com/Swih/pob-verdict/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Swih/pob-verdict?style=flat-square&label=release&labelColor=1a2028&color=b3161d"></a>
+  <a href="https://github.com/Swih/pob-verdict/actions/workflows/pob-canary.yml"><img alt="Tested against the newest PoB" src="https://img.shields.io/github/actions/workflow/status/Swih/pob-verdict/pob-canary.yml?branch=main&style=flat-square&label=newest%20PoB&labelColor=1a2028"></a>
+  <img alt="Path of Exile 2" src="https://img.shields.io/badge/Path%20of%20Exile-2-b3161d?style=flat-square&labelColor=1a2028">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/Swih/pob-verdict?style=flat-square&labelColor=1a2028&color=5b6b7d"></a>
 </p>
+<p align="center"><a href="#install">Install</a> · <a href="#things-to-ask">Things to ask</a> · <a href="#tools">Tools</a> · <a href="#questions-players-ask">Questions players ask</a> · <a href="#troubleshooting">Troubleshooting</a></p>
 
-PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude Code, Codex, Claude Desktop, or any other MCP client, Path of Building (PoE2): 31 tools to read a build, explain any number, say what each piece is worth, rate your gear, compare items, rank uniques, affixes, anoints, runes, jewel sockets and support gems, value an orb on an item, plan weapon set passives, respec or repair the tree, plan the leveling, compare with the best players of your class, and quote PoE2's rules from PoB's game data. A build saved in Path of Building is read again each time you save it. In Claude Code and Codex it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
+## What an answer looks like
+
+You give it a build (a PoB code, a pobb.in link, or a build saved in Path of Building), the items you found, and your conditions.
+
+<p align="center"><img src="docs/verdict.svg" width="100%" alt="Question: which weapon should I use against bosses, keeping my resistances capped? Storm Song gives 3.2% more DPS. Cinder Pillar gives 32.8% but cold resistance falls to 38%. Glass Song loses 13.3%. Verdict: Cinder Pillar with the Frost Loop ring from the stash, 32.8% more DPS with resistances capped."></p>
+
+The best weapon on paper broke a resistance cap, and a ring already in the stash fixed it. The build, the items and the question are [in this repository](evals/weapon-choice/prompt.md): run it yourself.
 
 **Sure gains first.** *"Rate my gear. What is the one upgrade that pays most?"*
 
@@ -30,15 +36,6 @@ first: +1 to Level of all Spell Skills (T3 of 3, 33% of the best roll): +27.4% a
 ```
 
 Each affix also comes with what it is worth to your build, and the ones you cannot drop: here the amulet's +40 Intelligence, without which a gem's requirement is no longer met.
-
-**Decisions under constraints.** *"Here are three wands I found. Which one is best against a pinnacle boss while keeping my resistances capped? If the best one breaks a cap, can the ring in my stash fix it?"*
-
-```
-Highest raw CombinedDPS: Storm Wand (+83.5%).
-But it breaks your constraints: Cold resistance 60% is 15% under its cap.
-Best option that keeps every constraint on its own: Ember Wand (+33.4%).
-Best overall: Storm Wand together with Sapphire Ring (stash), which restores the constraints.
-```
 
 **What the best players do.** *"Compare me with the top players of my class."*
 
@@ -58,7 +55,7 @@ The assistant can then equip the winning combination and save it as a new build.
   - after a game patch, the new skills and items can take days to reach a PoB release: `pob_update` can use PoB's development data until your PoB has them;
   - new skills whose data PoB has not finished (a 1.0 Cyclone shows a third of its damage) are completed from the skill's own types, and the answer says so;
   - it checks at startup that everything it uses still exists in your PoB. If a brand new release changed too much, it runs the last release it was tested with until PoB Verdict is updated;
-  - a canary tests every new PoB release (and PoB's dev branch) every 6 hours.
+  - an automatic test runs every day against the newest PoB release and PoB's dev branch.
 - **Private and respectful of GGG's terms.** No account, no `POESESSID`, no request to pathofexile.com, no trade search, no telemetry.
 
 ## Requirements
@@ -145,6 +142,10 @@ PoB Verdict is also listed in the official [MCP Registry](https://registry.model
 - *"Which support should replace Rapid Attacks on my main skill, against a pinnacle boss?"*
 - *"What does my DPS assume? Show me the config, and how much I lose without Shock and Frenzy charges."*
 - *"Where does my crit chance come from? Which passives and items give the most?"*
+
+<details>
+<summary><b>More questions</b>: uniques, respecs, leveling, orbs, weapon sets, jewels, game rules</summary>
+
 - *"Compare my build with this one: https://pobb.in/… What do they do differently, and what explains the DPS gap?"*
 - *"Is there a unique body armour that beats mine without losing my resistance caps?"*
 - *"Respec 8 points for more boss DPS without losing life or energy shield. Which points go, which come?"*
@@ -164,9 +165,16 @@ PoB Verdict is also listed in the official [MCP Registry](https://registry.model
 - *"How long does freeze last on bosses in PoE2? What is the armour formula?"* Answered from PoB's game data, not from PoE1 memory.
 - *"Equip the winner and save the build as 'boss variant'."* It then shows up in Path of Building's build list.
 
+</details>
+
 In Claude Code and Codex, the `min-max` skill loads by itself when you talk about your build. Other MCP clients get two prompts instead: **`decide_gear`** (choose between items) and **`audit_build`** (a guided review).
 
 ## Tools
+
+31 tools: read a build, explain any number, rate gear, compare items, rank uniques, affixes and support gems, plan passives and respecs, plan the leveling, compare with top players. You never call them by name: you ask, the assistant picks.
+
+<details>
+<summary><b>Every tool, one by one</b></summary>
 
 | Tool | What it does |
 |---|---|
@@ -201,6 +209,8 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 | `pob_status` | Which PoB computes the numbers, its version, the compatibility check, and whether a newer PoB Verdict is out |
 | `pob_update` | Have your PoB update itself to the newest release. Also: use PoB's development data for a new patch (`dev`), go back to your PoB (`installed`), or say where a portable PoB is (`folder`). The build stays loaded |
 
+</details>
+
 Comparison tools never change your build. Changes happen only through `pob_apply` and `pob_config set`, and `pob_undo` takes them back. Nothing is written to disk unless you ask for a save, and an existing file is never overwritten without confirmation.
 
 ## Privacy and network
@@ -215,6 +225,9 @@ It never contacts pathofexile.com or poe.ninja and never asks for or reads your 
 
 ## Configuration (optional)
 
+<details>
+<summary><b>Environment variables</b></summary>
+
 | Variable | Use |
 |---|---|
 | `POB_MCP_POB_DIR` | Use another PoB (PoE2) install folder, or a git checkout of PathOfBuilding-PoE2 |
@@ -227,7 +240,28 @@ It never contacts pathofexile.com or poe.ninja and never asks for or reads your 
 
 With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop extension, the same options are in the extension's settings.
 
+</details>
+
+## Questions players ask
+
+**Can an AI read my Path of Building code?** On its own, badly: the code is a compressed file, and a chatbot guesses the maths. With PoB Verdict the AI opens the build in Path of Building and reads the real numbers.
+
+**Does it work with ChatGPT?** With Codex, OpenAI's coding app, yes. Not on the ChatGPT website: PoB Verdict runs on your PC, and the website cannot reach it.
+
+**Does it touch the game or my account?** No. It reads a build and runs Path of Building. It never opens, reads or controls the game, and never contacts pathofexile.com.
+
+**Does it work for Path of Exile 1?** No, Path of Exile 2 only.
+
+**Is it free?** Yes, MIT license. Your AI app may need its own subscription.
+
+**Do I need to know how to code?** No. Paste the prompt at the top into Claude Code or Codex, or double-click the extension for Claude Desktop.
+
+**My PoB does not know the new skills or items. What now?** Ask *"is my PoB up to date?"*. PoB Verdict tells you, and can have PoB update itself.
+
 ## Limitations
+
+<details>
+<summary><b>What it does not do, and what to keep in mind</b></summary>
 
 - Windows only, like Path of Building. Path of Exile 2 only.
 - Weapon swap: an item in a `Swap` slot only counts for skills on weapon set 2, as in PoB; the comparison tools say so. A two-handed weapon takes the off-hand out, as in PoB.
@@ -244,6 +278,8 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 - An item text is tested exactly as written. Unlike a paste in PoB, it does not take the anoint or runes of the item it replaces.
 - DPS depends on PoB's config (enemy, charges, buffs, custom modifiers). `pob_config changed_only` shows what the build assumes; every comparison tool accepts a `config` to test under the same conditions.
 
+</details>
+
 ## Troubleshooting
 
 - **"Path of Building (PoE2) is not installed on this PC"**: install it from [its latest release](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest) and ask again. For a portable PoB, give its folder: *"my PoB is in D:\PoB"*.
@@ -255,6 +291,11 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 
 ## How it works
 
+<details>
+<summary><b>Under the hood</b></summary>
+
+PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude Code, Codex, Claude Desktop, or any other MCP client, Path of Building (PoE2): 31 tools to read a build, explain any number, say what each piece is worth, rate your gear, compare items, rank uniques, affixes, anoints, runes, jewel sockets and support gems, value an orb on an item, plan weapon set passives, respec or repair the tree, plan the leveling, compare with the best players of your class, and quote PoE2's rules from PoB's game data. A build saved in Path of Building is read again each time you save it. In Claude Code and Codex it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
+
 - `src/server.mjs` is the MCP server (stdio). It starts `src/engine-worker.mjs` in a separate process.
 - `src/start.mjs`, the plugins' entry point, installs the npm packages on the first start. `src/pob-source.mjs` chooses the PoB to run and keeps the copies.
 - The worker loads PoB's own `lua51.dll` (LuaJIT) through [koffi](https://koffi.dev), runs PoB's `HeadlessWrapper.lua`, then the bridge (`src/lua/bridge/`, four files run as one chunk).
@@ -265,7 +306,12 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 - The plugin is the repository itself: `.claude-plugin/` for Claude Code, `.codex-plugin/` and `.agents/plugins/marketplace.json` for Codex, and `skills/min-max/SKILL.md` (the method).
 - The Claude Desktop extension is built by `scripts/build-mcpb.mjs` from `manifest.json` ([MCP Bundle](https://github.com/anthropics/mcpb) format) and attached to each release. `server.json` is the entry in the [MCP Registry](https://registry.modelcontextprotocol.io), published from each release by `.github/workflows/mcp-registry.yml`.
 
+</details>
+
 ## Development
+
+<details>
+<summary><b>Tests, builds and evals</b></summary>
 
 ```powershell
 npm install
@@ -288,12 +334,16 @@ node evals/pob-cli.mjs batch '[{"tool":"pob_optimize_tree","args":{"extra_points
 
 `pob-cli.mjs` also lets an agent without MCP access solve the tasks from a shell. Each release so far came from agents doing exactly that and listing what slowed them down or misled them.
 
-Issues and pull requests are welcome.
+</details>
+
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). A wrong number is the most useful thing you can report.
 
 ## Credits and license
 
 MIT © Swih. See [LICENSE](LICENSE).
 
 Built on [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) (MIT). `pob-shim/` contains two of its headless files, unmodified, with its license. The exact respec uses the [HiGHS](https://highs.dev) solver through the `highs` npm package (MIT).
+
+The artwork was made with Gemini.
 
 PoB Verdict is a fan project. It is not affiliated with or endorsed by Path of Building Community or Grinding Gear Games. Path of Exile is a trademark of Grinding Gear Games.

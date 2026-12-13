@@ -1,0 +1,21 @@
+name: Wrong number or wrong advice
+description: PoB Verdict says something your Path of Building does not
+labels: [bug]
+body:
+  - type: textarea
+    id: question
+    attributes: { label: "What did you ask, and what did it answer?" }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: "What does your Path of Building show?" }
+  - type: input
+    id: build
+    attributes: { label: Build, description: "pobb.in link or PoB code. It is public here: remove the character name if you prefer." }
+  - type: input
+    id: versions
+    attributes: { label: Versions, description: "Ask \"what does pob_status say?\" and copy the versions of PoB Verdict and PoB." }
+    validations: { required: true }
+  - type: dropdown
+    id: client
+    attributes: { label: AI app, options: [Claude Code, Claude Desktop, Codex, Other] }
