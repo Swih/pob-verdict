@@ -184,25 +184,26 @@ function M.optimize_tree(a)
 
 		-- 1. Free points: lowest loss per point first; constraints must not get worse.
 		local est, est2 = {}, {}
-		-- Removing a node also frees the nodes that hang on it (node.depends): none of them may be kept,
+		-- Removing a node also frees the nodes that hang on it (leavesWith): none of them may be kept,
 		-- and keystones stay unless allowed (PoB often gives them no value, yet they define the build)
 		local function removable(node)
 			if not (node.alloc and node.type ~= "ClassStart" and node.type ~= "AscendClassStart" and not node.isFreeAllocate
 				and not node.isMultipleChoiceOption and (node.allocMode or 0) == 0
 				and (a.include_ascendancy or not node.ascendancyName) and node.depends and #node.depends > 0) then return false end
-			for _, dep in ipairs(node.depends) do
+			for _, dep in ipairs(leavesWith(node)) do
 				if keep[dep.id] or (dep.type == "Keystone" and not a.allow_keystone_removal) or (dep.ascendancyName and not a.include_ascendancy) then return false end
 			end
 			return true
 		end
 		local first = true
-		while freed < removeN and timeLeft() do
+		local refunds = 0
+		while refunds < removeN and timeLeft() do
 			local calc = Crit.wrap(miscCalc())
 			local base = calc({}, useFull2)
 			local b, b2 = base[objective] or 0, secondary and base[secondary] or 0
 			local function lossOf(node)
 				local o = { removeNodes = {} }
-				for _, dep in ipairs(node.depends) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
+				for _, dep in ipairs(leavesWith(node)) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
 				local out = calc(o, useFull2)
 				if worse(out) then return math.huge, math.huge end
 				return (b - (out[objective] or 0)) / #node.depends, secondary and (b2 - (out[secondary] or 0)) / #node.depends or 0
@@ -214,7 +215,7 @@ function M.optimize_tree(a)
 			end
 			local cands = {}
 			for _, node in pairs(spec.allocNodes) do
-				if removable(node) and #node.depends <= removeN - freed then cands[#cands + 1] = node end
+				if removable(node) and #leavesWith(node) <= removeN - refunds then cands[#cands + 1] = node end
 			end
 			if #cands == 0 then
 				stopped[#stopped + 1] = string.format("Freed %d of %d points: no other node can be removed (keystones, ascendancy, kept nodes and nodes that others hang on stay, and a removal must fit the points left)", freed, removeN)
@@ -237,7 +238,7 @@ function M.optimize_tree(a)
 				local nb_, nl_, nv_
 				for i = 1, math.min(8, #cands) do
 					local o = { removeNodes = {} }
-					for _, dep in ipairs(cands[i].depends) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
+					for _, dep in ipairs(leavesWith(cands[i])) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
 					local okN, out = pcall(calc, o, useFull2)
 					if okN then
 						local l = b - (out[objective] or 0)
@@ -256,7 +257,8 @@ function M.optimize_tree(a)
 					secondary and (" or lowers " .. secondary .. " below its floor (protect_tolerance_pct)") or "", nextNote)
 				break
 			end
-			freed = freed + #best.depends
+			-- A weapon set's node that goes too is one more refund, but gives no point for the rest of the tree
+			refunds, freed = refunds + #leavesWith(best), freed + #best.depends
 			spec:DeallocNode(best)
 		end
 
@@ -368,7 +370,7 @@ function M.optimize_tree(a)
 				-- one: the respec stays within the points the player asked to change.
 				local leaves = {}
 				for _, node in pairs(spec.allocNodes) do
-					if removable(node) and #node.depends == 1 and not node.isAttribute then
+					if removable(node) and #leavesWith(node) == 1 and not node.isAttribute then
 						local v, bad = rank({ removeNodes = { [node] = true, [node.id] = true } })
 						if not bad then leaves[#leaves + 1] = { node = node, loss = (rb - v) / math.max(1e-9, math.abs(rb)) } end
 					end

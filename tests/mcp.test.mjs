@@ -688,6 +688,20 @@ test("weapon set passives: counted as PoB does, each set computed, the plan for 
   assert.match((await call("pob_apply", { allocate: [15969], weapon_set: 3 })).error ?? "", /weapon_set|less than or equal/);
 });
 
+test("a passive that carries weapon set nodes takes them with it, and a respec counts them", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "carried" });
+  // 26739 holds Breaking Point (7777) and Elemental Penetration (22873): PoB drops them with it but does not list them
+  await call("pob_apply", { allocate: [22873], weapon_set: 1 });
+  for (const n of [1, 2, 4]) {
+    const plan = await call("pob_optimize_tree", { remove_points: n, time_budget_s: 20 });
+    assert.ok(!plan.error && (plan.remove ?? []).length <= n, `remove_points ${n} refunds ${JSON.stringify(plan.error ?? plan.remove?.map((x) => x.id))}`);
+  }
+  const what = (await call("pob_what_if", { scenarios: [{ deallocate: [26739] }] })).results[0].changes.CombinedDPS;
+  const real = await call("pob_apply", { deallocate: [26739] });
+  assert.ok(real.done.some((d) => /7777/.test(d)) && real.done.some((d) => /22873/.test(d)), JSON.stringify(real.done));
+  assert.ok(Math.abs(what.after - real.changes.CombinedDPS.after) < 0.05, `${what.after} predicted, ${real.changes.CombinedDPS.after} in PoB`);
+});
+
 test("a radius jewel is computed in every socket; rows match a real equip, moving an equipped one too", async () => {
   await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "jewels" });
   const jewel = "Rarity: MAGIC\nBlasting Time-Lost Sapphire\nTime-Lost Sapphire\nRadius: Medium\nSmall Passive Skills in Radius also grant 2% increased Spell Damage\nNotable Passive Skills in Radius also grant 3% increased Area of Effect";

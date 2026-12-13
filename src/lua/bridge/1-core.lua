@@ -130,6 +130,27 @@ end
 
 -- Stats that only apply under a condition PoB reads from the config (crit recently, enemy ignited…)
 local CONDITION_WORDS = { "recently", "if ", "while ", "when ", "against ", "on full ", "on low " }
+-- What goes when a node is removed: the nodes PoB lists as depending on it, and those of a weapon set that hold on
+-- to nothing else (PoB leaves them out of 'depends', then drops them when it rebuilds the tree)
+local function leavesWith(node)
+	local list, gone, set = {}, {}, {}
+	for _, d in ipairs(node.depends or { node }) do list[#list + 1] = d; gone[d.id] = true end
+	for id, n in pairs(build.spec.allocNodes) do if (n.allocMode or 0) ~= 0 and not gone[id] then set[id] = n end end
+	if not next(set) then return list end
+	local held, grown = {}, true
+	while grown do
+		grown = false
+		for id, n in pairs(set) do
+			local ok = held[id] == nil and (n.isFreeAllocate or (n.intuitiveLeapLikesAffecting and #n.intuitiveLeapLikesAffecting > 0))
+			for _, p in ipairs(held[id] == nil and not ok and n.linked or {}) do
+				if p.alloc and not gone[p.id] and ((p.allocMode or 0) == 0 or (held[p.id] and p.allocMode == n.allocMode)) then ok = true; break end
+			end
+			if ok then held[id] = true; grown = true end
+		end
+	end
+	for id, n in pairs(set) do if not held[id] then list[#list + 1] = n end end
+	return list
+end
 local function isConditional(line)
 	local l = line:lower()
 	for _, w in ipairs(CONDITION_WORDS) do if l:find(w, 1, true) then return true end end
@@ -406,7 +427,7 @@ local function override(sc)
 			if node.alloc then
 				-- PoB keys removeNodes by node object for the tree and by id for granted passives
 				o.removeNodes[node] = true; o.removeNodes[node.id] = true
-				for _, dep in ipairs(node.depends or {}) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
+				for _, dep in ipairs(leavesWith(node)) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
 			end
 		end
 	end

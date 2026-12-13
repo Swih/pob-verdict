@@ -948,13 +948,14 @@ function M.weapon_sets(a)
 				for _, node in pairs(spec.allocNodes) do
 					if (node.allocMode or 0) == n then
 						local o = { removeNodes = {} }
-						for _, dep in ipairs(node.depends or { node }) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
+						local leaving = leavesWith(node)
+						for _, dep in ipairs(leaving) do o.removeNodes[dep] = true; o.removeNodes[dep.id] = true end
 						local okR, r = pcall(calc, o, full)
 						local row = { id = node.id, name = node.dn, type = node.type }
 						if okR then
 							row.worth_pct = b0 ~= 0 and num((b0 - (r[objective] or 0)) / math.abs(b0) * 100) or nil
 							row.ehp_worth_pct = (out.TotalEHP or 0) ~= 0 and num((out.TotalEHP - (r.TotalEHP or 0)) / out.TotalEHP * 100) or nil
-							if #(node.depends or {}) > 1 then row.with_dependents = #node.depends - 1 end
+							if #leaving > 1 then row.with_dependents = #leaving - 1 end
 						end
 						nodes[#nodes + 1] = row
 					end
