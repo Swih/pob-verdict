@@ -722,10 +722,8 @@ end
 -- all best tier, top roll), and what the same item with every affix perfect would give. Upgrading an item into a
 -- better copy of itself changes nothing else in the build: that gain is the surest one to aim for on trade.
 local GEAR_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt" }
--- Trade search link (opened by the player; nothing here contacts the site), in the form PoB opens:
--- trade2/search/<league>?q=<query>. Stat ids come from PoB's mod data (tradeHashes).
-local function urlEncode(str) return (str:gsub("([^%w_%-%.~])", function(c) return string.format("%%%02X", c:byte()) end)) end
-local TRADE_SITE = "https://www.pathofexile.com/trade2/search/"
+-- Trade searches (opened by the player; nothing here contacts the site): the bridge gives the query, src/trade.mjs makes the
+-- link. Stat ids come from PoB's mod data (tradeHashes).
 -- Stats the site also totals over every source (hybrids, all-resistance lines): the copy may roll them differently
 local PSEUDO = { ["+# to maximum life"] = "life", ["+# to maximum mana"] = "mana", ["#% increased movement speed"] = "increased_movement_speed",
 	["+# to strength"] = "strength", ["+# to dexterity"] = "dexterity", ["+# to intelligence"] = "intelligence",
@@ -768,7 +766,7 @@ local function itemResists(item)
 end
 -- A copy of the item at least as good on the affixes this build values (weighted by what each one is worth, per point),
 -- that keeps the affixes requirements need and the resistances the build would otherwise lose under its caps
-local function betterCopyLink(item, affs, out, league)
+local function betterCopyQuery(item, affs, out)
 	local byId, order, keep, total = {}, {}, {}, 0
 	local kept = {}
 	for _, x in ipairs(affs) do
@@ -798,8 +796,7 @@ local function betterCopyLink(item, affs, out, league)
 	table.sort(keep, function(x, y) return x.id < y.id end)
 	local stats = { { type = "weight", value = { min = math.floor(total * 100) / 100 }, filters = weighted } }
 	if #keep > 0 then stats[2] = { type = "and", filters = keep } end
-	local q = { query = { type = item.baseName, stats = stats, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } }, sort = { ["statgroup.0"] = "desc" } }
-	return TRADE_SITE .. urlEncode(league or "Standard") .. "?q=" .. urlEncode(dkjson.encode(q))
+	return { status = { option = "securable" }, type = item.baseName, stats = stats, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } }
 end
 
 function M.gear_score(a)
@@ -912,7 +909,7 @@ function M.gear_score(a)
 						unrecognised = #dec.unknown > 0 and dec.unknown or nil,
 						perfect = { objective_gain_pct = pct(perfect[obj] or 0, b0), ehp_change_pct = pct(perfect.TotalEHP or 0, e0), changes = deltas(base, perfect), crit_only = Crit.row(ctx, perfect, base, obj) },
 						best_tiers_average_roll = { objective_gain_pct = pct(avg[obj] or 0, b0), ehp_change_pct = pct(avg.TotalEHP or 0, e0) },
-						trade_search = betterCopyLink(cur, forTrade, base, a.league) }
+						trade_search = betterCopyQuery(cur, forTrade, base) }
 				end)
 				if okR then rows[#rows + 1] = row else skipped[#skipped + 1] = { slot = name, item = cur.name, reason = "could not be read: " .. tostring(row) } end
 			end
@@ -953,7 +950,7 @@ function M.gear_score(a)
 			end
 		end
 		return { objective = obj, enemy = enemyInfo(), verdict = table.concat(lines, " "), crit_only_warning = Crit.warning(ctx.critWhy), results = rows, skipped = #skipped > 0 and skipped or nil,
-			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build: the % of " .. obj .. " lost without it, as pob_worth measures; ehp_worth_pct the same for EHP. Affixes are measured one at a time: two that give the same resistance are not independent (dropping both can uncap it), so test a set of changes together in pob_what_if. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (a realistic target): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). trade_search: a link for the player to open (league " .. (a.league or "Standard, unless 'league' is given") .. "): same base, a weighted sum of the affixes this build values (weight per point = % of " .. obj .. (obj ~= "TotalEHP" and " plus % of EHP" or "") .. " the affix gives) at least this item's, best first, keeping the affixes requirements need, utility affixes (not_measured) and the resistances the build would lose under its caps (runes left out: the player sockets new ones). unrecognised lines are not in it. Give it as a link; never fetch it. Nothing was changed." }
+			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build: the % of " .. obj .. " lost without it, as pob_worth measures; ehp_worth_pct the same for EHP. Affixes are measured one at a time: two that give the same resistance are not independent (dropping both can uncap it), so test a set of changes together in pob_what_if. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (a realistic target): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). trade_search: a link for the player to open: same base, a weighted sum of the affixes this build values (weight per point = % of " .. obj .. (obj ~= "TotalEHP" and " plus % of EHP" or "") .. " the affix gives) at least this item's, keeping the affixes requirements need, utility affixes (not_measured) and the resistances the build would lose under its caps (runes left out: the player sockets new ones). unrecognised lines are not in it. Give it as a link; never fetch it. pob_trade_search makes the search for any base, weighted line by line. Nothing was changed." }
 	end)
 end
 
@@ -1651,15 +1648,13 @@ function M.craft_item(a)
 		if id and byId[id] and v then byId[id].value.min = byId[id].value.min + v end
 	end
 	for _, f in ipairs(want) do f.value.min = math.floor(f.value.min * 10 + 1e-6) / 10 end
-	local search = #want > 0 and (TRADE_SITE .. urlEncode(a.league or "Standard") .. "?q=" .. urlEncode(dkjson.encode({
-		query = { type = a.base, stats = { { type = "and", filters = want } }, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } },
-		sort = { price = "asc" } }))) or nil
+	local search = #want > 0 and { status = { option = "securable" }, type = a.base, stats = { { type = "and", filters = want } }, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } } or nil
 	local critWhy = Crit.hasLine(lines) and Crit.forBuild() or nil
 	return {
 		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl, trade_search = search,
 		crit_only_warning = Crit.warning(critWhy, "On the loaded build this affix is worth about that part of what PoB shows for it."),
 		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. " ..
-			"trade_search: a link for the player to open (league " .. (a.league or "Standard, unless 'league' is given") .. "): the same base with each affix at least this roll (life, attributes and resistances as totals from any affix); give it as a link, never fetch it. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
+			"trade_search: a link for the player to open: the same base with each affix at least this roll (life, attributes and resistances as totals from any affix); give it as a link, never fetch it. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
 	}
 end
 

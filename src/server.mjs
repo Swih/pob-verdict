@@ -16,8 +16,9 @@ import { readBuild, withPobGems, groupEntries, commonAffixes, buildsPageLink } f
 import { CHANNELS, compareVersions, getChannel, latest, saveSetting, savedSetting, setChannel } from "./pob-source.mjs";
 import { Collector, clipboardBuild } from "./clipboard.mjs";
 import { exactTree } from "./tree-ilp.mjs";
+import { CURRENT_LEAGUE, withTradeLinks } from "./trade.mjs";
 
-const VERSION = "0.36.0";
+const VERSION = "0.37.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -32,7 +33,7 @@ Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, the
 - Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first. pob_undo takes a change back.
 - Lead with gains you are sure of: pob_gear_score rates each equipped rare and measures a better copy of it, which changes nothing else in the build. Gem, passive and config changes depend on what the player can change: present them as options with their condition.
 - Gains do not add up: test the final combination in one pob_what_if scenario before quoting it.
-- No prices and no trade requests: say what to look for, not what it costs.`;
+- To buy an upgrade, offer trade links yourself: pob_trade_search gives one for any slot (rings, bow, armour, jewels…), its weighted sum being the gain for this build. The player opens them: never fetch the trade site, never quote a price.`;
 const server = new McpServer({ name: "pob-verdict", version: VERSION }, { instructions: INSTRUCTIONS });
 
 const MAX_TEXT = 60_000; // keep tool results small enough for any context window
@@ -674,17 +675,53 @@ tool("pob_orb_value", {
   annotations: RO,
 }, async (a) => engine.call("orb_value", a, { timeoutMs: ((a.time_budget_s ?? 90) + 60) * 1000 }));
 
+// The league the player trades in: asked once, then remembered
+function tradeLeague(league) {
+  if (league?.trim()) { saveSetting("trade_league", league.trim()); return { league: league.trim() }; }
+  const saved = savedSetting("trade_league");
+  return saved ? { league: saved } : { league: CURRENT_LEAGUE, league_note: `Links are for ${CURRENT_LEAGUE}. Ask the player which league they play in; pass it once as 'league', it is remembered.` };
+}
+
+// A bridge call whose trade searches become links for that league
+async function withLinks(method, { league, ...a }, opts) {
+  const l = tradeLeague(league), result = await engine.call(method, a, opts);
+  return { ...l, ...withTradeLinks(result, l.league) };
+}
+
 tool("pob_gear_score", {
   title: "Score the equipped rares",
   description: "Rates each equipped rare: affix tiers and rolls against the best (score /100), each affix's worth to this build, the gain of a perfect copy and a trade search link for a better one. Slots ranked by that gain: the surest upgrades.",
   inputSchema: {
     slots: z.array(z.string()).max(12).optional().describe("Default: every gear slot of the main skill's weapon set"),
-    league: z.string().optional().describe("Trade league for the links (default Standard)"),
+    league: z.string().max(60).optional().describe("Trade league, remembered"),
     ...gearGoal,
     time_budget_s: z.number().int().min(10).max(300).optional().describe("Default 90"),
   },
   annotations: RO,
-}, async (a) => engine.call("gear_score", a, { timeoutMs: 330_000 }));
+}, async (a) => withLinks("gear_score", a, { timeoutMs: 330_000 }));
+
+tool("pob_trade_search", {
+  title: "Trade links weighted for this build",
+  description: "Trade site link for any slot (ring, bow, armour, jewel, Time-Lost jewel…) whose weighted Sum is the item's gain in % for this build: each line weighted by its worth per point in PoB, with the sum to beat, a minimum, the ideal item and a check. No slot: all slots ranked, a link each. Offer these links whenever the player wants an upgrade.",
+  inputSchema: {
+    slot: z.string().optional().describe("'Ring 1', 'Weapon 1', 'Jewel', 'Jewel <node id>'…"),
+    jewel: z.enum(["normal", "time_lost"]).optional(),
+    radius: z.enum(["small", "medium", "large"]).optional().describe("Time-Lost; default all"),
+    base: z.string().optional(),
+    league: z.string().max(60).optional().describe("As on the trade site; remembered"),
+    min_sum: z.number().min(0).max(1000).optional(),
+    require: z.array(z.object({ line: z.string().max(120), min: z.number().optional() })).max(6).optional().describe("e.g. {line: 'maximum life', min: 100}"),
+    ignore: z.array(z.string().min(3).max(80)).max(6).optional().describe("Lines of no use to the player, e.g. 'attack speed' when they fire one shot and wait"),
+    keep: z.boolean().optional().describe("Require the resistances, attributes, Spirit and movement speed the current item brings (default true)"),
+    ehp_weight: z.number().min(0).max(5).optional().describe("What 1% EHP counts against 1% of the objective (default 0)"),
+    budget: z.object({ max: z.number().positive(), currency: z.enum(["exalted", "divine", "chaos"]) }).optional(),
+    in_person: z.boolean().optional().describe("Also listings without instant buyout"),
+    item_level: z.number().int().min(1).max(100).optional(),
+    limit: z.number().int().min(1).max(30).optional(),
+    ...gearGoal,
+  },
+  annotations: RO,
+}, async (a) => withLinks("trade_search", a, { timeoutMs: 330_000 }));
 
 tool("pob_craft_item", {
   title: "Make a realistic rare item",
@@ -698,7 +735,7 @@ tool("pob_craft_item", {
     league: z.string().max(60).optional(),
   },
   annotations: RO,
-}, async (a) => engine.call("craft_item", a));
+}, async (a) => withLinks("craft_item", a));
 
 tool("pob_optimize_tree", {
   title: "Respec the passive tree",
@@ -842,7 +879,7 @@ server.registerPrompt("audit_build", {
 4. Gear first (sure gains): pob_gear_score rates each rare and measures a better copy of it; then pob_rank_mods (what to look for) and pob_rank_uniques for the weakest slots.
    Damage: pob_get_skills, then pob_suggest_gems on the main skill, and pob_suggest_nodes for CombinedDPS and for Life or EnergyShield. A support PoB values little may be kept for comfort (area, speed, mechanics PoB does not count): ask before proposing to drop it.
 5. Check every recommendation with pob_what_if before stating a number. Never invent numbers.
-6. End with the 3 best changes ranked by impact, each with its measured gain, and ask before applying anything with pob_apply.`,
+6. End with the 3 best changes ranked by impact, each with its measured gain, and ask before applying anything with pob_apply. Offer the trade links of pob_trade_search for the slots worth upgrading.`,
     },
   }],
 }));

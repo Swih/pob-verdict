@@ -9,6 +9,7 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { decodeSearch } from "../src/trade.mjs";
 // ManaNetPerSecond in "changes" is derived (regeneration + leech - cost per second) from unrounded values: equal within rounding
 const stat = (ks, k, v) => { if (k !== "ManaNetPerSecond") return ks[k]; const d = (ks.ManaRegenRecovery ?? 0) + (ks.ManaLeechGainRate ?? 0) - (ks.ManaPerSecondCost ?? 0); return Math.abs(d - v) <= 0.02 ? v : d; };
 
@@ -47,13 +48,13 @@ test("lists the curated tools and the audit prompt", async () => {
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
     "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_leveling", "pob_load_build", "pob_mechanics", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_orb_value", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
-    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_update", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
+    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_trade_search", "pob_undo", "pob_update", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
   // Definitions go with every request: keep them lean
   const defs = JSON.stringify(tools);
   assert.ok(!defs.includes("9007199254740991") && !defs.includes("$schema"), "no SDK filler in the tool definitions");
-  assert.ok(defs.length < 33_000, `tool definitions grew to ${defs.length} characters`);
+  assert.ok(defs.length < 35_500, `tool definitions grew to ${defs.length} characters`);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -368,11 +369,10 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   const gsw = await call("pob_gear_score", { slots: ["Weapon 1"], league: "Some League" });
   assert.ok(!gsw.error && gsw.results[0]?.slot === "Weapon 1" && gsw.results[0].affixes.length > 0 && gsw.results[0].perfect.objective_gain_pct > 0, JSON.stringify(gsw).slice(0, 400));
   // A trade search link for a better copy: the same base, the cast speed affix weighted by its worth per point
-  const link = new URL(gsw.results[0].trade_search);
-  assert.equal(link.origin + link.pathname, "https://www.pathofexile.com/trade2/search/Some%20League");
-  const q = JSON.parse(link.searchParams.get("q"));
-  assert.equal(q.query.type, "Withered Wand");
-  const wg = q.query.stats.find((g) => g.type === "weight");
+  assert.ok(gsw.results[0].trade_search.startsWith("https://pathofexile2.com/trade/search/poe2/Some%20League/"), gsw.results[0].trade_search);
+  const q = decodeSearch(gsw.results[0].trade_search);
+  assert.equal(q.type, "Withered Wand");
+  const wg = q.stats.find((g) => g.type === "weight");
   assert.ok(wg.filters.length > 0 && wg.filters.every((f) => /^(explicit\.stat_\d+|pseudo\.pseudo_\w+)$/.test(f.id) && f.value.weight > 0) && wg.value.min > 0, JSON.stringify(q));
   // The wand's own cast speed mod is replaced by a better tier, not stacked with it
   const rmAll = await call("pob_rank_mods", { slot: "Weapon 1", limit: 60 });
@@ -414,12 +414,12 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   const ring = await call("pob_craft_item", { base: "Iron Ring", mods: ["to maximum Life", "to maximum Mana", "to Accuracy Rating"] });
   assert.ok(!ring.error && ring.prefixes.length === 3, ring.error || JSON.stringify(ring.prefixes));
   // Its trade link: the same base, each affix at least this roll (life as a total)
-  const rq = JSON.parse(decodeURIComponent(ring.trade_search.split("?q=")[1]));
-  assert.ok(ring.trade_search.startsWith("https://www.pathofexile.com/trade2/search/Standard?q="));
-  assert.equal(rq.query.type, "Iron Ring");
+  const rq = decodeSearch(ring.trade_search);
+  assert.ok(ring.trade_search.startsWith("https://pathofexile2.com/trade/search/poe2/Some%20League/"), "the league given once is remembered");
+  assert.equal(rq.type, "Iron Ring");
   const life = Number(ring.item_text.match(/\+(\d+) to maximum Life/)[1]);
-  assert.ok(rq.query.stats[0].filters.some((f) => f.id === "pseudo.pseudo_total_life" && f.value.min === life), JSON.stringify(rq.query.stats));
-  assert.equal(rq.query.stats[0].filters.length, 3);
+  assert.ok(rq.stats[0].filters.some((f) => f.id === "pseudo.pseudo_total_life" && f.value.min === life), JSON.stringify(rq.stats));
+  assert.equal(rq.stats[0].filters.length, 3);
   assert.ok(!(await call("pob_apply", { equip: { item_text: ring.item_text, slot: "Ring 1" } })).error);
   const rr = await call("pob_rank_mods", { slot: "Ring 1", objective: "Life", limit: 40 });
   const full = rr.results.filter((r) => r.no_free_affix);

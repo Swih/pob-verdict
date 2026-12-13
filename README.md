@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/banner.jpg" width="100%" alt="PoB Verdict: you are the judge. Armoured hands hold a gavel that is also a pair of scales, with Mageblood in one pan, Headhunter in the other and Kalandra's Touch set in the hammer."></p>
+<p align="center"><img src="docs/banner.jpg" width="100%" alt="On a rock above a stormy sea, The Hammer of Faith is the beam of a pair of scales: Mageblood in one pan, Headhunter in the other, heavier, and Kalandra's Touch below. PoB Verdict is carved in the rock."></p>
 
 # PoB Verdict: ask an AI about your Path of Exile 2 build
 
@@ -26,6 +26,12 @@ You give it a build (a PoB code, a pobb.in link, or a build saved in Path of Bui
 <p align="center"><img src="docs/verdict.svg" width="100%" alt="Question: which weapon should I use against bosses, keeping my resistances capped? Storm Song gives 3.2% more DPS. Cinder Pillar gives 32.8% but cold resistance falls to 38%. Glass Song loses 13.3%. Verdict: Cinder Pillar with the Frost Loop ring from the stash, 32.8% more DPS with resistances capped."></p>
 
 The best weapon on paper broke a resistance cap, and a ring already in the stash fixed it. The build, the items and the question are [in this repository](evals/weapon-choice/prompt.md): run it yourself.
+
+**What to buy, and the link to find it.** *"What should I buy next? Give me the trade links."*
+
+<p align="center"><img src="docs/trade.svg" width="100%" alt="What a good rare adds to the test build, slot by slot: wand 203% more DPS, amulet 92%, focus 58%, ring 19%, jewel 6%. The search gives a ring with +1 to Level of all Spell Skills, 35% increased Spell Damage and 28% increased Fire Damage a weighted sum of 22.1. Path of Building measures 23.0% more DPS."></p>
+
+For any slot (rings, bows, armour, jewels, Time-Lost jewels…), you get a link to the trade site with a weighted search made for your build. Each line counts for what one point of it gives you in Path of Building, so the **Sum** shown on a listing is about its gain in %. The answer says what your current item counts for, so you know the sum to beat, and the search already asks for the resistances and attributes you would lose. On a weapon, whose lines multiply each other, the sum only sorts the listings: paste the item you like and Path of Building gives the exact gain. You open the link: PoB Verdict never contacts the trade site.
 
 **Sure gains first.** *"Rate my gear. What is the one upgrade that pays most?"*
 
@@ -56,7 +62,7 @@ The assistant can then equip the winning combination and save it as a new build.
   - new skills whose data PoB has not finished (a 1.0 Cyclone shows a third of its damage) are completed from the skill's own types, and the answer says so;
   - it checks at startup that everything it uses still exists in your PoB. If a brand new release changed too much, it runs the last release it was tested with until PoB Verdict is updated;
   - an automatic test runs every day against the newest PoB release and PoB's dev branch.
-- **Private and respectful of GGG's terms.** No account, no `POESESSID`, no request to pathofexile.com, no trade search, no telemetry.
+- **Private and respectful of GGG's terms.** No account, no `POESESSID`, no request to pathofexile.com or to the trade site (it gives you links, you open them), no telemetry.
 
 ## Requirements
 
@@ -137,6 +143,8 @@ PoB Verdict is also listed in the official [MCP Registry](https://registry.model
 
 - *"Load https://pobb.in/… and audit my build. Defences first."*
 - *"Compare these items for my weapon slot against a pinnacle boss, keeping resistances capped."* Paste the items as copied in game with Ctrl+C.
+- *"What should I buy next? Give me trade links for rings and jewels, 2 divines at most."*
+- *"Headhunter or Mageblood?"* On the test build: Mageblood, with 7.0% more DPS and 12.0% more EHP. Headhunter gives 6.3% EHP, and PoB does not count the modifiers it steals.
 - *"What are my 5 best passive points for more Energy Shield, within 4 points?"*
 - *"If I swap Raw Power for the life cluster next to it, what do I gain and lose?"*
 - *"Which support should replace Rapid Attacks on my main skill, against a pinnacle boss?"*
@@ -171,7 +179,7 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 
 ## Tools
 
-31 tools: read a build, explain any number, rate gear, compare items, rank uniques, affixes and support gems, plan passives and respecs, plan the leveling, compare with top players. You never call them by name: you ask, the assistant picks.
+32 tools: read a build, explain any number, rate gear, compare items, make trade searches, rank uniques, affixes and support gems, plan passives and respecs, plan the leveling, compare with top players. You never call them by name: you ask, the assistant picks.
 
 <details>
 <summary><b>Every tool, one by one</b></summary>
@@ -193,6 +201,7 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 | `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level; base types by kind (Evasion/Energy Shield…), highest level first |
 | `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints. A weapon slot keeps your weapon type |
 | `pob_gear_score` | Rate each equipped rare out of 100 (every affix against the best tier of its group), say what each affix is worth to your build, and measure a better copy of the item: the surest upgrades, since nothing else in the build changes. Each slot comes with a trade search link for that better copy, weighted by what each affix is worth to you and keeping your resistance caps; you open it yourself |
+| `pob_trade_search` | A trade site link for any slot, jewels and Time-Lost jewels included: a weighted search where the sum is the item's gain in % for your build, with the sum to beat, the best sum possible, the ideal item, what the new item must bring (resistances, attributes, Spirit, movement speed), your budget, your own minimums and the lines you have no use for. Without a slot, every slot is ranked by what a good rare would give. Test items check the sum against PoB. You open the link yourself |
 | `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it. Also every notable an amulet can be anointed with, and every rune or soul core for a socket |
 | `pob_jewel_sockets` | Try a jewel (pasted, or one you already have in a socket) in every socket of the tree: the allocated ones first, the others with the points they cost. Radius jewels are computed with the passives in their radius |
 | `pob_worth` | What each piece of the build is worth: every item, jewel, skill group, support, notable, keystone and config option you changed, taken out alone and measured in DPS and EHP. Also the pieces the objective is better without, and those PoB counts nothing for |
@@ -221,7 +230,7 @@ PoB Verdict runs entirely on your PC. It makes only two kinds of network request
 
 The clipboard is read only when you ask for it: once for `pob_load_build clipboard`, or for 15 minutes at most while `pob_meta clipboard` collects the builds you copy. Only texts that decode as a PoE2 PoB code are kept, in memory; anything else is ignored at once.
 
-It never contacts pathofexile.com or poe.ninja and never asks for or reads your session cookie. `pob_meta` builds a link you open yourself and reads what you copy; PoB Verdict is not affiliated with poe.ninja. The trade search links of `pob_gear_score` and `pob_craft_item` are only built: you open them in your browser if you want. Builds given to `pob_meta` are read like `pob_load_build` reads them (codes, or pobb.in / pastebin / rentry links). Set `POB_MCP_OFFLINE=1` to skip GitHub as well.
+It never contacts pathofexile.com or poe.ninja and never asks for or reads your session cookie. `pob_meta` builds a link you open yourself and reads what you copy; PoB Verdict is not affiliated with poe.ninja. The trade links of `pob_trade_search`, `pob_gear_score` and `pob_craft_item` are only written (a search on the trade site is its own address): you open them in your browser if you want. Builds given to `pob_meta` are read like `pob_load_build` reads them (codes, or pobb.in / pastebin / rentry links). Set `POB_MCP_OFFLINE=1` to skip GitHub as well.
 
 ## Configuration (optional)
 
@@ -249,6 +258,8 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 **Does it work with ChatGPT?** With Codex, OpenAI's coding app, yes. Not on the ChatGPT website: PoB Verdict runs on your PC, and the website cannot reach it.
 
 **Does it touch the game or my account?** No. It reads a build and runs Path of Building. It never opens, reads or controls the game, and never contacts pathofexile.com.
+
+**Does it look up prices or buy items?** No. It writes trade searches weighted for your build and gives you the links. You open them, and you choose.
 
 **Does it work for Path of Exile 1?** No, Path of Exile 2 only.
 
@@ -344,6 +355,6 @@ MIT © Swih. See [LICENSE](LICENSE).
 
 Built on [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) (MIT). `pob-shim/` contains two of its headless files, unmodified, with its license. The exact respec uses the [HiGHS](https://highs.dev) solver through the `highs` npm package (MIT).
 
-The artwork is fan art made with Gemini. Mageblood, Headhunter and Kalandra's Touch are items of Path of Exile 2, designed by Grinding Gear Games.
+The banner is fan art made with Gemini. The Hammer of Faith, Mageblood, Headhunter and Kalandra's Touch are items of Path of Exile 2, designed by Grinding Gear Games. The item images in the two demos are the game's own, © Grinding Gear Games, taken from the [PoE2 wiki](https://www.poe2wiki.net).
 
 PoB Verdict is a fan project. It is not affiliated with or endorsed by Path of Building Community or Grinding Gear Games. Path of Exile is a trademark of Grinding Gear Games.
