@@ -36,11 +36,22 @@ function M.summary()
 	for _, w in pairs(build.controls.warnings.lines or {}) do warnings[#warnings + 1] = strip(w) end
 	local config, enemy = changedConfig(), enemyInfo()
 	local checks = assumptionChecks(o, enemy) or {}
+	-- New skills whose flags PoB does not have yet, filled in by this bridge (1-core)
+	local filled = filledInBuild()
+	if #filled > 0 then
+		checks[#checks + 1] = "PoB's data does not yet say which bonuses apply to " .. table.concat(filled, ", ") .. ": the PoB window leaves them out and shows less damage. PoB Verdict reads them from the skill's own types (in brackets), so its numbers for " ..
+			(#filled > 1 and "these skills" or "this skill") .. " are higher than PoB's until PoB completes its data. Tell the player."
+	end
+	-- An export can lose a skill the exporting site's PoB did not know: the build is then left with buffs only
+	local lostMain = (build.characterLevel or 1) >= 20 and #build.skillsTab.socketGroupList > 0 and not hasDamageSkill() or nil
+	if lostMain then
+		checks[#checks + 1] = "No skill of this build attacks: only buffs, warcries or banners are left. The main skill was probably lost when the build was exported (a site whose PoB did not know the new skill drops it and its supports without a word). The DPS shown means nothing until it is back: ask the player for its name, level and supports, then add it with pob_apply add_skill and make it main_skill."
+	end
 	-- Gems from a newer PoB: shown, but not counted
-	local unknown = {}
+	local unknown, unknownNames = {}, {}
 	for i, g in ipairs(build.skillsTab.socketGroupList) do
 		for _, gem in ipairs(g.gemList or {}) do
-			if (gem.nameSpec or "") ~= "" and not gem.gemData and not gem.grantedEffect then unknown[#unknown + 1] = gem.nameSpec .. " (group " .. i .. ")" end
+			if (gem.nameSpec or "") ~= "" and not gem.gemData and not gem.grantedEffect then unknown[#unknown + 1] = gem.nameSpec .. " (group " .. i .. ")"; unknownNames[#unknownNames + 1] = gem.nameSpec end
 		end
 	end
 	if #unknown > 0 then
@@ -268,6 +279,7 @@ function M.summary()
 		name = buildName, class = build.spec.curClassName, ascendancy = build.spec.curAscendClassName,
 		level = build.characterLevel, main_skill = mainSkillInfo(),
 		key_stats = key(o), sidebar = sidebar, warnings = warnings, config = config,
+		unknown_gems = #unknownNames > 0 and unknownNames or nil, main_skill_missing = lostMain,
 		note = "key_stats are raw PoB outputs for the main skill; 'sidebar' is exactly what PoB shows the player. 'enemy' is what DPS is computed against (conditions: states the config puts on it); 'config' lists only the options changed from PoB's defaults (charges, buffs, enemy state); pob_config changed_only measures what each one is worth. DPS depends heavily on both. 'mana_sustain' says whether the skill that deals the damage (named in it) can be used nonstop. 'checks' lists assumptions to question before trusting the DPS. " ..
 			"full_dps_skills: the skills Full DPS adds up, with their share, group and active_skill (for pob_explain). passive_points counts every quest point as earned.",
 	}

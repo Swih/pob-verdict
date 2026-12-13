@@ -2,3 +2,4 @@ node_modules/
 .canary/
 evals/results/
 dist/
+.install.lock/

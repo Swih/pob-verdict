@@ -894,6 +894,58 @@ local function restoreConfig(saved)
 end
 local function hasKeys(t) return type(t) == "table" and next(t) ~= nil end
 
+-- After a game patch, PoB's data gets the new skills before the flags (attack, melee, area…) that tell which bonuses
+-- apply to them: PoB then leaves those bonuses out, and a Cyclone shows a third of its damage. A skill that deals
+-- damage and has no flag at all takes them from its own skill types. On the skills PoB has flags for, this rule gives
+-- PoB's own answer more than 9 times out of 10. In memory only; pob_summary says when a skill of the build is concerned.
+local filledFlags = {}
+do
+	local T = SkillType
+	for id, ge in pairs(os.getenv("POB_MCP_POB_FLAGS_ONLY") ~= "1" and type(data) == "table" and data.skills or {}) do
+		local t = ge.skillTypes
+		local deals = type(t) == "table" and not ge.support and (t[T.Attack] or (t[T.Spell] and t[T.Damage]))
+			and not t[T.Buff] and not t[T.CrossbowAmmoSkill] and (not t[T.Triggered] or t[T.InbuiltTrigger])
+		local empty = deals and type(ge.statSets) == "table" and #ge.statSets > 0
+		for _, set in ipairs(empty and ge.statSets or {}) do if type(set.baseFlags) ~= "table" or next(set.baseFlags) ~= nil then empty = false end end
+		if empty then
+			local flags = { attack = t[T.Attack], spell = t[T.Spell], melee = t[T.Melee], projectile = t[T.Projectile], area = t[T.Area] and not t[T.Projectile] or nil }
+			for _, set in ipairs(ge.statSets) do for k in pairs(flags) do set.baseFlags[k] = true end end
+			filledFlags[id] = flags
+		end
+	end
+end
+-- False when only buffs, warcries and banners are left: an export can lose a skill the exporting site's PoB did not know
+local function hasDamageSkill()
+	local T = SkillType
+	for _, g in ipairs(build.skillsTab.socketGroupList) do
+		for _, gem in ipairs(g.gemList or {}) do
+			local ge = gem.grantedEffect or (gem.gemData and gem.gemData.grantedEffect)
+			local t = ge and not ge.support and ge.skillTypes
+			if (gem.nameSpec or "") ~= "" and not ge then return true end -- a gem this PoB does not know: reported on its own
+			-- g.source: the basic attack that comes with the weapon, not from a gem
+			if t and not g.source and not t[T.Buff] and not t[T.Herald] and not t[T.Warcry] and not t[T.Banner]
+				and (t[T.Attack] or t[T.Minion] or t[T.CreatesMinion] or (t[T.Spell] and t[T.Damage]) or t[T.DamageOverTime]) then return true end
+		end
+	end
+	return false
+end
+-- What PoB lacks for the skills of the loaded build: { "Cyclone (attack, area, melee)" }
+local function filledInBuild()
+	local out, seen = {}, {}
+	for _, skill in ipairs(build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.activeSkillList or {}) do
+		local ge = skill.activeEffect and skill.activeEffect.grantedEffect
+		local flags = ge and not seen[ge.id] and filledFlags[ge.id]
+		if flags then
+			seen[ge.id] = true
+			local names = {}
+			for k in pairs(flags) do names[#names + 1] = k end
+			table.sort(names)
+			out[#out + 1] = ge.name .. " (" .. table.concat(names, ", ") .. ")"
+		end
+	end
+	return out
+end
+
 -- Gems. Groups are addressed by their pob_get_skills index, gems by name.
 local function groupAt(i)
 	local g = build.skillsTab.socketGroupList[tonumber(i) or -1]
@@ -1041,6 +1093,13 @@ function M.selfcheck()
 	need(type(newBuild) == "function" and type(loadBuildFromXML) == "function", "HeadlessWrapper helpers")
 	local okNew = pcall(newBuild)
 	need(okNew and build ~= nil, "build mode")
+	do
+		-- Skills whose flags PoB's data lacks: read from their skill types
+		local cleave
+		for _, ge in pairs(type(data) == "table" and data.skills or {}) do if type(ge.statSets) == "table" and ge.statSets[1] and type(ge.statSets[1].baseFlags) == "table" and ge.statSets[1].baseFlags.melee and ge.skillTypes[SkillType.Melee] then cleave = true; break end end
+		need(cleave and SkillType.Attack and SkillType.Spell and SkillType.Damage and SkillType.Buff and SkillType.Triggered and SkillType.InbuiltTrigger and SkillType.CrossbowAmmoSkill, "data.skills statSets.baseFlags / SkillType (flags of new skills)")
+		need(type(treeVersions) == "table" and next(treeVersions) ~= nil, "treeVersions")
+	end
 	if build then
 		need(build.calcsTab and type(build.calcsTab.GetMiscCalculator) == "function", "calcsTab:GetMiscCalculator")
 		need(build.calcsTab and type(build.calcsTab.mainOutput) == "table", "calcsTab.mainOutput")
@@ -1179,6 +1238,16 @@ function M.status()
 end
 
 function M.load_xml(a)
+	-- The active tree comes from a game version this PoB does not know: say so instead of failing inside PoB
+	local active = tonumber(a.xml:match("<Tree%f[%s][^>]-activeSpec=\"(%d+)\"")) or 1
+	local n = 0
+	for spec in a.xml:gmatch("<Spec%f[%s][^>]*>") do
+		n = n + 1
+		local v = spec:match("treeVersion=\"([%w_]+)\"")
+		if n == active and v and type(treeVersions) == "table" and not treeVersions[v] then
+			error(string.format("This build uses the passive tree of game version %s, which this Path of Building (%s) does not know yet.", v:gsub("_", "."), tostring(launch and launch.versionNumber)), 0)
+		end
+	end
 	loadBuildFromXML(a.xml, a.name or "build")
 	if not build.spec then error("PoB could not load this build", 0) end
 	buildName = a.name or "build"

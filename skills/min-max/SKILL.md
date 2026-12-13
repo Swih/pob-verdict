@@ -1,19 +1,28 @@
 ---
 name: min-max
-description: Analyse, improve and min-max a Path of Exile 2 build with Path of Building (PoB Verdict tools). Use when the user shares a PoB code or a pobb.in link, asks why their DPS or defences are what they are, wants upgrades (gear, uniques, affixes to look for, support gems, passive points, respec), or has to choose between items.
+description: Analyse, improve and min-max a Path of Exile 2 build with Path of Building (PoB Verdict tools). Use when the user shares a PoB code or a pobb.in link, wants to compare with top players, asks why their DPS or defences are what they are, wants upgrades (gear, uniques, affixes to look for, support gems, passive points, respec), or has to choose between items.
 ---
 
 # Min-maxing a PoE2 build with PoB Verdict
 
-The `pob_*` tools run the player's own Path of Building. Every number you give must come from a tool call: PoB is the reference, your memory of the game is not. When a tool cannot answer something (prices, drop rates, league mechanics PoB doesn't model), say so.
+The `pob_*` tools run Path of Building itself. Every number you give must come from a tool call: PoB is the reference, your memory of the game is not. When a tool cannot answer something (prices, drop rates, league mechanics PoB doesn't model), say so.
 
 ## 1. Read the build before judging it
 
-1. `pob_load_build` (code, pobb.in link or file), then `pob_summary`. Read the main skill, the warnings and the key stats.
+1. `pob_load_build` (`clipboard` when the player just copied the code, else code, pobb.in link or file), then `pob_summary`. When `pob_advice` names `pob_update`, call it at once. When `main_skill_missing` is true, the export lost the damage skill: ask for its name, level and supports, put it back with `pob_apply` (`add_skill`, `main_skill`), and give no DPS before that. Read the main skill, the warnings and the key stats.
 2. The summary's `enemy` is what DPS is computed against (PoB's default is a level 82 pinnacle boss with 50% elemental resistances; `conditions` are the states the config puts on it), and its `config` lists what the player changed. `pob_config changed_only=true` gives the labels and what each option is worth (`worth_pct`, `ehp_worth_pct`). Its `checks` name assumptions to question first: an enemy state the main skill cannot cause, a skill that cannot be cast nonstop (`mana_sustain`). Custom modifiers are flagged with what they are worth: a buff the player lacks can be most of the DPS. Flag the others the player may not have in real fights, such as charges or buffs that are never up. `pob_what_if` and `pob_compare_gear` repeat these `checks`, and give `seconds_of_casting` per option when mana runs out. Measure each one with `pob_what_if` config. When one does not hold, pass the corrected `config` to every later call. If the build uses Full DPS, the objective is `FullDPS`; otherwise `CombinedDPS`. `full_dps_skills` shows which skills deal it, with their `group` and `active_skill`: when the main skill is a small part (a "Load" skill, an aura), explain the skill that deals the damage with `pob_explain group` and `active_skill`. Two groups with the same gems can count two parts of one skill (Projectile, Pulse). The checks also flag gems this PoB has no data for (a build from a newer version) jewels in sockets that are not allocated, and item lines PoB cannot read (no number counts them).
 3. `pob_explain` on the stat that matters (`TotalDPS`, `AverageHit`, `CritChance`, `Life`, `FireResist`…). It shows PoB's own formula and every modifier with its source. For DPS, `effective_multipliers` shows the enemy side: resistance, penetration, and damage taken (shock, exposure). Use it to explain *why* before proposing *what*, and to find weak links: a low hit chance, an uncapped resistance, few "more" multipliers, penetration beyond the enemy's resistance, a crit chance too low for the crit investment. Pass it the corrected `config` (or `gems`) so its numbers match the other calls.
 
-## 2. Agree on the goal
+## 2. See what the best players do
+
+Once the build is read, offer the comparison (do it at once when the player asks for upgrades and no goal is closer):
+
+1. `pob_meta clipboard=true` with the player's `league` (ask for it, never guess). Give them the `link` and the steps: sort by DPS or level, open 3 or 4 characters near the top who play the same skill, click the button that copies their PoB code. Say that PoB codes copied in the next 15 minutes are collected and any other text is ignored.
+2. When they say it is done, the same call compares. Never fetch poe.ninja yourself.
+3. Read `players` first: another main skill or a low `tree_in_common_pct` is another variant, not a model to copy. `main_skill_missing` means the site's export lost their skill: compare their passives and gear, not their damage.
+4. Report three things: what they share that pays for this build (`you_lack`, by `gain_pct` and `ehp_gain_pct`), the gear affixes they all wear (`gear_affixes_they_share`), and what only this build has (`only_you`), worth least first. Quote what PoB measures, never the share alone, and test the final pick in one `pob_what_if`.
+
+## 3. Agree on the goal
 
 State, or ask when it changes the answer:
 - **Objective**: boss DPS (`enemy: "Pinnacle"` or `"Uber"`), mapping (`"None"`), or a defence (`TotalEHP`, `Life`, `EnergyShield`).
@@ -23,7 +32,7 @@ State, or ask when it changes the answer:
 
 Pass the same `objective`, `enemy`, `config` and `constraints` to every comparison, so that the numbers stay comparable.
 
-## 3. Find candidates, cheapest lever first
+## 4. Find candidates, cheapest lever first
 
 Lead with the gains you are sure of. A better copy of an equipped item changes nothing else in the build: start with `pob_gear_score`. Present gem, passive and config changes as options, each with what it rests on, and not as orders.
 
@@ -44,10 +53,10 @@ Lead with the gains you are sure of. A better copy of an equipped item changes n
 | Weapon set passives | `pob_weapon_sets` | Each set's stats and set-only skills, what each set passive is worth, and a plan for the free points of each set (`plan.allocate`, apply with `pob_apply allocate` and `weapon_set`). Free set points cost no normal point |
 | Leveling | `pob_leveling` | The values rank passives with the final gear: give the order, not leveling damage. Mention `respec_gold` from `pob_optimize_tree` when a respec is planned |
 | PoE2 rules | `pob_mechanics` (`topic`, or `query` for any constant) | Quote it for caps, ailments, stun and quest rewards instead of PoE1 memory |
-| What other players use | `pob_meta` with a `snapshot` the player pasted from poe.ninja and its `league`, or `builds` (codes or links the player gives) | Never fetch poe.ninja: ask the player to copy the page or give builds. Quote what PoB measures (`gain_pct`), never the share alone, and the `source` with its date. Read `warnings` (Standard, sample size, main skill share) |
+| What other players use | `pob_meta`: section 2, or `builds` (codes or links the player gives), or a `snapshot` of the page's statistics with its `league` | Never fetch poe.ninja. Quote what PoB measures (`gain_pct`), never the share alone, and the `source` with its date. Read `warnings` (Standard, sample size, main skill share) |
 | Another build | `pob_compare_builds` | Explains a DPS gap: stats, skills, gem levels, and what each differing notable, ascendancy node, item and the other whole tree is worth in the player's build |
 
-## 4. Verify the combination
+## 5. Verify the combination
 
 Gains do not add up: "increased" modifiers add to each other, "more" multipliers multiply, caps stop counting, and a support swap changes what the passives scale. Before you recommend a plan, test it as one scenario with `pob_what_if`: passives (or `tree_plan`), items, gems and config together. Quote that number, not the sum of the separate gains. A `pob_compare_gear` best fix is already one combined simulation. Add `why: true` to see which modifier totals moved (for `why_skill`, the skill dealing most of Full DPS) (25% more elemental damage, penetration 87 → 57, enemy damage taken 20 → 0): use it to explain the gain in the game's terms.
 
@@ -57,7 +66,7 @@ Before quoting a gain, check what it rests on:
 - Mana: `ManaNetPerSecond` in `changes` is regeneration plus leech minus the main skill's cost per second. Below 0 the skill cannot be used nonstop: a plan that raises the cost or cuts regeneration (Mind Over Matter, for one) can do that. When the main skill is a "Load" or a buff, `pob_what_if` gives `damage_skill_mana` for the skill that deals the damage instead; To make a skill affordable, set it as the main skill (`pob_apply main_skill`, `main_active_skill`), then use `ManaNetPerSecond` as the objective of `pob_optimize_tree` or `pob_suggest_nodes`, or the metric of `pob_suggest_gems` (supports ranked by damage kept), or as `constraints.min`. `pob_explain` gives its formula. Cost stats (`ManaPerSecondCost`) are refused as objectives: the tools raise their objective.
 - Distance: when the config leaves it at PoB's default, the summary check gives the damage at 4 to 10 m. Ask the player, and set `enemyDistance` before planning: accuracy and "within N m" nodes depend on it.
 
-## 5. Report
+## 6. Report
 
 - Start with the verdict in one or two sentences: what to do, and the measured gain (% and absolute).
 - Then a short ranked table of the options: gain, cost (points, slot, gem), and the constraint each one keeps or breaks.

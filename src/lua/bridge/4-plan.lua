@@ -1852,6 +1852,50 @@ local function snapshot()
 	}
 end
 
+-- Who the builds of a group are: each one computed with its own config, then the loaded build put back
+function M.group_players(a)
+	needBuild()
+	local curXml, curName, mine = build:SaveDB("code"), buildName, {}
+	local nMine = 0
+	for id, node in pairs(build.spec.allocNodes) do if node.type ~= "ClassStart" and node.type ~= "AscendClassStart" and not node.ascendancyName then mine[id] = true; nMine = nMine + 1 end end
+	local out = {}
+	for i, xml in ipairs(a.xmls) do
+		local ok, row = pcall(function()
+			loadBuildFromXML(xml, "player " .. i)
+			if not build.spec then error("PoB could not load this build", 0) end
+			local s = snapshot()
+			local shared = 0
+			for id in pairs(s.nodes) do if mine[id] then shared = shared + 1 end end
+			-- Both weapon sets, the set not in use too
+			local w = {}
+			for _, slot in ipairs({ "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap" }) do
+				local sl = build.itemsTab.slots[slot]
+				local it = sl and build.itemsTab.items[sl.selItemId or 0]
+				if it then w[#w + 1] = (it.rarity == "UNIQUE" and it.title or it.rarity:lower() .. " " .. tostring(it.baseName)) .. (slot:match("Swap") and " (set 2)" or "") end
+			end
+			local mg, T = build.skillsTab.socketGroupList[build.mainSocketGroup], SkillType
+			local act = mg and mg.displaySkillList and mg.displaySkillList[mg.mainActiveSkill or 1]
+			local t = act and act.activeEffect and act.activeEffect.grantedEffect.skillTypes or {}
+			local st, lost = s.stats, (not hasDamageSkill() or t[T.Herald] or t[T.Warcry] or t[T.Banner]) and true or nil
+			-- Gems as PoB reads them: it knows which gem a renamed or replaced id stands for
+			local skills = {}
+			for gi, g in ipairs(build.skillsTab.socketGroupList) do
+				local list = {}
+				for _, gem in ipairs(g.enabled ~= false and not g.source and g.gemList or {}) do
+					if gem.enabled ~= false and (gem.nameSpec or "") ~= "" then list[#list + 1] = { name = gemName(gem), gem_id = gem.gemData and gem.gemData.id or nil } end
+				end
+				if #list > 0 then skills[#skills + 1] = { main = gi == build.mainSocketGroup or nil, gems = list } end
+			end
+			return { skills = skills, player = i, ascendancy = s.ascendancy ~= "None" and s.ascendancy or s.class, level = s.level, main_skill = not lost and s.main_skill and s.main_skill.skill or nil, main_skill_missing = lost,
+				weapons = #w > 0 and table.concat(w, " + ") or nil, dps = not lost and ((st.FullDPS or 0) > 0 and st.FullDPS or st.CombinedDPS) or nil, ehp = st.TotalEHP, life = st.Life, energy_shield = st.EnergyShield,
+				tree_in_common_pct = nMine > 0 and math.floor(shared / nMine * 100 + 0.5) or nil }
+		end)
+		out[i] = ok and row or { player = i, error = tostring(row) }
+	end
+	loadBuildFromXML(curXml, curName); buildName = curName
+	return out
+end
+
 function M.compare_builds(a)
 	needBuild()
 	local curXml, curName = build:SaveDB("code"), buildName

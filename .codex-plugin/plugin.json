@@ -1,0 +1,24 @@
+{
+  "name": "pob-verdict",
+  "version": "0.35.0",
+  "description": "Min-max Path of Exile 2 builds with Path of Building: real PoB numbers, gear and respec decisions under your constraints, and what the best players do differently.",
+  "author": { "name": "Swih", "url": "https://github.com/Swih" },
+  "homepage": "https://github.com/Swih/pob-verdict#readme",
+  "repository": "https://github.com/Swih/pob-verdict",
+  "license": "MIT",
+  "keywords": ["path-of-exile-2", "poe2", "path-of-building", "pob", "build", "min-max"],
+  "skills": "./skills/",
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "PoB Verdict",
+    "shortDescription": "Min-max your Path of Exile 2 build with Path of Building",
+    "longDescription": "Paste a Path of Building code and ask in plain words. Every number is computed by Path of Building itself, on your PC.",
+    "developerName": "Swih",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "websiteURL": "https://github.com/Swih/pob-verdict",
+    "defaultPrompt": ["Here is my PoB code: rate my build and tell me the first thing to upgrade."],
+    "logo": "./icon.png",
+    "composerIcon": "./icon.png"
+  }
+}

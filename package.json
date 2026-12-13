@@ -1,6 +1,6 @@
 {
   "name": "pob-verdict",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "description": "Settle Path of Exile 2 build decisions with the Path of Building you already use. Local MCP server: no account, no cookies, no trade requests.",
   "type": "module",
   "license": "MIT",
@@ -10,6 +10,8 @@
     "pob-shim",
     "skills",
     ".claude-plugin",
+    ".codex-plugin",
+    "INSTALL.md",
     "icon.png"
   ],
   "repository": {

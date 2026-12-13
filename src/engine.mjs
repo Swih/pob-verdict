@@ -3,12 +3,14 @@
 import { fork } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { locatePob } from "./locate.mjs";
+import { readVersion } from "./locate.mjs";
+import { choosePob } from "./pob-source.mjs";
 import { resolveShim } from "./shim.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MUTATING = new Set(["load_xml", "new_build", "apply"]);
 const UNDO_STEPS = 30;
+const NEWER_POB_CHECK_MS = 30 * 60_000;
 
 export class Engine {
   constructor({ callTimeoutMs = 90_000, startTimeoutMs = 120_000, log = () => {} } = {}) {
@@ -17,7 +19,10 @@ export class Engine {
     this.lastXml = null; this.lastName = null; this.info = null;
     this.history = []; // builds before each change, for pob_undo
     this.tag = null; // the caller's state for the current build (the file it is synced with), restored by undo
+    this.avoid = new Set(); // copies of PoB this server cannot run: a later version is tried again
   }
+
+  #choose(options = {}) { return choosePob({ log: this.log, avoid: this.avoid, ...options }); }
 
   start() {
     if (this.ready) return this.ready;
@@ -26,11 +31,37 @@ export class Engine {
     return this.ready;
   }
 
+  // Picks the PoB (and fetches it if need be) before the first call needs it
+  prepare() {
+    this.preparing ??= this.#choose().then((pob) => { if (!this.info) this.nextPob ??= pob; }).catch((e) => this.log(e.message));
+  }
+
   async #boot() {
-    const pob = locatePob();
+    await this.preparing;
+    const pob = this.nextPob ?? await this.#choose();
+    this.nextPob = null;
+    if (pob.layout !== "copy") return this.#launch(pob);
+    // A PoB that came out after this version of PoB Verdict may have changed too much: then run one that works
+    let problem, info;
+    this.trying = true; // a worker that stops now does not end this start
+    try { info = await this.#launch(pob); if (info.compat.compatible) return info; problem = `it no longer has ${info.compat.missing.slice(0, 3).join(", ")}`; }
+    catch (e) { problem = /^Error: (.+)/m.exec(e.message)?.[1].trim() ?? e.message.split("\n")[0]; }
+    finally { this.trying = false; }
+    this.avoid.add(pob.root);
+    let other;
+    try { other = await this.#choose(); } catch {}
+    if (!other || this.avoid.has(other.root)) { if (info) return info; throw new Error(problem); }
+    const what = pob.channel === "dev" ? `development version of ${pob.date}` : pob.version;
+    this.log(`PoB ${what} does not work with this version of PoB Verdict: ${problem}`);
+    try { this.child?.kill(); } catch {}
+    this.child = null;
+    return this.#launch({ ...other, note: `PoB ${what} does not work with this version of PoB Verdict (${problem}), so ${other.version} is used. Update PoB Verdict.` });
+  }
+
+  async #launch(pob) {
     const shim = await resolveShim(pob);
     pob.shim = shim.dir;
-    this.diskVersion = pob.version; this.lastVersionCheck = Date.now();
+    this.diskVersion = pob.version; this.lastVersionCheck = this.lastNewerCheck = Date.now();
     const info = await new Promise((resolve, reject) => {
       const child = fork(path.join(here, "engine-worker.mjs"), [JSON.stringify(pob)], {
         stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
@@ -43,8 +74,10 @@ export class Engine {
       child.on("message", (msg) => {
         if (msg.type === "ready") {
           clearTimeout(timer);
-          this.info = { ...pob, version: msg.version || pob.version, startMs: msg.ms, shim };
-          this.log(`PoB ${this.info.version} (${pob.layout}, headless files: ${shim.source}) ready in ${msg.ms} ms`);
+          this.info = { ...pob, diskVersion: pob.version, version: msg.version || pob.version, startMs: msg.ms, shim };
+          // "0.25.0" is also what the development version calls itself
+          this.info.label = pob.channel === "dev" ? `${this.info.version}, development version of ${pob.date} (${pob.commit})` : this.info.version;
+          this.log(`PoB ${this.info.label} (${pob.layout}, headless files: ${shim.source}) ready in ${msg.ms} ms`);
           resolve(this.info);
         } else if (msg.type === "result") {
           const p = this.pending.get(msg.id);
@@ -56,7 +89,7 @@ export class Engine {
         const err = new Error(`PoB engine stopped (exit ${code}). ${this.lastStderr ? "Last output: " + this.lastStderr.trim() : ""}`);
         for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(err); }
         this.pending.clear();
-        if (this.child === child) { this.child = null; this.ready = null; }
+        if (this.child === child) { this.child = null; if (!this.trying) this.ready = null; }
         reject(err);
       });
     });
@@ -71,19 +104,40 @@ export class Engine {
     return info;
   }
 
-  // PoB updates itself; if its version on disk changed since the engine started, restart on the new version.
+  // PoB changed since the engine started: the install updated itself, or a newer PoB came out and its copy is ready.
+  // The restart loads the current build again.
   #pobUpdated() {
-    if (!this.child || Date.now() - (this.lastVersionCheck || 0) < 30_000) return false;
+    if (!this.child || !this.info || Date.now() - (this.lastVersionCheck || 0) < 30_000) return false;
     this.lastVersionCheck = Date.now();
-    try {
-      const v = locatePob().version;
-      if (v && this.diskVersion && v !== this.diskVersion) {
-        this.log(`Path of Building updated ${this.diskVersion} -> ${v}: restarting the engine on the new version`);
-        this.kill();
-        return true;
-      }
-    } catch {}
+    if (this.nextPob) { this.log(`Newer Path of Building (${this.nextPob.version}): restarting the engine on it`); this.kill(); return true; }
+    const v = this.info.channel === "installed" ? readVersion(this.info.root) : this.diskVersion;
+    if (v && this.diskVersion && v !== this.diskVersion) {
+      this.log(`Path of Building updated ${this.diskVersion} -> ${v}: restarting the engine on the new version`);
+      this.kill();
+      return true;
+    }
+    if (Date.now() - this.lastNewerCheck > NEWER_POB_CHECK_MS) {
+      this.lastNewerCheck = Date.now();
+      const root = this.info.root;
+      this.#choose().then((pob) => { if (!pob.note && pob.root !== root && this.info?.root === root) this.nextPob = pob; }).catch(() => {});
+    }
     return false;
+  }
+
+  // Looks for the newest PoB now and restarts on it when it is another one; the build stays loaded
+  async update() {
+    const from = this.info;
+    const pob = await this.#choose({ force: true });
+    if (from && this.child && from.root === pob.root && from.diskVersion === pob.version) return { changed: false, downloaded: pob.downloaded };
+    const restart = this.queue.catch(() => {}).then(async () => {
+      this.kill();
+      this.nextPob = pob;
+      await this.start();
+      if (this.lastXml) await this.#send("load_xml", { xml: this.lastXml, name: this.lastName }, this.callTimeoutMs);
+    });
+    this.queue = restart.catch(() => {});
+    await restart;
+    return { changed: !!from && from.root !== pob.root, downloaded: pob.downloaded };
   }
 
   kill() { try { this.child?.kill(); } catch {} this.child = null; this.ready = null; }

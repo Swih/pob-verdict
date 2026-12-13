@@ -2,23 +2,19 @@
 // the installed PoB version exactly, so we fetch them from PoB's own GitHub tag for that version once and cache them.
 // Falls back to the copy bundled with this package when offline. Only GitHub is contacted, never pathofexile.com.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { SHIM_DIR, enabled } from "./locate.mjs";
+import { SHIM_DIR, dataRoot, enabled } from "./locate.mjs";
 
 const FILES = ["HeadlessWrapper.lua", "_SimpleGraphic.def.lua"];
 const RAW = "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2";
 
-export function cacheRoot() {
-  const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  return path.join(base, "pob-verdict", "shim");
-}
+export const cacheRoot = () => path.join(dataRoot(), "shim");
 
 const looksRight = (name, text) =>
   name === "HeadlessWrapper.lua" ? /dofile\("Launch\.lua"\)/.test(text) : /function ConPrintf/.test(text);
 
 export async function resolveShim(pob) {
-  if (pob.layout === "checkout") return { dir: pob.src, source: "checkout" };
+  if (pob.layout !== "installed") return { dir: pob.src, source: pob.layout };
   const version = pob.version && /^\d+(\.\d+)+$/.test(pob.version) ? pob.version : null;
   if (!version) return { dir: SHIM_DIR, source: "bundled", note: "PoB version unknown" };
   const dir = path.join(cacheRoot(), "v" + version);

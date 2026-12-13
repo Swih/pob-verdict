@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "pob-verdict",
   "display_name": "PoB Verdict",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "description": "Min-max Path of Exile 2 builds with the Path of Building you already use: every number comes from PoB itself.",
-  "long_description": "PoB Verdict gives Claude your own Path of Building (PoE2). Load a build from a PoB code or a pobb.in link, then ask in plain words: which item to upgrade first and what it would give, which of these weapons is best against a boss while keeping resistances capped, which support gem or passive points are worth most, why a number is what it is. Every answer is computed by Path of Building's own engine, on your PC.\n\nRequires Windows and Path of Building Community (PoE2), installed normally. No account and no cookie: it never contacts pathofexile.com. Its only network requests are the build links you give it and two small files from Path of Building's public GitHub repository, once per PoB version.",
+  "long_description": "PoB Verdict gives Claude your own Path of Building (PoE2). Load a build from a PoB code or a pobb.in link, then ask in plain words: which item to upgrade first and what it would give, which of these weapons is best against a boss while keeping resistances capped, which support gem or passive points are worth most, why a number is what it is. Every answer is computed by Path of Building's own engine, on your PC.\n\nRequires Windows. It runs your Path of Building when it is the newest release, and its own copy of the newest one otherwise. No account and no cookie: it never contacts pathofexile.com. Its only network requests are the build links you give it, and GitHub for the newest version of Path of Building.",
   "author": { "name": "Swih", "url": "https://github.com/Swih" },
   "repository": { "type": "git", "url": "https://github.com/Swih/pob-verdict" },
   "homepage": "https://github.com/Swih/pob-verdict",
@@ -42,7 +42,7 @@
     "offline": {
       "type": "boolean",
       "title": "Never contact GitHub",
-      "description": "Use the bundled headless files instead of fetching the ones matching your PoB version from Path of Building's GitHub. Build links you give still work.",
+      "description": "Use the Path of Building already on this PC instead of looking for the newest one on its GitHub. Build links you give still work.",
       "required": false,
       "default": false
     }
@@ -64,7 +64,7 @@
     { "name": "pob_jewel_sockets", "description": "The best socket for a jewel, radius jewels included" },
     { "name": "pob_weapon_sets", "description": "Weapon set passives: each set computed, free points planned" },
     { "name": "pob_worth", "description": "What each item, gem, passive and config option is worth" },
-    { "name": "pob_meta", "description": "Compare with poe.ninja statistics the player pastes, or with builds the player gives" },
+    { "name": "pob_meta", "description": "Compare with the best players of the class: a link to open, the PoB codes copied there, what each difference is worth" },
     { "name": "pob_orb_value", "description": "What an orb does to an item: each outcome's chance and value for the build" },
     { "name": "pob_leveling", "description": "Leveling plan: passive order, ascendancy, gems and uniques by level" },
     { "name": "pob_mechanics", "description": "PoE2 rules and constants from PoB's game data" },
@@ -77,7 +77,8 @@
     { "name": "pob_apply", "description": "Change config, gems, items, passives or level, all or nothing" },
     { "name": "pob_undo", "description": "Take back the last change (up to 30 steps)" },
     { "name": "pob_export", "description": "Get the PoB code, or save the build in your PoB Builds folder" },
-    { "name": "pob_status", "description": "PoB version, install path and compatibility check" }
+    { "name": "pob_status", "description": "Which PoB computes the numbers, its version and the compatibility check" },
+    { "name": "pob_update", "description": "Use the newest PoB release, or PoB's development version after a game patch" }
   ],
   "prompts_generated": true,
   "compatibility": {

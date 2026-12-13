@@ -11,19 +11,22 @@ import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
 import { buildsDir } from "./locate.mjs";
 import { parseSnapshot } from "./meta.mjs";
-import { readBuild, groupEntries } from "./group.mjs";
+import { readBuild, withPobGems, groupEntries, commonAffixes, buildsPageLink } from "./group.mjs";
+import { CHANNELS, compareVersions, getChannel, latest, saveSetting, savedSetting, setChannel } from "./pob-source.mjs";
+import { Collector, clipboardBuild } from "./clipboard.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 
-const VERSION = "0.34.0";
+const VERSION = "0.35.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
-const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by the player's own PoB install.
+const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by PoB's own engine.
 Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, then pob_summary.
 - Every number must come from these tools; PoB is the reference. Never invent or estimate a number.
 - DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config.
 - pob_explain shows PoB's own formula and the modifiers behind any stat, with their source; pob_worth what each piece of the build is worth. Use them to explain before recommending.
-- pob_meta reads build statistics the player pastes from poe.ninja, or builds the player gives: never fetch poe.ninja yourself.
+- To see what the best players do, pob_meta clipboard=true: it gives the poe.ninja link for this class and skill, the player copies 3 or 4 PoB codes there, and the same call compares them. Offer it after the summary. Never fetch poe.ninja yourself.
+- Unknown gems or a game patch newer than PoB's release: pob_update channel "dev".
 - PoE2 is not PoE1: for a rule or a constant (caps, ailments, stun, quest rewards), use pob_mechanics, not memory.
 - Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first. pob_undo takes a change back.
 - Lead with gains you are sure of: pob_gear_score rates each equipped rare and measures a better copy of it, which changes nothing else in the build. Gem, passive and config changes depend on what the player can change: present them as options with their condition.
@@ -129,9 +132,9 @@ const tool = (name, config, fn) => server.registerTool(name, config, async (args
 const RO = { readOnlyHint: true, openWorldHint: false };
 
 const equipItem = z.object({
-  item_text: z.string().max(10_000).optional().describe("Ctrl+C text (game or PoB)"),
+  item_text: z.string().max(10_000).optional().describe("Ctrl+C text"),
   unique: z.string().max(100).optional().describe("Or a unique's name"),
-  slot: z.string().optional().describe("Default: its own slot"),
+  slot: z.string().optional().describe("Default: its own"),
 });
 // A list of items; a single item is accepted too (one schema instead of two in the definitions)
 const equipList = z.preprocess((v) => (v && typeof v === "object" && !Array.isArray(v) ? [v] : v), z.array(equipItem).max(10));
@@ -139,28 +142,28 @@ const gearOption = equipItem.extend({ label: z.string().optional() });
 const configMap = z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))
   .describe("PoB config by var (pob_config), e.g. {\"enemyIsBoss\": \"Pinnacle\"}; \"default\" resets one");
 // Elsewhere than pob_config set: a short pointer
-const configOpt = configMap.optional().describe("PoB config vars (pob_config)");
+const configOpt = configMap.optional().describe("As in pob_config");
 const gemChange = z.object({
   group: z.number().int().min(1).describe("Skill group"),
   replace: z.string().optional().describe("Gem to swap for 'with'"),
   with: z.string().optional(),
   add: z.string().optional(),
   remove: z.string().optional().describe("With add: replaced"),
-  gem: z.string().optional().describe("Gem to change (level, quality, enabled)"),
+  gem: z.string().optional().describe("Gem to change"),
   level: z.number().int().min(1).max(40).optional(),
   quality: z.number().int().min(0).max(30).optional(),
   enabled: z.boolean().optional().describe("With gem: that gem; alone: the group"),
 });
 const switchAttributes = z.record(z.string(), z.enum(["str", "dex", "int"])).describe("Allocated attribute nodes to switch, free: {\"46554\": \"str\"}");
 const enemy = z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional();
-const objective = z.string().optional().describe("PoB output to raise (default FullDPS or CombinedDPS)");
+const objective = z.string().optional().describe("PoB output to raise (default: DPS)");
 const constraints = z.object({
   res_cap: z.boolean().optional(),
   chaos_cap: z.boolean().optional(),
   keep_spirit: z.boolean().optional(),
   requirements: z.boolean().optional(),
   min: z.record(z.string(), z.number()).optional().describe("PoB outputs, e.g. {\"Life\": 3000}"),
-}).optional().describe("Default: elemental resistances capped, Spirit >= 0, attribute requirements met");
+}).optional().describe("Default: elemental resistances capped, Spirit and requirements met");
 const weaponSet = z.number().int().min(1).max(2).optional().describe("Weapon set for these passives");
 const scenario = z.object({
   label: z.string().optional(),
@@ -181,6 +184,7 @@ const buildSource = {
   url: z.string().optional().describe("https link to pobb.in, pastebin.com or rentry.co"),
   file: z.string().optional().describe("Path to a .xml build or a text file holding a code"),
   xml: z.string().optional().describe("Raw PoB XML"),
+  clipboard: z.boolean().optional().describe("The code the player copied"),
 };
 // Builds saved in PoB's Builds folder (and its subfolders), most recent first
 function savedBuilds() {
@@ -211,9 +215,10 @@ function findSaved(name) {
   const list = (some.length ? some : all).slice(0, 12).map((b) => b.name).join("; ");
   throw new Error(`${some.length ? "Several" : "No"} saved builds match '${name}'. ${some.length ? "Matches" : "Most recent"}: ${list}`);
 }
-async function sourceXml({ saved, code, url, file, xml }) {
-  const given = [saved, code, url, file, xml].filter(Boolean).length;
-  if (given !== 1) throw new Error("Give exactly one of: saved, code, url, file, xml.");
+async function sourceXml({ saved, code, url, file, xml, clipboard }) {
+  const given = [saved, code, url, file, xml, clipboard].filter(Boolean).length;
+  if (given !== 1) throw new Error("Give exactly one of: clipboard, saved, code, url, file, xml.");
+  if (clipboard) return (await clipboardBuild()).xml;
   if (saved) file = findSaved(saved).file;
   let source = xml;
   if (code) source = decodeCode(code);
@@ -223,30 +228,77 @@ async function sourceXml({ saved, code, url, file, xml }) {
   return source;
 }
 
-tool("pob_status", {
-  title: "Path of Building status",
-  description: "Shows which Path of Building install is used, its version, and whether a build is loaded. Starts the engine if needed (a few seconds).",
-  annotations: RO,
-}, async () => {
+// Which PoB computes the numbers, in words the player can check
+function pobSource(info) {
+  if (info.channel === "dev") return `PoB's development version of ${info.date} (${info.commit}), in PoB Verdict's own copy`;
+  if (info.channel === "release") return `PoB Verdict's own copy of PoB ${info.version}, the newest release` + (info.installed_version ? `: the installed PoB is older (${info.installed_version}). Opening it updates it, so that both show the same numbers` : " (no PoB is installed on this PC)");
+  return info.channel === "folder" ? "the folder set in POB_MCP_POB_DIR" : "the player's installed PoB";
+}
+// A newer PoB Verdict, when there is one (looked up at most every 6 hours, never waited for long)
+async function newerServer() {
+  const found = await latest("server").catch(() => null);
+  return found && compareVersions(found.version, VERSION) > 0 ? { pob_verdict_update: `PoB Verdict ${found.version} is out (this is ${VERSION}). How to update: https://github.com/Swih/pob-verdict#update` } : {};
+}
+async function status() {
   const info = await engine.start();
   const st = await engine.call("status");
   return {
-    server: VERSION, pob_version: info.version, pob_dir: info.root, layout: info.layout, engine_start_ms: info.startMs,
-    headless_files: info.shim, compatibility: info.compat, ...st,
+    server: VERSION, pob_version: info.version, pob_source: pobSource(info), channel: getChannel(), pob_dir: info.root, layout: info.layout, engine_start_ms: info.startMs,
+    headless_files: info.shim, compatibility: info.compat, ...st, ...(info.note ? { pob_note: info.note } : {}), ...await newerServer(),
     ...(info.compat?.compatible === false ? { warning: "This Path of Building version changed internals this server relies on: results may fail. Update pob-verdict." } : {}),
   };
+}
+tool("pob_status", {
+  title: "Path of Building status",
+  description: "Which Path of Building computes the numbers, its version, and whether a build is loaded.",
+  annotations: RO,
+}, status);
+
+tool("pob_update", {
+  title: "Use the newest Path of Building",
+  description: "Checks for a newer PoB now and switches to it, the build staying loaded. The player's own PoB is not touched.",
+  inputSchema: { channel: z.enum(CHANNELS).optional().describe("auto: newest release (default). dev: development data, a new patch's skills days earlier. installed: the player's PoB. Remembered") },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+}, async ({ channel }) => {
+  const before = getChannel();
+  if (channel && channel !== before) setChannel(channel);
+  let done;
+  try { done = await engine.update(); } catch (e) { if (channel && channel !== before) setChannel(before); throw e; }
+  const out = { changed: done.changed, files_downloaded: done.downloaded, ...await status() };
+  if (out.build_loaded) {
+    const s = await engine.call("summary");
+    Object.assign(out, { main_skill: s.main_skill, unknown_gems: s.unknown_gems ?? [], key_stats: s.key_stats });
+  }
+  return out;
 });
+
+// What the PoB in use means for this build: said with the build, since every number depends on it
+let saidOlder = false;
+function pobAdvice(out) {
+  const info = engine.info, advice = [];
+  if (out.unknown_gems && info?.channel !== "folder") advice.push(info?.channel !== "dev" && getChannel() === "dev" ? `No data for: ${out.unknown_gems.join(", ")}.` : info?.channel === "dev"
+    ? `Even PoB's development version of ${info.date} has no data for: ${out.unknown_gems.join(", ")}.`
+    : `Call pob_update with channel "dev" now: PoB's development version has new skills days before a release. It changes nothing in the player's PoB.`);
+  if (info?.note) advice.push(info.note);
+  if (info?.channel === "release" && info.installed_version && !saidOlder) { saidOlder = true; advice.push(`Numbers come from ${pobSource(info)}.`); }
+  return advice.length ? { ...out, pob_advice: advice.join(" ") } : out;
+}
 
 tool("pob_load_build", {
   title: "Load a build",
-  description: "Loads a PoE2 build from a PoB code, a pobb.in / pastebin / rentry link, a .xml or code file, or raw XML, in place of the current one. Returns its summary.",
+  description: "Loads a PoE2 build (clipboard, PoB code, pobb.in / pastebin / rentry link, file or XML) in place of the current one. Returns its summary.",
   inputSchema: { ...buildSource, name: z.string().optional().describe("Name for this build in the conversation") },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 }, async (a) => {
   const xml = await sourceXml(a);
   const savedFile = a.saved ? findSaved(a.saved) : null;
   const name = a.name || (savedFile ? savedFile.name : a.url ? a.url : a.file ? path.basename(a.file) : "build");
-  const out = await engine.call("load_xml", { xml, name });
+  let out;
+  try { out = await engine.call("load_xml", { xml, name }); } catch (e) {
+    if (/passive tree of game version/.test(e.message)) e.message += ` pob_update ${engine.info?.channel === "installed" ? 'channel "auto" uses the newest PoB release; channel "dev"' : 'channel "dev"'} uses PoB's development version.`;
+    throw e;
+  }
+  out = pobAdvice(out);
   if (savedFile || a.file) watchFile(savedFile ? savedFile.file : path.resolve(a.file), savedFile ? savedFile.name : name);
   else sync.file = null;
   return savedFile || a.file ? { ...out, synced_with: `${savedFile ? savedFile.file : path.resolve(a.file)}: read again whenever it is saved in Path of Building` } : out;
@@ -272,7 +324,7 @@ tool("pob_summary", {
 
 tool("pob_explain", {
   title: "Why a number is what it is",
-  description: "Explains one PoB output like PoB's Calcs tab: its formula and every modifier behind it with its source. For damage, also the related outputs to follow the chain (TotalDPS -> AverageHit -> Speed). Read-only.",
+  description: "Explains one PoB output like PoB's Calcs tab: its formula and every modifier behind it with its source. For damage, also the related outputs to follow the chain (TotalDPS -> AverageHit -> Speed).",
   inputSchema: {
     stat: z.string().max(60).describe("PoB output, e.g. TotalDPS, AverageHit, Life, FireResist"),
     group: z.number().int().min(1).optional().describe("Skill group (default: the main skill)"),
@@ -312,7 +364,7 @@ tool("pob_search_tree", {
 
 tool("pob_what_if", {
   title: "Compare changes without applying them",
-  description: "Computes up to 25 scenarios against the current build in PoB and returns the stats that change. A scenario combines passives, a tree plan, items, gems and config: test a full plan as one scenario. Nothing is changed.",
+  description: "Computes up to 25 scenarios against the current build in PoB and returns the stats that change. A scenario combines passives, a tree plan, items, gems and config: test a full plan as one scenario.",
   inputSchema: {
     scenarios: z.array(scenario).min(1).max(25),
     full_dps: z.boolean().optional().describe("Default: if the build uses Full DPS"),
@@ -346,7 +398,7 @@ tool("pob_apply", {
 
 tool("pob_compare_gear", {
   title: "Decide between items under constraints",
-  description: "Picks the best of several items, each computed in PoB under the same config and constraints. When the raw winner breaks one, says why and which owned item fixes it. Nothing is changed.",
+  description: "Picks the best of several items, each computed in PoB under the same config and constraints. When the raw winner breaks one, says why and which owned item fixes it.",
   inputSchema: {
     candidates: z.array(gearOption).min(1).max(12).describe("Items to choose between, usually for one slot"),
     owned: z.array(gearOption).max(12).optional().describe("Items the player has, tried in other slots to fix a broken constraint"),
@@ -360,7 +412,7 @@ tool("pob_compare_gear", {
 
 tool("pob_weapon_sets", {
   title: "Weapon set passives",
-  description: "PoE2 weapon sets: passives each set uses and the free ones, the build with each set active (skill, Spirit, defences), each set's nodes' worth, and where free points are worth most. Read-only.",
+  description: "PoE2 weapon sets: passives each set uses and the free ones, the build with each set active (skill, Spirit, defences), each set's nodes' worth, and where free points are worth most.",
   inputSchema: {
     objective,
     spend: z.boolean().optional().describe("Plan the free passives (default true)"),
@@ -373,7 +425,7 @@ tool("pob_weapon_sets", {
 
 tool("pob_jewel_sockets", {
   title: "Best socket for a jewel",
-  description: "Computes one jewel in every jewel socket (a radius jewel depends on the nodes around it), with the points an unallocated socket costs. Read-only.",
+  description: "Computes one jewel in every jewel socket (a radius jewel depends on the nodes around it), with the points an unallocated socket costs.",
   inputSchema: {
     item_text: z.string().optional().describe("The jewel (PoB item text)"),
     socket: z.number().int().optional().describe("Or: the socket node id of an equipped jewel to move"),
@@ -388,7 +440,7 @@ tool("pob_jewel_sockets", {
 
 tool("pob_worth", {
   title: "What each piece is worth",
-  description: "Takes each piece out alone (items, jewels, skill groups, supports, notables, keystones, changed config) and measures what the objective and EHP lose. Read-only.",
+  description: "Takes each piece out alone (items, jewels, skill groups, supports, notables, keystones, changed config) and measures what the objective and EHP lose.",
   inputSchema: {
     objective,
     kinds: z.array(z.enum(["items", "skills", "supports", "passives", "config"])).optional().describe("Default: all"),
@@ -402,7 +454,7 @@ tool("pob_worth", {
 
 tool("pob_leveling", {
   title: "Leveling plan",
-  description: "Order to take this build's passives in from the class start (connected, best value per point first, level of each point), ascendancy by trial, gems and uniques by level, quest rewards. Read-only.",
+  description: "Order to take this build's passives in from the class start (connected, best value per point first, level of each point), ascendancy by trial, gems and uniques by level, quest rewards.",
   inputSchema: {
     objective: z.string().optional().describe("Default FullDPS or CombinedDPS, balanced with EHP"),
     balanced: z.boolean().optional().describe("Weigh EHP as much as the objective (default true)"),
@@ -424,45 +476,89 @@ tool("pob_mechanics", {
   annotations: RO,
 }, async (a) => engine.call("mechanics", a));
 
+const collector = new Collector();
+// What the player does on poe.ninja, for their build: they open the page and copy codes, nothing is fetched
+async function topPlayersSteps(league) {
+  const s = await engine.call("summary");
+  const slug = league ?? savedSetting("league");
+  const className = s.ascendancy && s.ascendancy !== "None" ? s.ascendancy : s.class;
+  const skill = s.main_skill?.skill;
+  return {
+    link: buildsPageLink({ league: slug, className, skill }), league: slug ?? null, class: className, main_skill: skill ?? null,
+    player_steps: [
+      slug ? "Open the link (builds of this class and main skill)." : `Open the link, pick the league, then the class ${className}${skill ? ` and the main skill ${skill}` : ""}.`,
+      "Sort by DPS or by level, and open 3 or 4 characters near the top that play the same way.",
+      "On each one, click the button that copies its Path of Building code.",
+      "Say when it is done.",
+    ],
+    ...(slug ? {} : { league_note: "Ask the player their league and pass it as 'league': the link is then filtered. It is remembered." }),
+  };
+}
+async function compareGroup(xmls, rest) {
+  const rows = await engine.call("group_players", { xmls }, { timeoutMs: 180_000 });
+  const read = xmls.map((x, i) => withPobGems(readBuild(x), rows[i]?.skills));
+  const players = rows.map(({ skills, ...r }) => r);
+  const g = groupEntries(read);
+  const m = await engine.call("meta", { ...rest, entries: g.entries, node_counts: g.node_counts, skill_groups: g.skill_groups, population: g.population, classes: g.classes }, { timeoutMs: 180_000 });
+  const mine = readBuild((await engine.call("export")).xml);
+  const affixes = commonAffixes(mine, read);
+  return { ...m, players, ...(affixes.length ? { gear_affixes_they_share: affixes } : {}),
+    players_note: "players: each build with its own config, so compare their DPS with care. tree_in_common_pct: how much of the loaded build's tree they have; a low one plays another variant, not to copy. main_skill_missing: the export lost their damage skill, so their DPS is not shown; their passives, gear and levels still count. gear_affixes_they_share: affixes on at least half of their rares that this build lacks, or has much lower (yours)." };
+}
+
 tool("pob_meta", {
-  title: "Compare with what other players use",
-  description: "Statistics the player copied from poe.ninja (fetches nothing), or builds the player gives: the uniques, supports, keystones and anoints they use that this build lacks, each measured in PoB. Read-only.",
+  title: "Compare with what the best players do",
+  description: "What top players of this class and skill run that this build lacks (supports, notables, uniques, gear affixes), each gain measured in PoB, and what only this build has. Without builds: the poe.ninja link to open. Fetches nothing from it.",
   inputSchema: {
-    snapshot: z.string().max(100_000).optional().describe("Text copied from the builds page"),
-    builds: z.array(z.string().max(200_000)).max(20).optional().describe("Or: PoB codes or pobb.in/pastebin/rentry links the player gave"),
-    league: z.string().max(60).optional().describe("Snapshot: ask; never guess"),
-    filters: z.string().max(120).optional().describe("Set on the page, e.g. 'Gemling Legionnaire, Twister'"),
-    population: z.number().int().min(1).optional().describe("Characters counted, if not in the snapshot"),
+    clipboard: z.boolean().optional().describe("First call: the link, and collects the PoB codes the player copies (tell them). Next call: compares"),
+    builds: z.array(z.string().max(200_000)).max(20).optional().describe("Or PoB codes or pobb.in/pastebin/rentry links the player gave"),
+    snapshot: z.string().max(100_000).optional().describe("Or the page's statistics, copied as text"),
+    league: z.string().max(60).optional().describe("Ask, never guess"),
+    filters: z.string().max(120).optional().describe("Snapshot: set on the page, e.g. 'Gemling Legionnaire, Twister'"),
+    population: z.number().int().min(1).optional().describe("Snapshot: characters counted, if not in it"),
     min_pct: z.number().min(0).max(100).optional().describe("Default 30"),
-    measure: z.number().int().min(0).max(15).optional().describe("How many to measure (default 6)"),
+    measure: z.number().int().min(0).max(15).optional().describe("How many to measure (default 6, builds 12)"),
     objective,
     enemy,
     config: configOpt,
   },
   annotations: { ...RO, openWorldHint: true },
 }, async (a) => {
-  const { snapshot, builds, ...rest } = a;
-  if (!!snapshot === !!builds) throw new Error("Give either snapshot (copied from poe.ninja) or builds (codes or links the player gave)");
+  const { snapshot, builds, clipboard, ...rest } = a;
+  if ([snapshot, builds, clipboard].filter(Boolean).length > 1) throw new Error("Give either snapshot (statistics copied from poe.ninja), builds (codes or links the player gave) or clipboard");
+  if (a.league && !/\s*standard\s*/i.test(a.league)) saveSetting("league", a.league);
   if (snapshot) {
     if (!a.league) throw new Error("league is needed with a snapshot: ask the player which league the page shows");
     const snap = parseSnapshot(snapshot);
     return engine.call("meta", { ...rest, entries: snap.entries, population: a.population ?? snap.population }, { timeoutMs: 180_000 });
   }
+  rest.measure ??= 12;
+  if (clipboard) {
+    const n = collector.found.length;
+    if (n >= 2) return compareGroup(collector.take().map((b) => b.xml), rest);
+    if (n === 1 && collector.active) return { codes_collected: 1, next: "One code so far: ask the player to copy 2 or 3 more, then call again with clipboard true." };
+    const steps = await topPlayersSteps(a.league);
+    await collector.start();
+    // The player's own code may still be in the clipboard
+    const own = readBuild((await engine.call("export")).xml);
+    collector.found = collector.found.filter((b) => { const r = readBuild(b.xml); return !(r.level === own.level && r.nodes.join() === own.nodes.join()); });
+    return { ...steps, listening: "For 15 minutes PoB Verdict keeps the Path of Building codes the player copies, and ignores any other text. Tell them.", codes_collected: collector.found.length, next: "When the player says it is done, call pob_meta clipboard=true again." };
+  }
+  if (!builds) return { ...await topPlayersSteps(a.league), next: "Call pob_meta clipboard=true to collect the codes as the player copies them, or pass them as builds." };
   if (builds.length < 2) throw new Error("builds needs at least 2 builds to count what they share; to compare the build with one other build, use pob_compare_builds");
-  const read = [];
+  const xmls = [];
   for (const b of builds) {
     const s = b.trim();
     const xml = decodeCode(/^https?:\/\//i.test(s) ? await fetchCode(s) : s);
     if (!/<PathOfBuilding2\b/.test(xml)) throw new Error(`Not a PoE2 Path of Building build: ${s.slice(0, 60)}`);
-    read.push(readBuild(xml));
+    xmls.push(xml);
   }
-  const g = groupEntries(read);
-  return engine.call("meta", { ...rest, entries: g.entries, node_counts: g.node_counts, population: g.population, classes: g.classes }, { timeoutMs: 180_000 });
+  return compareGroup(xmls, rest);
 });
 
 tool("pob_suggest_nodes", {
   title: "Best passive points",
-  description: "Ranks reachable passive nodes by gain per point for one stat, each path computed in PoB ('via': the other nodes on it). Read-only.",
+  description: "Ranks reachable passive nodes by gain per point for one stat, each path computed in PoB ('via': the other nodes on it).",
   inputSchema: {
     metric: z.string().optional().describe("PoB output (default CombinedDPS; FullDPS, Life, TotalEHP, Spirit…)"),
     max_cost: z.number().int().min(1).max(10).optional().describe("Max points per node (default 5)"),
@@ -500,7 +596,7 @@ tool("pob_find_items", {
 
 tool("pob_rank_uniques", {
   title: "Best uniques for a slot",
-  description: "Ranks every unique that fits a slot in place of the current item, each computed in PoB under the constraints and config of pob_compare_gear; also the stronger ones that break a constraint, and why. Nothing is changed.",
+  description: "Ranks every unique that fits a slot in place of the current item, each computed in PoB under the constraints and config of pob_compare_gear; also the stronger ones that break a constraint, and why.",
   inputSchema: {
     slot: z.string().describe("e.g. 'Body Armour', 'Amulet'"),
     any_weapon_type: z.boolean().optional().describe("Also other weapon types"),
@@ -515,7 +611,7 @@ tool("pob_rank_uniques", {
 
 tool("pob_rank_mods", {
   title: "What each affix, anoint or rune is worth",
-  description: "Ranks what each affix that can roll on the base (best tier at the item level) adds to the current item or an empty base: 'what to look for on my next ring?'. kind 'anoints': every amulet anoint; 'runes': every rune or soul core for a socket. Nothing is changed.",
+  description: "Ranks what each affix that can roll on the base (best tier at the item level) adds to the current item or an empty base: 'what to look for on my next ring?'. kind 'anoints': every amulet anoint; 'runes': every rune or soul core for a socket.",
   inputSchema: {
     slot: z.string().describe("e.g. 'Ring 1', 'Gloves'"),
     kind: z.enum(["affixes", "anoints", "runes"]).optional().describe("Default 'affixes'"),
@@ -533,7 +629,7 @@ tool("pob_rank_mods", {
 
 tool("pob_orb_value", {
   title: "What an orb does to an item",
-  description: "Every modifier an Exalted, Chaos, Regal, Augmentation or Transmutation orb can give the item, its chance from PoB's mod weights and its value in PoB: expected gain, chance of a useful result or a loss. No prices. Read-only.",
+  description: "Every modifier an Exalted, Chaos, Regal, Augmentation or Transmutation orb can give the item, its chance from PoB's mod weights and its value in PoB: expected gain, chance of a useful result or a loss. No prices.",
   inputSchema: {
     slot: z.string(),
     orb: z.enum(["exalted", "chaos", "regal", "augment", "transmute"]),
@@ -553,7 +649,7 @@ tool("pob_orb_value", {
 
 tool("pob_gear_score", {
   title: "Score the equipped rares",
-  description: "Rates each equipped rare: affix tiers and rolls against the best (score /100), each affix's worth to this build, the gain of a perfect copy and a trade search link for a better one. Slots ranked by that gain: the surest upgrades. Nothing is changed.",
+  description: "Rates each equipped rare: affix tiers and rolls against the best (score /100), each affix's worth to this build, the gain of a perfect copy and a trade search link for a better one. Slots ranked by that gain: the surest upgrades.",
   inputSchema: {
     slots: z.array(z.string()).max(12).optional().describe("Default: every gear slot of the main skill's weapon set"),
     league: z.string().optional().describe("Trade league for the links (default Standard)"),
@@ -641,7 +737,7 @@ tool("pob_config", {
 
 tool("pob_suggest_gems", {
   title: "Best support gems",
-  description: "Ranks every support that fits a skill group by its gain, each computed in PoB (like PoB's 'sort by DPS'), in a new socket or in place of a support ('replace'). Read-only.",
+  description: "Ranks every support that fits a skill group by its gain, each computed in PoB (like PoB's 'sort by DPS'), in a new socket or in place of a support ('replace').",
   inputSchema: {
     group: z.number().int().min(1).optional().describe("Default: the main skill"),
     replace: z.string().optional().describe("Support to replace (omit: add one)"),
@@ -776,4 +872,5 @@ if (listTools) handlers.set("tools/list", async (req, extra) => {
 process.on("SIGINT", () => { engine.close(); process.exit(0); });
 process.stdin.on("close", () => { engine.close(); process.exit(0); });
 await server.connect(new StdioServerTransport());
+engine.prepare();
 log(`v${VERSION} ready on stdio`);

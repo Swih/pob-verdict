@@ -24,25 +24,37 @@ function candidates() {
   return list;
 }
 
-function readVersion(dir) {
+// Where PoB Verdict keeps its own files: settings, the headless files, its copies of PoB
+export function dataRoot() {
+  return setting("POB_MCP_DATA_DIR") ?? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "pob-verdict");
+}
+
+export function readVersion(dir) {
   try {
     const xml = fs.readFileSync(path.join(dir, "manifest.xml"), "utf8");
     return /<Version[^>]*\bnumber="([^"]+)"/.exec(xml)?.[1] ?? null;
   } catch { return null; }
 }
 
-// Returns { root, layout, runtime, src, shim, version } or throws with a helpful message.
+// A PoB copy in this folder ({ root, layout, runtime, src, shim, version }), or null
+export function candidateAt(root) {
+  if (fs.existsSync(path.join(root, "src", "HeadlessWrapper.lua")) && fs.existsSync(path.join(root, "runtime", "lua51.dll"))) {
+    const src = path.join(root, "src");
+    return { root, layout: "checkout", runtime: path.join(root, "runtime"), src, shim: src, version: readVersion(root) };
+  }
+  if (fs.existsSync(path.join(root, "lua51.dll")) && fs.existsSync(path.join(root, "Launch.lua"))) {
+    return { root, layout: "installed", runtime: root, src: root, shim: SHIM_DIR, version: readVersion(root) };
+  }
+  return null;
+}
+
+// The first PoB found, or throws with a helpful message.
 export function locatePob() {
   const tried = [];
   for (const root of candidates()) {
     tried.push(root);
-    if (fs.existsSync(path.join(root, "src", "HeadlessWrapper.lua")) && fs.existsSync(path.join(root, "runtime", "lua51.dll"))) {
-      const src = path.join(root, "src");
-      return { root, layout: "checkout", runtime: path.join(root, "runtime"), src, shim: src, version: readVersion(root) };
-    }
-    if (fs.existsSync(path.join(root, "lua51.dll")) && fs.existsSync(path.join(root, "Launch.lua"))) {
-      return { root, layout: "installed", runtime: root, src: root, shim: SHIM_DIR, version: readVersion(root) };
-    }
+    const pob = candidateAt(root);
+    if (pob) return pob;
   }
   if (process.platform !== "win32") throw new Error("Path of Building is a Windows program: this server currently supports Windows only.");
   throw new Error(`Path of Building (PoE2) not found. Install it from https://pathofbuilding.community, or set POB_MCP_POB_DIR. Looked in: ${tried.join(" | ")}`);

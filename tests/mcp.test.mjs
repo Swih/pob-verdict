@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -25,6 +26,7 @@ async function call(name, args = {}) {
 
 const buildsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob-mcp-builds-"));
 process.env.POB_MCP_BUILDS_DIR = buildsDir; // never write into the player's real PoB folder during tests
+process.env.POB_MCP_DATA_DIR = path.join(buildsDir, "data"); // nor into PoB Verdict's own settings
 
 before(async () => {
   client = new Client({ name: "pob-mcp-test", version: "0" });
@@ -39,7 +41,7 @@ test("lists the curated tools and the audit prompt", async () => {
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
     "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_leveling", "pob_load_build", "pob_mechanics", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_orb_value", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
-    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
+    "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_undo", "pob_update", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
   // Definitions go with every request: keep them lean
@@ -327,7 +329,8 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   await call("pob_new_build", { class: "Sorceress", level: 90, name: "lot2" });
   await call("pob_apply", { add_skill: "Fireball 20/0  1", main_skill: 1, equip: [
     { item_text: "Rarity: RARE\nCap Robe\nRevered Vestments\n+150% to all Elemental Resistances" },
-    { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n20% increased Spell Damage" },
+    // An affix that rolls on wands in every PoB version: 1.0 replaced "increased Spell Damage" by "more Spell Damage"
+    { item_text: "Rarity: RARE\nOld Wand\nWithered Wand\n10% increased Cast Speed" },
   ] });
   const start = await call("pob_summary");
 
@@ -358,18 +361,18 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.match(rm.tested_on, /current item: Old Wand/);
   const gsw = await call("pob_gear_score", { slots: ["Weapon 1"], league: "Some League" });
   assert.ok(!gsw.error && gsw.results[0]?.slot === "Weapon 1" && gsw.results[0].affixes.length > 0 && gsw.results[0].perfect.objective_gain_pct > 0, JSON.stringify(gsw).slice(0, 400));
-  // A trade search link for a better copy: the same base, the spell damage affix weighted by its worth per point
+  // A trade search link for a better copy: the same base, the cast speed affix weighted by its worth per point
   const link = new URL(gsw.results[0].trade_search);
   assert.equal(link.origin + link.pathname, "https://www.pathofexile.com/trade2/search/Some%20League");
   const q = JSON.parse(link.searchParams.get("q"));
   assert.equal(q.query.type, "Withered Wand");
   const wg = q.query.stats.find((g) => g.type === "weight");
   assert.ok(wg.filters.length > 0 && wg.filters.every((f) => /^(explicit\.stat_\d+|pseudo\.pseudo_\w+)$/.test(f.id) && f.value.weight > 0) && wg.value.min > 0, JSON.stringify(q));
-  // The wand's own spell damage mod is replaced by a better tier, not stacked with it
+  // The wand's own cast speed mod is replaced by a better tier, not stacked with it
   const rmAll = await call("pob_rank_mods", { slot: "Weapon 1", limit: 60 });
-  const sd = rmAll.results.find((r) => /increased Spell Damage$/.test(r.text));
-  assert.equal(sd?.replaces, "20% increased Spell Damage", JSON.stringify(sd));
-  assert.equal(rmAll.current_affixes.prefixes, 1);
+  const sd = rmAll.results.find((r) => /increased Cast Speed$/.test(r.text));
+  assert.equal(sd?.replaces, "10% increased Cast Speed", JSON.stringify(sd));
+  assert.equal(rmAll.current_affixes.suffixes, 1);
 
   const ids = rm.results.slice(0, 2).map((r) => r.id);
   const crafted = await call("pob_craft_item", { base: "Withered Wand", mods: ids, roll: 1, name: "Ideal Wand" });
@@ -718,7 +721,7 @@ test("worth: each piece taken out alone, numbers match a real removal, the build
   const sg = await call("pob_suggest_gems", { metric: "CombinedDPS", limit: 1 });
   assert.ok(sg.current_supports.length > 0);
   for (const c of sg.current_supports) {
-    const row = w.worth_most.find((r) => r.kind === "support" && r.name === c.name);
+    const row = [...w.worth_most, ...(w.costs ?? [])].find((r) => r.kind === "support" && r.name === c.name);
     if (row) assert.ok(Math.abs(row.worth_pct - c.worth_pct) < 0.05, `${c.name}: ${row.worth_pct} vs ${c.worth_pct}`);
     else assert.ok(c.worth_pct === 0 && (w.measured_nothing ?? []).some((l) => l.startsWith(`support: ${c.name} (`)) || (w.defence ?? []).some((r) => r.name === c.name), `${c.name} missing`);
   }
@@ -897,8 +900,65 @@ test("meta on a group of builds: counted across the builds given, the build itse
   assert.equal(r.you_lack.length, 0, JSON.stringify(r.you_lack).slice(0, 300));
   assert.ok(r.you_have.length > 3 && r.you_have.every((x) => x.pct === 100));
   assert.ok(r.you_have.some((x) => x.kind === "support") && r.you_have.some((x) => x.section === "main_skills"));
+  assert.ok(r.you_have.filter((x) => x.kind === "support" && x.section === "main_skill_supports").length > 0, "supports are read on the main skill itself");
+  assert.equal(r.only_you, undefined);
+  assert.equal(r.gear_affixes_they_share, undefined, "its own affixes are not reported as missing");
+  const ks = (await call("pob_summary")).key_stats;
+  assert.equal(r.players.length, 2);
+  assert.ok(r.players.every((p) => p.tree_in_common_pct === 100 && p.ehp === ks.TotalEHP && (p.dps === ks.CombinedDPS || p.dps === ks.FullDPS)), JSON.stringify(r.players));
   assert.match((await call("pob_meta", { builds: [code, code], snapshot: "x 50%" })).error ?? "", /either snapshot/);
   assert.match((await call("pob_meta", { snapshot: "Fireball 50%" })).error ?? "", /league is needed/);
+});
+
+test("meta on a group: what only this build has is measured like its removal, and the build stays as it was", async () => {
+  const code = fs.readFileSync(path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), "utf8").trim();
+  await call("pob_load_build", { code, name: "only-me" });
+  const before = (await call("pob_summary")).key_stats;
+  // The others: the same build without its first notable and first support
+  const notable = (await call("pob_worth", { kinds: ["passives"] })).worth_most.find((x) => x.kind === "passive" && /^node \d+$/.test(x.where ?? ""));
+  const node = Number(notable?.where.slice(5));
+  const sup = (await call("pob_suggest_gems", { limit: 1 })).current_supports[0].name;
+  assert.ok(node && sup);
+  await call("pob_apply", { deallocate: [node], gems: [{ group: (await call("pob_summary")).main_skill.index, remove: sup }] });
+  const other = (await call("pob_export")).code;
+  await call("pob_load_build", { code, name: "only-me" });
+  const r = await call("pob_meta", { builds: [other, other, other], measure: 2, objective: "CombinedDPS" });
+  const mine = (kind, name) => r.only_you?.find((x) => x.kind === kind && x.name === name);
+  assert.ok(mine("notable", notable.name), JSON.stringify(r.only_you));
+  const s = mine("support", sup);
+  const w = (await call("pob_what_if", { scenarios: [{ gems: [{ group: (await call("pob_summary")).main_skill.index, remove: sup }] }] })).results[0].changes?.CombinedDPS?.pct ?? 0;
+  assert.ok(s && Math.abs(s.worth_pct + w) < 0.05, `${s?.worth_pct} vs ${w}`);
+  assert.ok(r.players.every((p) => p.tree_in_common_pct < 100));
+  assert.deepEqual((await call("pob_summary")).key_stats, before);
+});
+
+test("meta without builds: a poe.ninja link to open for this class and skill, the league remembered", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "link" });
+  const s = await call("pob_summary");
+  const none = await call("pob_meta");
+  assert.equal(none.link, "https://poe.ninja/poe2/builds");
+  assert.match(none.league_note, /league/);
+  const r = await call("pob_meta", { league: "Some League" });
+  const u = new URL(r.link);
+  assert.equal(u.pathname, "/poe2/builds/someleague");
+  assert.equal(u.searchParams.get("skills"), s.main_skill.skill);
+  assert.equal(u.searchParams.get("class"), s.ascendancy && s.ascendancy !== "None" ? s.ascendancy : s.class);
+  assert.equal((await call("pob_meta")).link, r.link, "the league is remembered");
+});
+
+test("a build that lost its attack, or with a tree this PoB does not know, says so", async () => {
+  const code = fs.readFileSync(path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), "utf8").trim();
+  const xml = zlib.inflateSync(Buffer.from(code.replace(/-/g, "+").replace(/_/g, "/"), "base64")).toString("utf8");
+  assert.ok(!(await call("pob_load_build", { xml })).main_skill_missing);
+  const noSkill = xml.replace(/<Skills\b[\s\S]*<\/Skills>/, '<Skills activeSkillSet="1"><SkillSet id="1"><Skill enabled="true" mainActiveSkill="1" label=""><Gem enabled="true" nameSpec="War Banner" skillId="WarBannerReservationPlayer" level="10" quality="0"/></Skill></SkillSet></Skills>').replace(/level="\d+"/, 'level="80"');
+  const r = await call("pob_load_build", { xml: noSkill });
+  assert.equal(r.main_skill_missing, true, JSON.stringify(r).slice(0, 300));
+  assert.ok(r.checks.some((c) => /No skill of this build attacks/.test(c)));
+  const future = await call("pob_load_build", { xml: xml.replace(/treeVersion="\w+"/g, 'treeVersion="9_9"') });
+  assert.match(future.error ?? "", /passive tree of game version 9\.9.*pob_update/s);
+  // With no data for a gem, the fix is named
+  const unknown = await call("pob_load_build", { xml: xml.replace(/nameSpec="Fireball"/g, 'nameSpec="Skill Of Tomorrow"').replace(/(nameSpec="Skill Of Tomorrow"[^>]*)skillId="[^"]*"/g, '$1skillId="SkillOfTomorrow"').replace(/(<Gem\b)([^>]*nameSpec="Skill Of Tomorrow")/g, (m, a, b) => a + b.replace(/skillId="[^"]*"/, 'skillId="SkillOfTomorrow"').replace(/gemId="[^"]*"/, 'gemId="Metadata/Items/Gems/SkillOfTomorrow"')) });
+  assert.deepEqual(unknown.unknown_gems?.filter((n) => n === "Skill Of Tomorrow").length > 0, true, JSON.stringify(unknown).slice(0, 400));
 });
 
 test("mechanics come from PoB's game data, not from memory", async () => {

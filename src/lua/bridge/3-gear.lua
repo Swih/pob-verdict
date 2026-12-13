@@ -1782,6 +1782,35 @@ function M.meta(a)
 	end
 	local main = list[build.mainSocketGroup]
 	local mainName = main and groupName(main, build.mainSocketGroup) or ""
+	-- A gem as a build gives it (the game's gem id, or its skill id): the gem this PoB knows it as
+	local byGameId, bySkillId
+	local function gemOf(e)
+		if not byGameId then
+			byGameId, bySkillId = {}, {}
+			for _, g in pairs(data.gems or {}) do if g.gameId then byGameId[g.gameId] = g end; if g.grantedEffectId then bySkillId[g.grantedEffectId] = g end end
+		end
+		return e.gem_id and (data.gems[e.gem_id] or byGameId[e.gem_id]) or e.skill_id and bySkillId[e.skill_id] or nil
+	end
+	-- Builds given whole: the supports they link to this build's main skill, and how many of them use it
+	local linked, linkedIn
+	if a.skill_groups then
+		linked, linkedIn = {}, 0
+		for _, groups in ipairs(a.skill_groups) do
+			local seen, uses = {}, false
+			for _, gemsOf in ipairs(groups) do
+				local has, sups = false, {}
+				for _, e in ipairs(gemsOf) do
+					local gd = gemOf(e)
+					if gd and gd.grantedEffect and gd.grantedEffect.support then sups[gd.name] = true elseif (gd and gd.name or e.name):lower() == mainName:lower() then has = true end
+				end
+				if has then uses = true; for n in pairs(sups) do seen[n] = true end end
+			end
+			if uses then linkedIn = linkedIn + 1 end
+			for n in pairs(seen) do linked[n] = (linked[n] or 0) + 1 end
+		end
+	end
+	local mainGems = {}
+	for _, g in ipairs(list) do if groupName(g, 0):lower() == mainName:lower() then for _, gem in ipairs(g.gemList or {}) do mainGems[gemName(gem):lower()] = true end end end
 	-- A group of builds: passives come as node ids counted across the group; keystones and ascendancy notables are named here
 	local entries = a.entries or {}
 	if a.node_counts and a.population then
@@ -1792,6 +1821,8 @@ function M.meta(a)
 			local node = spec.nodes[tonumber(id)]
 			if node and node.dn and (node.type == "Keystone" or (node.ascendancyName and node.type == "Notable")) then
 				entries[#entries + 1] = { section = node.ascendancyName and "ascendancy" or "keystones", name = node.dn, pct = math.floor(c / a.population * 1000 + 0.5) / 10 }
+			elseif node and node.dn and node.type == "Notable" and not node.alloc and c >= 2 and c >= a.population / 2 then
+				entries[#entries + 1] = { section = "notables", name = node.dn, pct = math.floor(c / a.population * 1000 + 0.5) / 10 }
 			end
 		end
 	end
@@ -1827,16 +1858,18 @@ function M.meta(a)
 			end
 		else
 			-- A build gives the game's gem id (and skill id): its gem goes by the name this PoB uses for it
-			local okG, gd = false, nil
-			if e.gem_id or e.skill_id then
-				gd = e.gem_id and data.gems[e.gem_id]
-				for _, g in pairs(gd and {} or data.gems or {}) do if (e.gem_id and g.gameId == e.gem_id) or g.grantedEffectId == e.skill_id then gd = g; break end end
-				if gd then okG, r.name = true, gd.name end
-			end
+			local okG, gd = false, gemOf(e)
+			if gd then okG, r.name = true, gd.name end
 			if not gd then okG, gd = pcall(findGemData, e.name) end
 			if okG and gd then
 				r.kind, r.gem, r.you_have = gd.grantedEffect and gd.grantedEffect.support and "support" or "skill", gd, gems[gd.name:lower()] or false
 				if e.section == "main_skills" and gd.name:lower() == mainName:lower() then mainShare = e.pct end
+				-- Whole builds say which skill a support is linked to: only those on the main skill are tried on it
+				if linked and r.kind == "support" then
+					if linkedIn > 0 and linked[gd.name] then
+						r.section, r.pct, r.you_have = "main_skill_supports", math.floor(linked[gd.name] / linkedIn * 1000 + 0.5) / 10, mainGems[gd.name:lower()] or false
+					elseif not r.you_have then r.kind, r.you_have, r.note = "support", nil, "linked to another skill" end
+				end
 			elseif nodes[n] then r.kind, r.node, r.you_have = nodes[n].type == "Keystone" and "keystone" or "passive", nodes[n], nodes[n].alloc or false
 			else unknown[#unknown + 1] = e.name; r = nil end
 		end
@@ -1923,11 +1956,15 @@ function M.meta(a)
 				r.measured = true
 			elseif not okM then r.note = tostring(res) end
 		end
-		local lack, have, other = {}, {}, {}
+		local lack, have, other, single = {}, {}, {}, 0
 		for _, r in ipairs(rows) do
+			-- In a group of builds, what one player alone has says nothing about the others
+			local alone = a.classes and a.population >= 3 and r.pct * a.population < 150 and not r.measured and r.you_have ~= true
+			if alone then single = single + 1 end
 			local out = { section = r.section, name = r.name, pct = r.pct, kind = r.kind, slot = r.slot, into = r.into, groups = r.groups, replaces = r.replaces, points = r.points,
 				gain_pct = r.gain_pct, ehp_gain_pct = r.ehp_gain_pct, keeps_constraints = r.measured and r.ok or nil, violations = r.violations, note = r.note }
 			if r.you_have == true then have[#have + 1] = out
+			elseif alone then -- counted only
 			elseif r.you_have == false then lack[#lack + 1] = out
 			else other[#other + 1] = out end
 		end
@@ -1937,7 +1974,42 @@ function M.meta(a)
 			return x.pct > y.pct
 		end)
 		table.sort(have, function(x, y) return x.pct > y.pct end)
+		-- What this build has that none of the others took: the points and supports to question first
+		local onlyYou
+		if a.node_counts then
+			onlyYou = {}
+			local metric = ctx.objective
+			local base = ctx.calcFunc({}, full)
+			local function worth(fn)
+				local okW, out = pcall(fn)
+				if not okW or type(out) ~= "table" then return nil, nil end
+				local function pc(k) return (base[k] or 0) ~= 0 and num((base[k] - (out[k] or 0)) / math.abs(base[k]) * 100) or nil end
+				return pc(metric), pc("TotalEHP")
+			end
+			for id, node in pairs(spec.allocNodes) do
+				if (node.type == "Notable" or node.type == "Keystone") and not node.ascendancyName and not a.node_counts[tostring(id)] and os.clock() - t0 <= budget then
+					local w, e = worth(function() return ctx.calcFunc({ removeNodes = { [node] = true, [id] = true } }, full) end)
+					onlyYou[#onlyYou + 1] = { kind = node.type:lower(), name = node.dn, node = id, worth_pct = w, ehp_worth_pct = e }
+				end
+			end
+			if linkedIn and linkedIn > 0 then
+				for _, gem in ipairs(main and main.gemList or {}) do
+					local ge = gem.gemData and gem.gemData.grantedEffect
+					if ge and ge.support and gem.enabled ~= false and not linked[gemName(gem)] then
+						local w, e = worth(function() return withTemp(nil, { { group = build.mainSocketGroup, remove = gemName(gem) } }, function() return ctx.calcFunc({}, full) end) end)
+						onlyYou[#onlyYou + 1] = { kind = "support", name = gemName(gem), worth_pct = w, ehp_worth_pct = e }
+					end
+				end
+			end
+			table.sort(onlyYou, function(x, y)
+				local p, q = (x.worth_pct or 0) + (x.ehp_worth_pct or 0), (y.worth_pct or 0) + (y.ehp_worth_pct or 0)
+				if p ~= q then return p < q end
+				return x.name < y.name
+			end)
+			for i = #onlyYou, 16, -1 do onlyYou[i] = nil end
+		end
 		local warnings = {}
+		if linkedIn == 0 then warnings[#warnings + 1] = string.format("None of these builds holds %s: either they play something else, or the site they come from lost the skill in its export. Their supports could not be compared.", mainName) end
 		local league = tostring(a.league or "")
 		if league:lower():match("standard") then warnings[#warnings + 1] = "Standard holds characters from past leagues, often far better geared than in a running league." end
 		if a.classes then
@@ -1948,14 +2020,16 @@ function M.meta(a)
 		elseif a.population and a.population < 100 then warnings[#warnings + 1] = string.format("Small sample: %d characters.", a.population)
 		elseif not a.population then warnings[#warnings + 1] = "Population unknown: say how many characters the page counted before reading the percentages." end
 		if mainShare and mainShare < 50 then warnings[#warnings + 1] = string.format("Only %d%% of these %s use %s as main skill: the numbers mostly describe other builds.%s", math.floor(mainShare + 0.5), a.classes and "builds" or "characters", mainName, a.classes and "" or " Filter the page on the skill.") end
+		if single > 0 then warnings[#warnings + 1] = string.format("%d elements that only one of these builds has are left out.", single) end
 		if #todo > nMeasure then warnings[#warnings + 1] = string.format("%d more popular elements the build lacks were not measured: raise measure (up to 15), or test them in pob_what_if.", #todo - nMeasure) end
 		return {
 			source = a.classes and string.format("%d builds the player gave", a.population)
 				or ("poe.ninja, " .. league .. (a.filters and (", " .. a.filters) or "") .. ", copied by the player" .. (a.population and string.format(" (%d characters)", a.population) or "")),
 			classes = a.classes,
-			objective = ctx.objective, you_lack = lack, you_have = have, other = #other > 0 and other or nil,
+			objective = ctx.objective, you_lack = lack, only_you = onlyYou and #onlyYou > 0 and onlyYou or nil, you_have = have, other = #other > 0 and other or nil,
 			unknown = #unknown > 0 and unknown or nil, warnings = #warnings > 0 and warnings or nil,
 			note = "Percentages are the share of the page's characters with each element, as the player copied them, or of the builds the player gave; PoB Verdict reads only those. you_lack: popular elements this build does not have, the measured ones first (gain_pct and ehp_gain_pct computed in PoB for this build: a unique in its slot, a support added to the main skill, a keystone or passive with its path (points), an anoint on the amulet). " ..
+				(onlyYou and "only_you: notables, keystones and main-skill supports of this build that none of the others has, the least useful first (worth_pct and ehp_worth_pct: what is lost without each): the first points to question. main_skill_supports count the builds that use this build's main skill. " or "") ..
 				"Popular is not better for this build: quote what PoB measures, never the share alone. An element that measures 0 may serve comfort, speed or another variant. unknown: names this PoB has no data for (a newer game version) or that are not items, gems or passives. Gains do not add up: test a final plan in one pob_what_if scenario. PoB Verdict is not affiliated with poe.ninja.",
 		}
 	end)
