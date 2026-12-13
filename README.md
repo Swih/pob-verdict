@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/banner.jpg" width="100%" alt="PoB Verdict: in a dark cathedral, a gavel that is also a pair of scales weighs Mageblood against Headhunter, with Kalandra's Touch hanging from its gem. Weighed. Measured. Judged."></p>
+<p align="center"><img src="docs/banner.jpg" width="100%" alt="PoB Verdict: you are the judge. Armoured hands hold a gavel that is also a pair of scales, with Mageblood in one pan, Headhunter in the other and Kalandra's Touch set in the hammer."></p>
 
 # PoB Verdict: ask an AI about your Path of Exile 2 build
 
