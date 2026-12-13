@@ -6,7 +6,9 @@ You are installing PoB Verdict for a Path of Exile 2 player: an MCP server that 
 
 - Windows 10 or 11. PoB's engine does not run elsewhere: on another system, say so and stop.
 - `node --version` prints v20 or later, and `git --version` works. If one is missing, ask the player before you install it: `winget install OpenJS.NodeJS.LTS`, `winget install Git.Git`. A new terminal is needed afterwards.
-- Path of Building does not have to be installed. When it is missing or older than the newest release, PoB Verdict keeps its own copy of the newest one (about 10 MB, from PoB's public GitHub repository).
+- **Path of Building (PoE2) is installed.** PoB Verdict drives the player's own PoB and computes nothing without it. The version is in `%APPDATA%\Path of Building Community (PoE2)\manifest.xml` (`<Version number="…">`).
+  - Missing: tell the player to download `PathOfBuildingCommunity-PoE2-Setup.exe` from <https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest> and install it. You can go on with step 2 meanwhile.
+  - Older than that release: say so. Many players have an old one without knowing it, and then new items and skills are missing. `pob_update` updates it once PoB Verdict runs, or the player opens PoB and clicks **Update Ready** at the bottom left.
 
 ## 2. Install
 
@@ -38,7 +40,7 @@ If a server named `pob` was added by hand before, remove that entry so it does n
 
 ## 4. Hand over
 
-The tools appear in a **new conversation** (in Claude Code's terminal, `/reload-plugins` is enough). Tell the player to open one and say, for example:
+The tools appear in a **new conversation** (in Claude Code's terminal, `/reload-plugins` is enough). When PoB is missing or old, say that first. Then tell the player to open a new conversation and say, for example:
 
 > Here is my build: `<PoB code or pobb.in link>`. What should I upgrade first? Then compare me with the best players of my class.
 
@@ -46,7 +48,7 @@ They get the code in PoB with **Import/Export Build > Generate > Copy**, or from
 
 ## Update
 
-PoB itself is followed automatically. For a new version of PoB Verdict:
+PoB updates itself, and PoB Verdict follows it: ask "is my PoB up to date?" at any time. For a new version of PoB Verdict:
 
 | | |
 |---|---|

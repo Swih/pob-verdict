@@ -34,7 +34,11 @@ before(async () => {
     command: process.execPath, args: [path.join(root, "src", "server.mjs")], cwd: root, stderr: "ignore", env: { ...process.env },
   }));
 });
-after(async () => { await client?.close(); fs.rmSync(buildsDir, { recursive: true, force: true }); });
+after(async () => {
+  await client?.close();
+  // The engine's DLLs stay locked until its process has ended
+  for (let i = 0; ; i++) try { return fs.rmSync(buildsDir, { recursive: true, force: true }); } catch (e) { if (i > 40) throw e; await new Promise((r) => setTimeout(r, 250)); }
+});
 
 test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();

@@ -1,9 +1,9 @@
-// Chooses which Path of Building (PoE2) to run, and keeps it current. The player's own install is used as long as it
-// is the newest release. When it is older, or missing, PoB Verdict runs its own copy of the newest release, and on
-// request PoB's development branch, where a new patch's skills appear days before a release. A copy holds the Lua and
-// the few DLLs PoB's engine needs (about 50 MB on disk, 10 MB to download). It is taken from PoB's public GitHub
-// repository, every file checked against the hash git gives for it, and files already on this PC are reused.
-// The player's install is never modified.
+// Chooses which Path of Building (PoE2) to run: the one installed on the player's PC. Two cases use a copy of PoB
+// instead, taken as it is from PoB's public GitHub repository, every file checked against the hash git gives for it:
+// - on request (channel "dev"), PoB's development version, where a new patch's skills and items appear days before
+//   PoB releases them. It is left as soon as the player's PoB updates.
+// - when a PoB release came out that this version of PoB Verdict cannot drive, the last release it was tested with.
+// The player's install is never modified here (pob-app.mjs has PoB update itself).
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,7 +13,8 @@ const REPO = "PathOfBuildingCommunity/PathOfBuilding-PoE2";
 const API = `https://api.github.com/repos/${REPO}`;
 const RAW = `https://raw.githubusercontent.com/${REPO}`;
 const SELF = "https://raw.githubusercontent.com/Swih/pob-verdict/main/package.json";
-export const CHANNELS = ["auto", "installed", "dev"];
+export const CHANNELS = ["installed", "dev"];
+export const LAST_TESTED = "0.25.0"; // the newest PoB release this version of PoB Verdict was tested with
 const CHECK_EVERY_MS = 6 * 3600_000;
 const KEEP_UNUSED_MS = 7 * 86400_000;
 const PARALLEL = 24;
@@ -33,14 +34,15 @@ export const copiesDir = () => path.join(dataRoot(), "pob");
 
 export function getChannel() {
   const c = readJson(settingsFile(), {}).channel ?? setting("POB_MCP_CHANNEL");
-  return CHANNELS.includes(c) ? c : "auto";
+  return CHANNELS.includes(c) ? c : "installed";
 }
 export const savedSetting = (name) => readJson(settingsFile(), {})[name];
 export function saveSetting(name, value) { writeJson(settingsFile(), { ...readJson(settingsFile(), {}), [name]: value }); }
-export const setChannel = (channel) => saveSetting("channel", channel);
+export function setChannel(channel) { writeJson(settingsFile(), { ...readJson(settingsFile(), {}), channel, dev_from: undefined }); }
 
 export function compareVersions(a, b) {
-  const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
+  // PoB's weekly beta is "0.25.0-9a094f808"
+  const x = String(a).split(".").map((n) => parseInt(n, 10)), y = String(b).split(".").map((n) => parseInt(n, 10));
   for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
   return 0;
 }
@@ -210,34 +212,51 @@ function dropOldCopies(current) {
   }
 }
 
-// The PoB to run now. Throws only when there is none at all.
-// avoid: folders of copies the engine could not run
+// What names a PoB that did not work: an install is tried again once it has updated
+export const pobKey = (pob) => pob.layout === "installed" ? `${pob.root}@${pob.version}` : pob.root;
+
+// The copy of this kind and version, made if need be
+async function copyOf(kind, found, { installed, avoid, log }) {
+  if (avoid.has(copyPath(kind, found.ref))) throw new Error("it does not work with this version of PoB Verdict");
+  const have = openCopy(kind, found.ref);
+  if (have) return have;
+  if (enabled("POB_MCP_OFFLINE")) throw new Error("offline mode");
+  return ensureCopy(kind, found, { installed, log });
+}
+
+// The PoB to run now. avoid: what the engine could not run (pobKey)
 export async function choosePob({ force = false, log = () => {}, avoid = new Set(), channel = getChannel() } = {}) {
   if (setting("POB_MCP_POB_DIR")) return { ...locatePob(), channel: "folder" };
   let installed = null, missing;
-  try { installed = { ...locatePob(), channel: "installed" }; } catch (e) { missing = e; }
-  const withInstall = (pob) => ({ ...pob, installed_version: installed?.version ?? null });
-  if (channel === "installed") { if (installed) return installed; throw missing; }
-  const kind = channel === "dev" ? "dev" : "release";
-  const newest = await latest(kind, { force });
-  if (kind === "release" && installed && (!newest || !installed.version || compareVersions(installed.version, newest.version) >= 0)) return installed;
-  let problem = newest ? null : "GitHub could not be reached";
-  if (newest) {
-    try {
-      if (avoid.has(copyPath(kind, newest.ref))) throw new Error("it does not work with this version of PoB Verdict");
-      const have = openCopy(kind, newest.ref);
-      if (have) return withInstall(have);
-      if (enabled("POB_MCP_OFFLINE")) throw new Error("offline mode");
-      return withInstall(await ensureCopy(kind, newest, { installed, log }));
-    } catch (e) {
-      if (force && !avoid.size) throw new Error(`Could not get PoB ${kind === "dev" ? "dev" : newest.version}: ${e.message}`);
-      problem = e.message;
+  try { installed = { ...locatePob(savedSetting("pob_folder")), channel: "installed" }; } catch (e) { missing = e; }
+  const release = await latest("release").catch(() => null);
+  if (installed) {
+    installed.installed_version = installed.version;
+    if (release && compareVersions(installed.version ?? "0", release.version) < 0) installed.newer_release = release.version;
+  }
+  const withInstall = (pob) => ({ ...pob, installed_version: installed?.version ?? null, newer_release: installed?.newer_release });
+  const works = installed && !avoid.has(pobKey(installed));
+
+  if (channel === "dev") {
+    const from = savedSetting("dev_from");
+    if (installed && from !== undefined && from !== installed.version) {
+      log(`The installed PoB went from ${from ?? "none"} to ${installed.version}: PoB Verdict uses it again`);
+      setChannel("installed");
+    } else {
+      if (from === undefined) saveSetting("dev_from", installed?.version ?? null);
+      const newest = await latest("dev", { force });
+      let problem = "GitHub could not be reached";
+      if (newest) try { return withInstall(await copyOf("dev", newest, { installed, avoid, log })); } catch (e) {
+        if (force && !avoid.size) throw new Error(`Could not get PoB's development version: ${e.message}`);
+        problem = e.message;
+      }
+      const other = newestCopy("dev", avoid) ?? (works ? installed : null);
+      if (other) return { ...withInstall(other), note: `PoB's newest development version is not used: ${problem}.` };
     }
   }
-  let fallback = newestCopy(kind, avoid);
-  if (!fallback && kind === "dev") try { fallback = await choosePob({ log, avoid, channel: "auto" }); } catch {}
-  fallback ??= installed ?? newestCopy("release", avoid);
-  if (!fallback) throw new Error(`${missing?.message ?? "No Path of Building"} PoB Verdict could not download its own copy either (${problem}).`);
-  log(`PoB ${kind}: ${problem}; using ${fallback.version} instead`);
-  return { ...withInstall(fallback), note: `The newest PoB (${kind === "dev" ? "development version" : newest?.version ?? "release"}) is not used: ${problem}.` };
+
+  if (!installed) throw missing;
+  if (works) return installed;
+  if (installed.newer_release) throw new Error(`The installed Path of Building ${installed.version} is too old for PoB Verdict (PoB ${installed.newer_release} is out). Tell the player, and once they agree call pob_update: it has PoB update itself.`);
+  return withInstall(await copyOf("release", { ref: `v${LAST_TESTED}`, version: LAST_TESTED }, { installed, avoid, log }));
 }

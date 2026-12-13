@@ -15,7 +15,9 @@ const looksRight = (name, text) =>
 
 export async function resolveShim(pob) {
   if (pob.layout !== "installed") return { dir: pob.src, source: pob.layout };
-  const version = pob.version && /^\d+(\.\d+)+$/.test(pob.version) ? pob.version : null;
+  // The weekly beta names its commit: "0.25.0-9a094f808"
+  const [, release, commit] = /^(\d+(?:\.\d+)+)(?:-([0-9a-f]{7,40}))?$/.exec(pob.version ?? "") ?? [];
+  const version = release ? pob.version : null, ref = commit ?? `v${release}`;
   if (!version) return { dir: SHIM_DIR, source: "bundled", note: "PoB version unknown" };
   const dir = path.join(cacheRoot(), "v" + version);
   const wrapperPath = path.join(dir, FILES[0]);
@@ -26,7 +28,7 @@ export async function resolveShim(pob) {
   }
   if (enabled("POB_MCP_OFFLINE")) return { dir: SHIM_DIR, source: "bundled", note: "offline mode" };
   const get = async (f) => {
-    const res = await fetch(`${RAW}/v${version}/src/${f}`, { signal: AbortSignal.timeout(10_000) });
+    const res = await fetch(`${RAW}/${ref}/src/${f}`, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(`${f}: HTTP ${res.status}`);
     const text = await res.text();
     if (!looksRight(f, text)) throw new Error(`${f}: unexpected content`);

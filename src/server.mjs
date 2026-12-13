@@ -9,24 +9,25 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Engine } from "./engine.mjs";
 import { decodeCode, encodeCode, fetchCode, readBuildFile } from "./codes.mjs";
-import { buildsDir } from "./locate.mjs";
+import { DOWNLOAD, buildsDir, candidateAt, locatePob, pobExe, setting } from "./locate.mjs";
+import { updatePlayerPob } from "./pob-app.mjs";
 import { parseSnapshot } from "./meta.mjs";
 import { readBuild, withPobGems, groupEntries, commonAffixes, buildsPageLink } from "./group.mjs";
 import { CHANNELS, compareVersions, getChannel, latest, saveSetting, savedSetting, setChannel } from "./pob-source.mjs";
 import { Collector, clipboardBuild } from "./clipboard.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 
-const VERSION = "0.35.0";
+const VERSION = "0.36.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
-const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by PoB's own engine.
+const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by the player's own Path of Building.
 Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, then pob_summary.
 - Every number must come from these tools; PoB is the reference. Never invent or estimate a number.
 - DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config.
 - pob_explain shows PoB's own formula and the modifiers behind any stat, with their source; pob_worth what each piece of the build is worth. Use them to explain before recommending.
 - To see what the best players do, pob_meta clipboard=true: it gives the poe.ninja link for this class and skill, the player copies 3 or 4 PoB codes there, and the same call compares them. Offer it after the summary. Never fetch poe.ninja yourself.
-- Unknown gems or a game patch newer than PoB's release: pob_update channel "dev".
+- The player's PoB must be installed and up to date. When pob_advice or an error says it is old or missing, tell the player that first, and offer pob_update: it has their PoB update itself.
 - PoE2 is not PoE1: for a rule or a constant (caps, ailments, stun, quest rewards), use pob_mechanics, not memory.
 - Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first. pob_undo takes a change back.
 - Lead with gains you are sure of: pob_gear_score rates each equipped rare and measures a better copy of it, which changes nothing else in the build. Gem, passive and config changes depend on what the player can change: present them as options with their condition.
@@ -230,9 +231,16 @@ async function sourceXml({ saved, code, url, file, xml, clipboard }) {
 
 // Which PoB computes the numbers, in words the player can check
 function pobSource(info) {
-  if (info.channel === "dev") return `PoB's development version of ${info.date} (${info.commit}), in PoB Verdict's own copy`;
-  if (info.channel === "release") return `PoB Verdict's own copy of PoB ${info.version}, the newest release` + (info.installed_version ? `: the installed PoB is older (${info.installed_version}). Opening it updates it, so that both show the same numbers` : " (no PoB is installed on this PC)");
+  if (info.channel === "dev") return `PoB's development version of ${info.date} (${info.commit}), kept apart from the player's PoB (${info.installed_version ?? "none installed"})`;
+  if (info.channel === "release") return `a copy of PoB ${info.version}: the installed one (${info.installed_version}) needs a newer PoB Verdict`;
   return info.channel === "folder" ? "the folder set in POB_MCP_POB_DIR" : "the player's installed PoB";
+}
+// What the player has to hear first about their own PoB
+function oldPob(info) {
+  if (!info || info.channel === "folder") return null;
+  if (info.installed_version === null) return `Tell the player first: no Path of Building (PoE2) is installed on this PC, so they cannot open or check a build. They download it from ${DOWNLOAD}.`;
+  if (!info.newer_release) return null;
+  return `Tell the player first: their Path of Building is ${info.installed_version} and ${info.newer_release} is out. Items, gems and passives added since are missing from it. Offer to update it now: once they agree, call pob_update, which opens PoB and has it update itself.`;
 }
 // A newer PoB Verdict, when there is one (looked up at most every 6 hours, never waited for long)
 async function newerServer() {
@@ -244,43 +252,62 @@ async function status() {
   const st = await engine.call("status");
   return {
     server: VERSION, pob_version: info.version, pob_source: pobSource(info), channel: getChannel(), pob_dir: info.root, layout: info.layout, engine_start_ms: info.startMs,
-    headless_files: info.shim, compatibility: info.compat, ...st, ...(info.note ? { pob_note: info.note } : {}), ...await newerServer(),
-    ...(info.compat?.compatible === false ? { warning: "This Path of Building version changed internals this server relies on: results may fail. Update pob-verdict." } : {}),
+    headless_files: info.shim, compatibility: info.compat, ...st, ...(info.note ? { pob_note: info.note } : {}), ...(oldPob(info) ? { pob_advice: oldPob(info) } : {}), ...await newerServer(),
+    ...(info.compat?.compatible === false ? { warning: info.newer_release ? "This Path of Building is too old for PoB Verdict: results may fail. Update it (pob_update)." : "This Path of Building version changed internals this server relies on: results may fail. Update pob-verdict." } : {}),
   };
 }
 tool("pob_status", {
   title: "Path of Building status",
-  description: "Which Path of Building computes the numbers, its version, and whether a build is loaded.",
+  description: "Which Path of Building computes the numbers, if it is up to date, and if a build is loaded.",
   annotations: RO,
 }, status);
 
 tool("pob_update", {
-  title: "Use the newest Path of Building",
-  description: "Checks for a newer PoB now and switches to it, the build staying loaded. The player's own PoB is not touched.",
-  inputSchema: { channel: z.enum(CHANNELS).optional().describe("auto: newest release (default). dev: development data, a new patch's skills days earlier. installed: the player's PoB. Remembered") },
+  title: "Update Path of Building",
+  description: "Has the player's PoB update itself (it opens PoB: ask first). Call again to follow.",
+  inputSchema: {
+    channel: z.enum(CHANNELS).optional().describe("dev: PoB's development data: skills and items not released yet. installed: back to the player's PoB"),
+    folder: z.string().optional().describe("A portable PoB"),
+  },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-}, async ({ channel }) => {
+}, async ({ channel, folder }) => {
+  if (folder) {
+    const dir = path.resolve(folder);
+    if (!candidateAt(dir) || !pobExe(dir)) throw new Error(`No Path of Building (PoE2) in ${dir}: give the folder that holds "Path of Building-PoE2.exe".`);
+    saveSetting("pob_folder", dir);
+  }
   const before = getChannel();
   if (channel && channel !== before) setChannel(channel);
+  let own;
+  if (channel !== "dev" && !setting("POB_MCP_POB_DIR")) {
+    const { root } = locatePob(savedSetting("pob_folder"));
+    own = await updatePlayerPob(root, (await latest("release", { force: true })).version);
+  }
   let done;
-  try { done = await engine.update(); } catch (e) { if (channel && channel !== before) setChannel(before); throw e; }
-  const out = { changed: done.changed, files_downloaded: done.downloaded, ...await status() };
+  try { done = await engine.update(); } catch (e) {
+    if (channel && channel !== before) setChannel(before);
+    if (!own || own.state === "up_to_date") throw e;
+    return { player_pob: own, note: e.message };
+  }
+  const out = { ...(own ? { player_pob: own } : {}), changed: done.changed, files_downloaded: done.downloaded, ...await status() };
+  if (own && own.state !== "up_to_date") delete out.pob_advice; // being done
   if (out.build_loaded) {
     const s = await engine.call("summary");
-    Object.assign(out, { main_skill: s.main_skill, unknown_gems: s.unknown_gems ?? [], key_stats: s.key_stats });
+    Object.assign(out, { main_skill: s.main_skill, ...(s.unknown_gems ? { unknown_gems: s.unknown_gems } : {}), key_stats: s.key_stats });
   }
-  return out;
+  return !own || own.state === "up_to_date" ? pobAdvice(out) : out;
 });
 
 // What the PoB in use means for this build: said with the build, since every number depends on it
-let saidOlder = false;
 function pobAdvice(out) {
-  const info = engine.info, advice = [];
-  if (out.unknown_gems && info?.channel !== "folder") advice.push(info?.channel !== "dev" && getChannel() === "dev" ? `No data for: ${out.unknown_gems.join(", ")}.` : info?.channel === "dev"
-    ? `Even PoB's development version of ${info.date} has no data for: ${out.unknown_gems.join(", ")}.`
-    : `Call pob_update with channel "dev" now: PoB's development version has new skills days before a release. It changes nothing in the player's PoB.`);
+  const info = engine.info, advice = [], old = oldPob(info);
+  if (old) advice.push(old);
+  if (out.unknown_gems && info && info.channel !== "folder") {
+    const gems = out.unknown_gems.join(", ");
+    if (info.channel === "dev") advice.push(`Even PoB's development version of ${info.date} has no data for: ${gems}.`);
+    else if (!info.newer_release) advice.push(`PoB ${info.version} is the newest release, and PoB's team has not released ${gems} yet. Call pob_update with channel "dev" now for the numbers (the player's PoB is not touched). To see them in their own PoB sooner, the player ticks "Opt-in to weekly beta test builds" in PoB's Options: a new one comes every Tuesday.`);
+  }
   if (info?.note) advice.push(info.note);
-  if (info?.channel === "release" && info.installed_version && !saidOlder) { saidOlder = true; advice.push(`Numbers come from ${pobSource(info)}.`); }
   return advice.length ? { ...out, pob_advice: advice.join(" ") } : out;
 }
 
@@ -295,7 +322,7 @@ tool("pob_load_build", {
   const name = a.name || (savedFile ? savedFile.name : a.url ? a.url : a.file ? path.basename(a.file) : "build");
   let out;
   try { out = await engine.call("load_xml", { xml, name }); } catch (e) {
-    if (/passive tree of game version/.test(e.message)) e.message += ` pob_update ${engine.info?.channel === "installed" ? 'channel "auto" uses the newest PoB release; channel "dev"' : 'channel "dev"'} uses PoB's development version.`;
+    if (/passive tree of game version/.test(e.message)) e.message += ` ${oldPob(engine.info) ?? 'pob_update channel "dev" uses PoB\'s development version.'}`;
     throw e;
   }
   out = pobAdvice(out);
@@ -795,6 +822,7 @@ tool("pob_export", {
     out.saved_to = file;
     out.note = "Open it in Path of Building from the build list.";
   }
+  if (engine.info?.channel === "dev" || engine.info?.newer_release) out.in_their_pob = oldPob(engine.info) ?? `The player's PoB ${engine.info.installed_version} does not know what PoB's development version added: there, those skills and items are missing and the numbers differ.`;
   return out;
 });
 

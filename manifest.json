@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "pob-verdict",
   "display_name": "PoB Verdict",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Min-max Path of Exile 2 builds with the Path of Building you already use: every number comes from PoB itself.",
-  "long_description": "PoB Verdict gives Claude your own Path of Building (PoE2). Load a build from a PoB code or a pobb.in link, then ask in plain words: which item to upgrade first and what it would give, which of these weapons is best against a boss while keeping resistances capped, which support gem or passive points are worth most, why a number is what it is. Every answer is computed by Path of Building's own engine, on your PC.\n\nRequires Windows. It runs your Path of Building when it is the newest release, and its own copy of the newest one otherwise. No account and no cookie: it never contacts pathofexile.com. Its only network requests are the build links you give it, and GitHub for the newest version of Path of Building.",
+  "long_description": "PoB Verdict gives Claude your own Path of Building (PoE2). Load a build from a PoB code or a pobb.in link, then ask in plain words: which item to upgrade first and what it would give, which of these weapons is best against a boss while keeping resistances capped, which support gem or passive points are worth most, why a number is what it is. Every answer is computed by Path of Building's own engine, on your PC.\n\nRequires Windows and Path of Building (PoE2) installed. It tells you when your Path of Building is out of date and has it update itself. No account and no cookie: it never contacts pathofexile.com. Its only network requests are the build links you give it, and GitHub for the newest version of Path of Building.",
   "author": { "name": "Swih", "url": "https://github.com/Swih" },
   "repository": { "type": "git", "url": "https://github.com/Swih/pob-verdict" },
   "homepage": "https://github.com/Swih/pob-verdict",
@@ -78,7 +78,7 @@
     { "name": "pob_undo", "description": "Take back the last change (up to 30 steps)" },
     { "name": "pob_export", "description": "Get the PoB code, or save the build in your PoB Builds folder" },
     { "name": "pob_status", "description": "Which PoB computes the numbers, its version and the compatibility check" },
-    { "name": "pob_update", "description": "Use the newest PoB release, or PoB's development version after a game patch" }
+    { "name": "pob_update", "description": "Have your PoB update itself, or use PoB's development data after a game patch" }
   ],
   "prompts_generated": true,
   "compatibility": {

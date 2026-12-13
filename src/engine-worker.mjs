@@ -13,9 +13,9 @@ function send(msg) { process.send(msg); }
 
 const kernel32 = koffi.load("kernel32.dll");
 const SetDllDirectoryW = kernel32.func("int __stdcall SetDllDirectoryW(const char16_t *path)");
-SetDllDirectoryW(pob.runtime); // PoB's DLLs (zlib1, lua-utf8, VC runtime) resolve from its own folder
+SetDllDirectoryW(pob.dlls); // PoB's own DLLs (zlib1, lua-utf8, VC runtime)
 
-const lib = koffi.load(path.join(pob.runtime, "lua51.dll"));
+const lib = koffi.load(path.join(pob.dlls, "lua51.dll"));
 const luaL_newstate = lib.func("void *luaL_newstate()");
 const luaL_openlibs = lib.func("void luaL_openlibs(void *L)");
 const luaL_loadbuffer = lib.func("int luaL_loadbuffer(void *L, const char *buff, size_t sz, const char *name)");
@@ -49,14 +49,14 @@ process.chdir(pob.src); // PoB loads Modules/, Data/, TreeData/ relative to the 
 
 const t0 = Date.now();
 run(`
-  local rt = ...
+  local rt, dlls = ...
   arg = {}
   package.path = rt .. "/lua/?.lua;" .. rt .. "/lua/?/init.lua;" .. package.path
-  package.cpath = rt .. "/?.dll;" .. package.cpath
+  package.cpath = dlls .. "/?.dll;" .. package.cpath
   -- PoB talks a lot on the console; keep it off stdout entirely
   local quiet = os.getenv("POB_MCP_DEBUG") ~= "1"
   print = function(...) if not quiet then local t = {} for i = 1, select("#", ...) do t[i] = tostring((select(i, ...))) end io.stderr:write(table.concat(t, "\\t"), "\\n") end end
-`, "preamble", fwd(pob.runtime));
+`, "preamble", fwd(pob.runtime), fwd(pob.dlls));
 
 const wrapper = fs.readFileSync(path.join(pob.shim, "HeadlessWrapper.lua"), "utf8")
   .replace(/^#@/, "--")

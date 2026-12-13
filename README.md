@@ -52,11 +52,12 @@ The assistant can then equip the winning combination and save it as a new build.
 - **Decisions, not stat dumps.** It compares several items under the same combat config and your constraints (capped resistances, spirit, minimum life…). It shows why the raw DPS winner can be the wrong choice, and which item you already own fixes it.
 - **Everything a min-maxer touches.** Items, passives (up to a full respec), support gems, combat config (charges, buffs, enemy state, boss type), and side-by-side comparison of two builds. Any change can be tried without touching your build first.
 - **PoB's item knowledge, ranked for you.** Every unique that fits a slot, every affix that can roll on a base, each one computed for your build. Then it builds the realistic rare you should look for, and sizes the upgrade.
-- **Always on the newest PoB.** It looks for a new PoB release every 6 hours:
-  - it runs your installed PoB when that is the newest release, and its own copy of the newest one when yours is older or missing (your install is never touched);
-  - after a game patch, `pob_update` switches to PoB's development version, where new skills appear days before a release;
+- **Your own PoB, kept up to date.** PoB Verdict plugs into the Path of Building installed on your PC:
+  - it tells you when your PoB is out of date, and `pob_update` has PoB update itself, with its own updater (it never closes a PoB you have open);
+  - when PoB updates, the next question runs on the new version, your build still loaded;
+  - after a game patch, the new skills and items can take days to reach a PoB release: `pob_update` can use PoB's development data until your PoB has them;
   - new skills whose data PoB has not finished (a 1.0 Cyclone shows a third of its damage) are completed from the skill's own types, and the answer says so;
-  - it checks at startup that everything it uses still exists, and goes back to a version that works when it does not;
+  - it checks at startup that everything it uses still exists in your PoB. If a brand new release changed too much, it runs the last release it was tested with until PoB Verdict is updated;
   - a canary tests every new PoB release (and PoB's dev branch) every 6 hours.
 - **Private and respectful of GGG's terms.** No account, no `POESESSID`, no request to pathofexile.com, no trade search, no telemetry.
 
@@ -65,7 +66,7 @@ The assistant can then equip the winning combination and save it as a new build.
 - Windows 10 or 11
 - An MCP client: [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex), [Claude Desktop](https://claude.ai/download), or any other
 - [Node.js](https://nodejs.org) 20 or later, except for the Claude Desktop extension, which uses the Node.js built into Claude Desktop
-- [Path of Building Community (PoE2)](https://pathofbuilding.community) is optional: without it, PoB Verdict uses its own copy
+- [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest), installed (`PathOfBuildingCommunity-PoE2-Setup.exe`)
 
 ## Install
 
@@ -198,7 +199,7 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 | `pob_undo` | Take back the last change (`pob_apply`, `pob_config set`, or loading another build), up to 30 steps |
 | `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
 | `pob_status` | Which PoB computes the numbers, its version, the compatibility check, and whether a newer PoB Verdict is out |
-| `pob_update` | Use the newest PoB now: the release (`auto`), PoB's development version (`dev`), or only your installed PoB (`installed`). The build stays loaded |
+| `pob_update` | Have your PoB update itself to the newest release. Also: use PoB's development data for a new patch (`dev`), go back to your PoB (`installed`), or say where a portable PoB is (`folder`). The build stays loaded |
 
 Comparison tools never change your build. Changes happen only through `pob_apply` and `pob_config set`, and `pob_undo` takes them back. Nothing is written to disk unless you ask for a save, and an existing file is never overwritten without confirmation.
 
@@ -206,7 +207,7 @@ Comparison tools never change your build. Changes happen only through `pob_apply
 
 PoB Verdict runs entirely on your PC. It makes only two kinds of network request:
 - it downloads the build links **you** give it (pobb.in, pastebin.com, rentry.co);
-- it asks GitHub, at most every 6 hours, for the newest version of Path of Building and of PoB Verdict, and downloads PoB's files when yours are older (each one checked against its git hash). They go to `%LOCALAPPDATA%\pob-verdict`.
+- it asks GitHub, at most every 6 hours, for the newest version of Path of Building and of PoB Verdict. It downloads PoB's files only for PoB's development version, or when your PoB is too new for PoB Verdict (each one checked against its git hash, kept in `%LOCALAPPDATA%\pob-verdict`). Your own PoB downloads its updates itself.
 
 The clipboard is read only when you ask for it: once for `pob_load_build clipboard`, or for 15 minutes at most while `pob_meta clipboard` collects the builds you copy. Only texts that decode as a PoE2 PoB code are kept, in memory; anything else is ignored at once.
 
@@ -217,7 +218,7 @@ It never contacts pathofexile.com or poe.ninja and never asks for or reads your 
 | Variable | Use |
 |---|---|
 | `POB_MCP_POB_DIR` | Use another PoB (PoE2) install folder, or a git checkout of PathOfBuilding-PoE2 |
-| `POB_MCP_CHANNEL` | `auto` (default), `dev` or `installed`, until `pob_update` sets one |
+| `POB_MCP_CHANNEL` | `installed` (default) or `dev`, until `pob_update` sets one |
 | `POB_MCP_POB_FLAGS_ONLY=1` | Do not complete the data of new skills: show exactly what PoB shows |
 | `POB_MCP_DATA_DIR` | Where PoB Verdict keeps its settings and its copies of PoB |
 | `POB_MCP_BUILDS_DIR` | Where saved builds go (default: `Documents\Path of Building (PoE2)\Builds`) |
@@ -245,7 +246,8 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 
 ## Troubleshooting
 
-- **"Path of Building (PoE2) not found"**: GitHub could not be reached to fetch a copy. Try again online, install PoB, or set `POB_MCP_POB_DIR` to its folder (the one with `Launch.lua` and `lua51.dll`).
+- **"Path of Building (PoE2) is not installed on this PC"**: install it from [its latest release](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest) and ask again. For a portable PoB, give its folder: *"my PoB is in D:\PoB"*.
+- **Your PoB does not know a new item or skill**: ask *"is my PoB up to date?"*. If it is, PoB has not released it yet: tick *Opt-in to weekly beta test builds* in PoB's Options to get it sooner (a new one every Tuesday), or ask for `pob_update` with channel `dev`.
 - **Compatibility warning in `pob_status`**: a new PoB version changed something PoB Verdict uses. [Update PoB Verdict](#update).
 - **An unknown gem, or a skill with far too little damage after a game patch**: ask for `pob_update` with channel `dev`.
 - **Numbers differ from my PoB window**: `pob_status` says which PoB was used. Open your PoB and let it update.
