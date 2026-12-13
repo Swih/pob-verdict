@@ -592,6 +592,7 @@ end
 -- Mana of the main skill, unless it is a small part of Full DPS (a "Load" skill): its mana says nothing about the damage
 local function mainSkillMana(o) if smallMainSkill(o) then return nil end return manaSustain(o) end
 local calcsEnvFor, modSourceName, withTemp, unmetRequirements
+local Crit -- ailment lines that need a critical hit (defined after withTemp)
 -- The skill dealing most of Full DPS, when the main skill is a small part of it (a "Load" skill, a buff); else nil
 local function damageSource(o)
 	if not smallMainSkill(o) or type(o.SkillDPS) ~= "table" then return nil end
@@ -843,6 +844,8 @@ local function assumptionChecks(o, enemy)
 				type(d) == "number" and string.format(" (PoB's own value%s: %s %+.1f%%)", own and string.format(" is %g%%", own) or "", metric, (d - o[metric]) / math.abs(o[metric]) * 100) or "")
 		end
 	end
+	local crit = Crit.check(o)
+	if crit then checks[#checks + 1] = crit end
 	if enemy and type(enemy.type) == "string" and enemy.type ~= "None" then
 		checks[#checks + 1] = string.format("Defences (EHP, maximum hits taken) are computed against the hits of the configured enemy (%s). For survival in maps, compare with enemy \"None\" (the gear tools take an enemy argument; pob_what_if config {\"enemyIsBoss\": \"None\"}).", enemy.type)
 	end
@@ -1069,6 +1072,255 @@ local function enemyConditionsOff()
 	return next(cfg) and cfg or nil, list
 end
 
+-- "increased Magnitude of Damaging Ailments you inflict with Critical Hits" belongs to the ailments a critical hit inflicted.
+-- PoB 0.25 adds it to every ailment (CalcOffence sums AilmentMagnitude once, with the CriticalStrike condition on), so on a
+-- build that rarely crits the line looks worth as much as the one without the condition. PoB's own breakdown gives the part
+-- of the ailment's damage that comes from critical hits, and the sum is linear in the line's value: counting the line for
+-- that part only gives its real worth. Each state is recomputed in PoB with the excess taken off.
+-- Nothing is assumed about the PoB version: Crit.overcounts measures it, so all of this goes quiet once PoB gets it right.
+Crit = { ailments = { "Ignite", "Bleed", "Poison" }, lines = {}, LINE = "100% increased Magnitude of Damaging Ailments you inflict with Critical Hits" }
+-- Reads the line as PoB does; a Time-Lost jewel gives it through the notables in its radius
+function Crit.isLine(text)
+	text = tostring(text or "")
+	local hit = Crit.lines[text]
+	if hit == nil then
+		hit = false
+		local l = strip(text)
+		if l:lower():find("critical hit", 1, true) then
+			l = l:gsub("^.-[Ii]n [Rr]adius also grant ", ""):gsub("%(([%d%.]+)%-[%d%.]+%)", "%1")
+			local ok, mods = pcall(modLib.parseMod, l)
+			for _, m in ipairs(ok and type(mods) == "table" and mods or {}) do
+				if m.name == "AilmentMagnitude" then
+					for _, tag in ipairs(m) do if tag.type == "Condition" and tag.var == "CriticalStrike" and not tag.neg then hit = true end end
+				end
+			end
+		end
+		Crit.lines[text] = hit
+	end
+	return hit
+end
+function Crit.hasLine(lines)
+	for _, l in ipairs(lines or {}) do if Crit.isLine(l) then return true end end
+	return false
+end
+-- Every such line that counts under override o (items, jewels, passives, granted passives, custom modifiers), as one text to compare
+function Crit.inPlay(o)
+	local t, spec, it = {}, build.spec, build.itemsTab
+	local added, removed = o.addNodes or {}, o.removeNodes or {}
+	local function on(id)
+		local n = spec.nodes[id]
+		return n and (n.alloc or added[n]) and not removed[n] and not removed[id] and n or nil
+	end
+	local function node(n)
+		for _, l in ipairs(n.sd or {}) do if Crit.isLine(l) then t[#t + 1] = l .. "|" .. tostring(n.id) end end
+	end
+	for id, n in pairs(spec.allocNodes) do if not removed[n] and not removed[id] then node(n) end end
+	for n in pairs(added) do if type(n) == "table" and not spec.allocNodes[n.id] then node(n) end end
+	for name, slot in pairs(it.slots) do
+		local item = slot.selItemId and slot.selItemId ~= 0 and it.items[slot.selItemId]
+		if item and (not slot.nodeId or on(slot.nodeId)) then
+			for _, list in ipairs({ "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines" }) do
+				for _, ml in ipairs(item[list] or {}) do
+					if Crit.isLine(ml.line) then
+						t[#t + 1] = ml.line .. "|" .. tostring(ml.range) .. "|" .. name
+						-- Worth one line per notable it reaches
+						local sock = slot.nodeId and item.jewelRadiusIndex and spec.nodes[slot.nodeId]
+						local around = sock and (sock.nodesInRadius or (spec.tree.nodes[slot.nodeId] or {}).nodesInRadius)
+						for id in pairs(around and around[item.jewelRadiusIndex] or {}) do
+							local n = on(id)
+							if n and n.type == "Notable" then t[#t + 1] = name .. ">" .. tostring(id) end
+						end
+					end
+				end
+			end
+			for _, m in ipairs(item.modList or {}) do
+				if m.name == "GrantedPassive" then
+					local okR, nodes = pcall(spec.ResolveGrantedPassiveNodes, spec, m.value)
+					for _, n in ipairs(okR and nodes or {}) do node(n) end
+				end
+			end
+		end
+	end
+	for line in customModText():gmatch("[^\r\n]+") do if Crit.isLine(line) then t[#t + 1] = line .. "|custom" end end
+	table.sort(t)
+	return table.concat(t, "\n")
+end
+-- fn with extra ailment magnitude in PoB's config modifiers: { ailment, value (% increased), crit (needs a critical hit) }
+function Crit.with(mods, fn)
+	local list = build.configTab.modList
+	local n = #list
+	for _, m in ipairs(mods) do
+		if m.crit then list:NewMod("AilmentMagnitude", "INC", m.value, "Config", 0, KeywordFlag[m.ailment], { type = "Condition", var = "CriticalStrike" })
+		else list:NewMod("AilmentMagnitude", "INC", m.value, "Config", 0, KeywordFlag[m.ailment]) end
+	end
+	local ok, res = pcall(fn)
+	for i = #list, n + 1, -1 do list[i] = nil end
+	if not ok then error(res, 0) end
+	return res
+end
+-- Part of an ailment's damage that critical hits make, from PoB's breakdown of its DPS (source damage x portion of the
+-- instances, for critical hits and for the others; one block per weapon). nil when PoB's text is not the one expected.
+function Crit.share(p, ailment)
+	local chance, crit, other = statOf(p.output, "CritChance") or 0, 0, 0
+	if chance <= 0 or chance >= 100 then return chance > 0 and 1 or 0 end
+	for _, bd in ipairs({ p.breakdown, p.breakdown.MainHand or false, p.breakdown.OffHand or false }) do
+		local src, fromCrit
+		for _, line in ipairs(type(bd) == "table" and type(bd[ailment .. "DPS"]) == "table" and bd[ailment .. "DPS"] or {}) do
+			local l = type(line) == "string" and strip(line) or ""
+			local v, kind = l:match("^([%d%.]+) %(source damage from (%a+%-?%a*)%)")
+			if v then src, fromCrit = tonumber(v), kind == "crits" end
+			local part = l:match("^x ([%d%.]+) %(portion of instances created by ")
+			if part and src then
+				if fromCrit then crit = crit + src * tonumber(part) else other = other + src * tonumber(part) end
+				src = nil
+			end
+		end
+	end
+	if (crit == 0 and statOf(p.output, ailment .. "ChanceOnCrit") ~= 0) or (other == 0 and statOf(p.output, ailment .. "ChanceOnHit") ~= 0) then return nil end
+	return crit + other > 0 and crit / (crit + other) or nil
+end
+-- The damaging ailments of a skill under override o: DPS, part from critical hits, and the magnitude that needs a critical hit
+function Crit.read(target, o)
+	local p = calcsEnvFor(target.group, target.active_skill, o).player
+	local sk = p.mainSkill
+	local st = { crit_chance = statOf(p.output, "CritChance"), skill = skillLabel(sk), ailments = {}, dps = 0 }
+	for _, a in ipairs(Crit.ailments) do
+		local dps = tonumber(p.output[a .. "DPS"]) or 0
+		local cfg = sk[a:lower() .. "Cfg"] or sk["OH" .. a:lower() .. "Cfg"]
+		if dps > 0 and cfg and sk.skillModList then
+			local function sum(isCrit)
+				return sk.skillModList:Sum("INC", setmetatable({ skillCond = setmetatable({ CriticalStrike = isCrit }, { __index = cfg.skillCond }) }, { __index = cfg }), "AilmentMagnitude")
+			end
+			st.ailments[a] = { dps = dps, share = Crit.share(p, a), magnitude = sum(true) - sum(false) }
+			st.dps = st.dps + dps
+		end
+	end
+	return st
+end
+-- Does PoB count such a line for more than the critical hits' part? Measured: the line against the same one without the condition
+function Crit.overcounts(target, o, ailment, st)
+	local a = st.ailments[ailment]
+	local function dps(crit) return (Crit.with({ { ailment = ailment, value = 100, crit = crit } }, function() return Crit.read(target, o) end).ailments[ailment] or a).dps end
+	local any = dps(false) - a.dps
+	if any <= 1e-6 * a.dps then return false end -- capped: no such line is worth anything here
+	return (dps(true) - a.dps) / any > (a.share or 0.97) + 0.02
+end
+-- calcFunc whose gains count these lines for critical hits only. The build as it is now keeps PoB's numbers; a state with other
+-- such lines has its outputs scaled so that its difference with the build is the real one, and carries critOnly (PoB's own
+-- output and why). A state with the same lines is PoB's output, untouched. Second result: why the build's own lines count
+-- too much (nil when they do not). Third: the scaling alone, for an output already computed.
+function Crit.wrap(calcFunc)
+	local mine, seen, over, target, ids = Crit.inPlay({}), {}, {}, nil, {}
+	-- The skill whose ailments count: the main one, or the Full DPS skill with the strongest ailments
+	local function pick(calc, o)
+		local out, best = calc(o, true), 0
+		local list = { { group = build.mainSocketGroup } }
+		for _, src in pairs((out.FullDPS or 0) > 0 and fullDpsSources(out) or {}) do if src.group and #list < 8 then list[#list + 1] = src end end
+		target = list[1]
+		for _, t in ipairs(list) do
+			local ok, st = pcall(Crit.read, t, o)
+			if ok and st.dps > best then target, best = t, st.dps end
+		end
+	end
+	-- Output by output, real / PoB, for the lines in play (nil: PoB has nothing wrong here). One measure per set of lines,
+	-- critical hit chance and bonus: what the crits' part depends on.
+	local function ratios(calc, out, o, lines)
+		if lines == "" then return nil end
+		if not ids[calc] then ids[calc] = tostring(calc) end
+		local k = table.concat({ lines, tostring(statOf(out, "CritChance")), tostring(statOf(out, "CritMultiplier")), tostring(build.mainSocketGroup), ids[calc] }, "\n")
+		if seen[k] == nil then
+			seen[k] = false
+			if not target then pick(calc, o) end
+			local okR, st = pcall(Crit.read, target, o)
+			if not okR then return nil end -- no skill to read: no ailment either
+			local fix, why = {}, { skill = st.skill, crit_chance = st.crit_chance, parts = {}, ratio = {} }
+			for a, x in pairs(st.ailments) do
+				if x.magnitude ~= 0 and (x.share or 0) < 0.98 then
+					if over[a] == nil then over[a] = Crit.overcounts(target, o, a, st) end
+					if over[a] then
+						why.found = true
+						why.parts[a] = x.share and num(x.share * 100)
+						if x.share then fix[#fix + 1] = { ailment = a, value = -x.magnitude * (1 - x.share), crit = true } else why.unknown = true end
+					end
+				end
+			end
+			if #fix > 0 then
+				local real = Crit.with(fix, function() return miscCalc()(o, true) end)
+				local pob = calc(o, true)
+				for s, v in pairs(pob) do
+					if type(v) == "number" and v ~= 0 and type(real[s]) == "number" and math.abs(real[s] - v) > 1e-9 * math.abs(v) then why.ratio[s] = real[s] / v end
+				end
+			end
+			seen[k] = why.found and why or false
+		end
+		return seen[k] or nil
+	end
+	local now = mine ~= "" and ratios(calcFunc, calcFunc({}, true), {}, mine) or nil
+	local function adjust(out, o, calc)
+		local lines = Crit.inPlay(o)
+		if lines == mine then return out end
+		local r = ratios(calc or calcFunc, out, o, lines)
+		if not r and not now then return out end
+		local res = {}
+		for s, v in pairs(out) do res[s] = v end
+		for s, f in pairs(r and r.ratio or {}) do if type(res[s]) == "number" then res[s] = res[s] * f end end
+		for s, f in pairs(now and now.ratio or {}) do if type(res[s]) == "number" then res[s] = res[s] / f end end
+		res.critOnly = { pob = out, why = r or now }
+		return res
+	end
+	return function(o, full, ...) return adjust(calcFunc(o, full, ...), o or {}) end, now, adjust
+end
+-- "7% critical hit chance; critical hits make 15% of its Ignite damage"
+function Crit.reason(why)
+	local t = {}
+	for _, a in ipairs(Crit.ailments) do if why.parts[a] then t[#t + 1] = string.format("%.0f%% of its %s damage", why.parts[a], a) end end
+	return string.format("%s has a %g%% critical hit chance%s", why.skill, why.crit_chance or 0, #t > 0 and (" and critical hits make about " .. table.concat(t, ", ")) or "")
+end
+-- The warning for a result, once: what PoB does, what the numbers here are
+Crit.NUMBERS = "The gains and worths here count it for the part from critical hits only, and the ranking follows them; crit_only gives PoB's own number next to each one concerned."
+function Crit.warning(why, numbers)
+	return why and ("Ailment lines 'with Critical Hits' apply only to ailments a critical hit inflicts: " .. Crit.reason(why) ..
+		". PoB counts such a line on every ailment, as if it had no condition. " ..
+		(why.unknown and "The part that comes from critical hits could not be read, so the numbers here are PoB's, too high for this line: do not recommend it on them." or numbers or Crit.NUMBERS)) or nil
+end
+-- For one row: PoB's own number next to the real one, when they differ. worth: what is lost from base to out, not gained.
+-- ctx.critWhy keeps the reason for the warning.
+function Crit.row(ctx, out, base, objective, worth)
+	local c = out.critOnly or base.critOnly
+	if not c then return nil end
+	local function pct(o, b)
+		local x, y = tonumber(o[objective]) or 0, tonumber(b[objective]) or 0
+		return y ~= 0 and (x - y) / math.abs(y) * (worth and -100 or 100) or 0
+	end
+	local pob = pct(out.critOnly and out.critOnly.pob or out, base.critOnly and base.critOnly.pob or base)
+	if math.abs(pob - pct(out, base)) < 0.005 and not c.why.unknown then return nil end
+	ctx.critWhy = ctx.critWhy or c.why
+	return { [worth and "pob_worth_pct" or "pob_gain_pct"] = num(pob), crit_chance = c.why.crit_chance, ailment_damage_from_crits_pct = next(c.why.parts) and c.why.parts or nil }
+end
+-- The warning, for rankings cut to their best rows: only when a row given back is concerned
+function Crit.shown(ctx, ...)
+	for _, list in ipairs({ ... }) do
+		for _, r in ipairs(list) do if r.crit_only or (r.instead_of_weakest or r).crit_only then return Crit.warning(ctx.critWhy) end end
+	end
+end
+-- The build's own lines, for the assumptions to question
+function Crit.check()
+	if Crit.inPlay({}) == "" then return nil end
+	local calc = miscCalc()
+	local ok, _, why = pcall(Crit.wrap, calc)
+	if not (ok and why) then return nil end
+	local t = {}
+	for _, s in ipairs({ "IgniteDPS", "BleedDPS", "PoisonDPS", "CombinedDPS", "FullDPS" }) do
+		if why.ratio[s] and why.ratio[s] < 0.9995 then t[#t + 1] = string.format("%s %.1f%%", s, (1 / why.ratio[s] - 1) * 100) end
+	end
+	return "The build has ailment lines 'with Critical Hits', which apply only to ailments a critical hit inflicts: " .. Crit.reason(why) ..
+		". PoB counts them on every ailment" .. (#t > 0 and (", so it shows too much: " .. table.concat(t, ", ")) or "") .. "."
+end
+-- The loaded build's critical hits, for a line not on it yet: nil when the line is worth what PoB says (or nothing at all)
+function Crit.forBuild()
+	return withTemp({ customMods = customModText() .. "\n" .. Crit.LINE }, nil, function() return select(2, Crit.wrap(miscCalc())) end)
+end
+
 -- PoB has no stable API: list every internal this bridge touches, so a PoB update that renames one is
 -- reported clearly at startup instead of failing in the middle of a conversation.
 -- rank_mods kind anoints / runes: the equipped item with another anoint, or another rune in one socket, as PoB's item editor makes it
@@ -1133,6 +1385,9 @@ function M.selfcheck()
 			-- Blind chance is the BlindChance modifier (summary checks a config that blinds the enemy against it)
 			local ok, list = pcall(function() return modLib.parseMod("25% chance to Blind Enemies on hit") end)
 			need(ok and type(list) == "table" and list[1] and list[1].name == "BlindChance", "modifier BlindChance")
+			-- Ailment lines 'with Critical Hits' (Crit): how PoB reads them, and its config modifiers
+			need(Crit.isLine(Crit.LINE) and type(KeywordFlag) == "table" and KeywordFlag.Ignite and KeywordFlag.Bleed and KeywordFlag.Poison
+				and build.configTab.modList and type(build.configTab.modList.NewMod) == "function", "modifier AilmentMagnitude on critical hits / KeywordFlag / configTab.modList:NewMod")
 			-- explain *Cost names the supports behind the cost multiplier (PoB lists its modifier among the high-precision ones)
 			need(type(data) == "table" and type(data.highPrecisionMods) == "table" and data.highPrecisionMods.SupportManaMultiplier ~= nil, "modifier SupportManaMultiplier (cost multiplier of supports)")
 			local okS, sl = pcall(function() return modLib.parseMod("Cannot gain Spirit from Equipment") end)

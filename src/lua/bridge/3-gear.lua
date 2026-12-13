@@ -126,7 +126,8 @@ end
 
 -- Shared by the gear tools: one objective, one set of constraints, one calculator for every option.
 local function gearContext(a)
-	local calcFunc = miscCalc()
+	local rawCalc = miscCalc()
+	local calcFunc = Crit.wrap(rawCalc)
 	local base0 = calcFunc({}, true)
 	-- A build that uses Full DPS reports it in every comparison, whatever the objective
 	local fullBuild = (base0.FullDPS or 0) > 0
@@ -162,11 +163,11 @@ local function gearContext(a)
 		local v = violations(out, c)
 		local newOnes = ctx.markAlready(v)
 		return { objective_value = num(out[objective]), objective_gain_pct = b0 ~= 0 and objective ~= "ManaNetPerSecond" and num((out[objective] - b0) / math.abs(b0) * 100) or nil,
-			ok = newOnes == 0, violations = #v > 0 and v or nil, changes = deltas(full and base0 or base, out) }
+			ok = newOnes == 0, violations = #v > 0 and v or nil, changes = deltas(full and base0 or base, out), crit_only = Crit.row(ctx, out, base, objective) }
 	end
 	-- Mana of the skill that deals the damage (the main skill, or the Full DPS skill when the main one is a "Load")
 	local dmgSrc = fullBuild and damageSource(base0) or nil
-	local function dmgSustain(o) return manaSustain(dmgSrc and calcAsSkill(dmgSrc, calcFunc, {}) or o) end
+	local function dmgSustain(o) return manaSustain(dmgSrc and calcAsSkill(dmgSrc, rawCalc, {}) or o) end
 	local manaBefore = dmgSustain(base)
 	function ctx.evaluate(equips)
 		local info = {}
@@ -297,7 +298,7 @@ function M.compare_gear(a)
 		return {
 			objective = objective, base_value = num(b0), enemy = enemy, config = hasKeys(a.config) and a.config or nil, constraints = {
 				res_cap = c.res_cap ~= false, chaos_cap = c.chaos_cap or false, keep_spirit = c.keep_spirit ~= false, min = c.min },
-			verdict = table.concat(lines, " "), results = rows, checks = assumptionChecks(ctx.base, enemyInfo()),
+			verdict = table.concat(lines, " "), results = rows, checks = assumptionChecks(ctx.base, enemyInfo()), crit_only_warning = Crit.warning(ctx.critWhy),
 			weapon_set_warning = (function() local sl = {}; for _, x in ipairs(cands) do sl[#sl + 1] = x.slot end; return swapNote(sl) end)(),
 			note = "All options were computed by Path of Building with the same config. A result with ok=false breaks a constraint on its own: only its best_fix keeps them; a violation marked 'already' was broken before any change and does not count against an option. " ..
 				"An item text is taken exactly as written (unlike a paste in PoB, it does not take the anoint or runes of the item it replaces; loses_passives names an anoint the swap loses), and an item that is not corrupted counts at 20% quality. seconds_of_casting appears when the skill cannot be cast nonstop. 'checks' lists assumptions to question. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
@@ -882,7 +883,7 @@ function M.gear_score(a)
 							best_tier = best and table.concat(best, " / ") or nil, best_tier_level = best and best.level or nil, roll_pct = num(q * 100),
 							worth_pct = lost(b0, o[obj] or 0), ehp_worth_pct = lost(e0, o.TotalEHP or 0),
 							if_best_pct = up and pct(up[obj] or 0, b0) or nil, if_best_ehp_pct = up and pct(up.TotalEHP or 0, e0) or nil,
-							needed_for = #need > 0 and need or nil,
+							needed_for = #need > 0 and need or nil, crit_only = Crit.row(ctx, o, base, obj, true),
 							-- Recovery and utility: PoB computes them, but neither damage nor EHP shows them
 							not_measured = (lower:find("leech") or lower:find("regenerat") or lower:find("recover") or lower:find("recoup") or lower:find("on kill")
 								or lower:find("flask") or lower:find("charm") or lower:find("stun") or lower:find("movement") or lower:find("maximum mana")) and true or nil }
@@ -909,7 +910,7 @@ function M.gear_score(a)
 					return { _dead = #dead > 0 and withoutAffixes(raw0, dec, dead) or nil, slot = name, item = cur.name, base = cur.baseName, item_level = cur.itemLevel, corrupted = cur.corrupted or nil,
 						score = num(sumQ / slotsLeft * 100), affixes = affs, open_affixes = open > 0 and open or nil,
 						unrecognised = #dec.unknown > 0 and dec.unknown or nil,
-						perfect = { objective_gain_pct = pct(perfect[obj] or 0, b0), ehp_change_pct = pct(perfect.TotalEHP or 0, e0), changes = deltas(base, perfect) },
+						perfect = { objective_gain_pct = pct(perfect[obj] or 0, b0), ehp_change_pct = pct(perfect.TotalEHP or 0, e0), changes = deltas(base, perfect), crit_only = Crit.row(ctx, perfect, base, obj) },
 						best_tiers_average_roll = { objective_gain_pct = pct(avg[obj] or 0, b0), ehp_change_pct = pct(avg.TotalEHP or 0, e0) },
 						trade_search = betterCopyLink(cur, forTrade, base, a.league) }
 				end)
@@ -951,7 +952,7 @@ function M.gear_score(a)
 				lines[#lines + 1] = "Affixes worth under 0.5% of " .. obj .. " and of EHP, needed for no requirement, even all dropped together (the first to give up on an upgrade): " .. table.concat(dead, "; ") .. "."
 			end
 		end
-		return { objective = obj, enemy = enemyInfo(), verdict = table.concat(lines, " "), results = rows, skipped = #skipped > 0 and skipped or nil,
+		return { objective = obj, enemy = enemyInfo(), verdict = table.concat(lines, " "), crit_only_warning = Crit.warning(ctx.critWhy), results = rows, skipped = #skipped > 0 and skipped or nil,
 			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build: the % of " .. obj .. " lost without it, as pob_worth measures; ehp_worth_pct the same for EHP. Affixes are measured one at a time: two that give the same resistance are not independent (dropping both can uncap it), so test a set of changes together in pob_what_if. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (a realistic target): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). trade_search: a link for the player to open (league " .. (a.league or "Standard, unless 'league' is given") .. "): same base, a weighted sum of the affixes this build values (weight per point = % of " .. obj .. (obj ~= "TotalEHP" and " plus % of EHP" or "") .. " the affix gives) at least this item's, best first, keeping the affixes requirements need, utility affixes (not_measured) and the resistances the build would lose under its caps (runes left out: the player sockets new ones). unrecognised lines are not in it. Give it as a link; never fetch it. Nothing was changed." }
 	end)
 end
@@ -1014,7 +1015,7 @@ local function splitRanked(rows, ctx, limit)
 		elseif not r.ok and #breaking < 3 and (r.objective_value or 0) > ((valid[1] and valid[1].objective_value) or ctx.b0) then
 			local why = {}
 			for _, v in ipairs(r.violations or {}) do if not v.already then why[#why + 1] = v.text end end
-			breaking[#breaking + 1] = { name = r.name, objective_value = r.objective_value, objective_gain_pct = r.objective_gain_pct, breaks = table.concat(why, "; ") }
+			breaking[#breaking + 1] = { name = r.name, objective_value = r.objective_value, objective_gain_pct = r.objective_gain_pct, breaks = table.concat(why, "; "), crit_only = r.crit_only }
 		end
 	end
 	return valid, breaking
@@ -1067,7 +1068,7 @@ function M.rank_uniques(a)
 			verdict = table.concat(lines, " "),
 			slot = a.slot, current_item = cur and (cur.title or cur.name) or nil, objective = ctx.objective, base_value = num(ctx.b0),
 			enemy = configValue(findVar("enemyIsBoss")), max_level = maxLevel, candidates = #cands, evaluated = evaluated,
-			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking,
+			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking, crit_only_warning = Crit.shown(ctx, valid, breaking),
 			note = (evaluated < #cands and "Time budget reached: not every unique was evaluated. " or "") ..
 				"Each unique is computed in PoB with average rolls of its current version, in place of the item in this slot. Nothing was changed. best_that_keep_constraints is a ranking: worse_than_current marks entries that lose to the current item. " ..
 				(wantType and skippedType > 0 and ("Only " .. wantType .. "s are ranked, like the current weapon (" .. skippedType .. " other weapons left out: any_weapon_type includes them). ") or "") ..
@@ -1138,7 +1139,7 @@ function M.rank_augments(a)
 			verdict = table.concat(lines, " "),
 			slot = a.slot, item = cur.name, kind = a.kind, socket = a.kind ~= "anoints" and k or nil, sockets = a.kind ~= "anoints" and cur.itemSocketCount or nil,
 			current = current, objective = ctx.objective, base_value = num(ctx.b0), candidates = #cands, evaluated = evaluated,
-			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking,
+			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking, crit_only_warning = Crit.shown(ctx, valid, breaking),
 			note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
 				(a.kind == "anoints" and "Each notable PoB can anoint (not those the tree already has) replaces the amulet's first anoint. " or
 					"Each rune or soul core PoB allows on this item replaces the one in this socket; the other sockets keep theirs. Gains of several sockets do not add up: test the set in one pob_what_if scenario. ") ..
@@ -1215,7 +1216,7 @@ function M.rank_mods(a)
 					id = g.id, type = g.mod.type, text = table.concat(lines, " / "), possible_rolls = table.concat(g.mod, " / "),
 					tier_level = g.mod.level, tiers = g.tiers, gain = num((out[ctx.objective] or 0) - b0),
 					gain_pct = b0 ~= 0 and ctx.objective ~= "ManaNetPerSecond" and num(((out[ctx.objective] or 0) - b0) / math.abs(b0) * 100) or nil, changes = deltas(base, out),
-					replaces = #replaced > 0 and table.concat(replaced, " / ") or nil,
+					replaces = #replaced > 0 and table.concat(replaced, " / ") or nil, crit_only = Crit.row(ctx, out, base, ctx.objective),
 					no_free_affix = full or nil, tie = (out[tieStat] or 0) - (base[tieStat] or 0),
 					-- PoB counts nothing from Spirit on items when a passive forbids it ("cannot gain Spirit from equipment")
 					no_effect_reason = noGearSpirit and table.concat(lines, " "):find("Spirit") and not deltas(base, out)
@@ -1300,7 +1301,7 @@ function M.rank_mods(a)
 						[second and (second .. "_change_if_dropped_pct") or "_"] = second and b2 ~= 0 and num(-w.loss2 / math.abs(b2) * 100) or nil,
 						gain = num(gain), gain_pct = b0 ~= 0 and ctx.objective ~= "ManaNetPerSecond" and num(gain / math.abs(b0) * 100) or nil,
 						[second .. "_change_pct"] = b2 ~= 0 and num(((o[second] or 0) - b2) / math.abs(b2) * 100) or nil,
-						breaks = #w.breaks > 0 and w.breaks or nil, changes = deltas(base2, o) }
+						breaks = #w.breaks > 0 and w.breaks or nil, changes = deltas(base2, o), crit_only = Crit.row(ctx, o, base, ctx.objective) }
 				end
 			end
 		end
@@ -1308,7 +1309,7 @@ function M.rank_mods(a)
 		local tooMany = (pool.Prefix > 3 or pool.Suffix > 3) and string.format(
 			"The item has %d prefixes and %d suffixes from this base's affix pool, more than a rare can have: one line probably comes from elsewhere (an essence, a desecrated mod, an edit in PoB). Ask the player which.", pool.Prefix, pool.Suffix) or nil
 		return {
-			base_breaks = emptyBreaks,
+			base_breaks = emptyBreaks, crit_only_warning = Crit.shown(ctx, out),
 			slot = a.slot, base = baseName, tested_on = onEmpty and "empty base (implicit at an average roll, no quality or runes)" or ("current item: " .. tostring(cur.title or cur.name)),
 			item_level = ilvl, roll = roll, objective = ctx.objective, base_value = num(b0), mod_groups = #tiers, evaluated = evaluated, results = out,
 			-- PoB raises the affixes that carry the catalyst's tag by its quality: the gains include it, the texts do not
@@ -1425,7 +1426,7 @@ function M.orb_value(a)
 						local ok, out = pcall(calc, withExtraLines(raw, lines, t.mod.modTags))
 						evaluated = evaluated + 1
 						if not ok then return nil end
-						return { gain = pct(out), ehp = ehp(out), breaks = breaks(out), text = table.concat(lines, " / "), mag = (lineNums(lines[1] or "")[1] or 0), out = out }
+						return { gain = pct(out), ehp = ehp(out), breaks = breaks(out), crit = Crit.row(ctx, out, baseOut, ctx.objective), text = table.concat(lines, " / "), mag = (lineNums(lines[1] or "")[1] or 0), out = out }
 					end
 					local et = eval(top)
 					local eb = #g.tiers > 1 and eval(bot) or et
@@ -1444,7 +1445,7 @@ function M.orb_value(a)
 							if (t == top and et.breaks) or (t == bot and eb.breaks) or (t ~= top and t ~= bot and et.breaks and eb.breaks) then breakP = breakP + p end
 						end
 						rows[#rows + 1] = { key = g.key, type = g.type, best_tier = et.text, tiers = #g.tiers, p = pg, gainSum = sumGain, ehpSum = sumEhp, best_ehp = et.ehp,
-							best_gain = et.gain, worst_gain = eb.gain, usefulP = usefulP, lossP = lossP, breakP = breakP, breaks = et.breaks or eb.breaks, changes = deltas(baseOut, et.out) }
+							best_gain = et.gain, worst_gain = eb.gain, usefulP = usefulP, lossP = lossP, breakP = breakP, breaks = et.breaks or eb.breaks, changes = deltas(baseOut, et.out), crit_only = et.crit }
 					end
 				end
 			end
@@ -1507,7 +1508,7 @@ function M.orb_value(a)
 		local function row(r)
 			return { mod = r.best_tier, type = r.type, tiers = r.tiers, removes = r.removes, chance_pct = num(r.p * 100),
 				best_tier_gain_pct = num(r.best_gain), lowest_tier_gain_pct = r.tiers > 1 and num(r.worst_gain) or nil, best_tier_ehp_pct = num(r.best_ehp),
-				breaks = r.breaks, changes = r.changes }
+				breaks = r.breaks, changes = r.changes, crit_only = r.crit_only }
 		end
 		-- The objective first, then EHP (a defensive result under a damage objective)
 		table.sort(all, function(x, y)
@@ -1527,7 +1528,7 @@ function M.orb_value(a)
 			only_add = a.only_add, only_remove = a.only_remove, objective = ctx.objective, roll = roll,
 			expected_gain_pct = num(expected / math.max(1e-9, measured)), expected_ehp_gain_pct = num(expectedE / math.max(1e-9, measured)), chance_useful_pct = num(usefulP / math.max(1e-9, measured) * 100), useful_pct = useful,
 			chance_loss_pct = lossP > 0 and num(lossP / measured * 100) or nil, chance_breaks_constraint_pct = breakP > 0 and num(breakP / measured * 100) or nil,
-			best_outcomes = best, most_likely = likely, removals = removals,
+			best_outcomes = best, most_likely = likely, removals = removals, crit_only_warning = Crit.warning(ctx.critWhy),
 			unmeasured_chance_pct = unmeasured > 0 and num(unmeasured * 100) or nil, results_computed = evaluated,
 			unrecognised_lines = #(dec.unknown or {}) > 0 and dec.unknown or nil,
 			note = "Chances come from PoB's modifier weights for this base (game data): each tier has its own weight, and a modifier group already on the item cannot roll again" ..
@@ -1653,8 +1654,10 @@ function M.craft_item(a)
 	local search = #want > 0 and (TRADE_SITE .. urlEncode(a.league or "Standard") .. "?q=" .. urlEncode(dkjson.encode({
 		query = { type = a.base, stats = { { type = "and", filters = want } }, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } },
 		sort = { price = "asc" } }))) or nil
+	local critWhy = Crit.hasLine(lines) and Crit.forBuild() or nil
 	return {
 		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl, trade_search = search,
+		crit_only_warning = Crit.warning(critWhy, "On the loaded build this affix is worth about that part of what PoB shows for it."),
 		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. " ..
 			"trade_search: a link for the player to open (league " .. (a.league or "Standard, unless 'league' is given") .. "): the same base with each affix at least this roll (life, attributes and resistances as totals from any affix); give it as a link, never fetch it. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
 	}
@@ -1714,7 +1717,7 @@ function M.jewel_sockets(a)
 					local row = { socket = id, allocated = node.alloc or nil, points = cost > 0 and cost or nil, current = id == from or nil,
 						replaces = holds and tostring(holds.name) or nil,
 						objective_gain_pct = res.objective_gain_pct, ehp_gain_pct = baseEHP ~= 0 and num(((out.TotalEHP or 0) - baseEHP) / baseEHP * 100) or nil,
-						ok = res.ok, violations = res.violations }
+						ok = res.ok, violations = res.violations, crit_only = res.crit_only }
 					-- Where it is: the notables around it, the allocated ones first
 					local around = (node.nodesInRadius or (spec.tree.nodes[id] or {}).nodesInRadius or {})[rIdx or 2] or {}
 					local names, nAlloc = {}, 0
@@ -1741,7 +1744,7 @@ function M.jewel_sockets(a)
 		end
 		return {
 			jewel = tostring(jewel.name), radius = radius and radius.label or nil, objective = ctx.objective, from_socket = from, evaluated = evaluated,
-			allocated_sockets = inTree, other_sockets = #outTree > 0 and outTree or nil,
+			allocated_sockets = inTree, other_sockets = #outTree > 0 and outTree or nil, crit_only_warning = Crit.warning(ctx.critWhy),
 			note = "Nothing was changed in the build. Each row is the jewel in that socket, computed in PoB under this call's config" .. (from and ", taken out of socket " .. from .. " (gains are against the build as it is)" or "") .. ". " ..
 				(radius and "A radius jewel gives what the nodes in its radius allow: allocated_in_radius counts them. " or "This jewel has no radius: every allocated socket gives the same, only the points differ. ") ..
 				"other_sockets are not allocated: points is the path they cost (sorted by gain per point). replaces: the jewel there now, lost in that row. near: notables around the socket, to find it in PoB. " ..
@@ -2009,6 +2012,7 @@ function M.meta(a)
 			for i = #onlyYou, 16, -1 do onlyYou[i] = nil end
 		end
 		local warnings = {}
+		if ctx.critWhy then warnings[#warnings + 1] = Crit.warning(ctx.critWhy, "The gains here count it for the part from critical hits only, so they are lower than what PoB shows.") end
 		if linkedIn == 0 then warnings[#warnings + 1] = string.format("None of these builds holds %s: either they play something else, or the site they come from lost the skill in its export. Their supports could not be compared.", mainName) end
 		local league = tostring(a.league or "")
 		if league:lower():match("standard") then warnings[#warnings + 1] = "Standard holds characters from past leagues, often far better geared than in a running league." end

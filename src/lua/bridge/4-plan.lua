@@ -197,7 +197,7 @@ function M.optimize_tree(a)
 		end
 		local first = true
 		while freed < removeN and timeLeft() do
-			local calc = miscCalc()
+			local calc = Crit.wrap(miscCalc())
 			local base = calc({}, useFull2)
 			local b, b2 = base[objective] or 0, secondary and base[secondary] or 0
 			local function lossOf(node)
@@ -273,7 +273,7 @@ function M.optimize_tree(a)
 			return true
 		end
 		while used < points and timeLeft() do
-			local calc = miscCalc()
+			local calc = Crit.wrap(miscCalc())
 			local base = calc({}, useFull2)
 			local b, b2 = base[objective] or 0, secondary and base[secondary] or 0
 			local function gainOf(node)
@@ -352,7 +352,7 @@ function M.optimize_tree(a)
 		if removeN > 0 then
 			for _ = 1, 4 do
 				if not timeLeft() then break end
-				local calc = miscCalc()
+				local calc = Crit.wrap(miscCalc())
 				local base = calc({}, useFull2)
 				local b = base[objective] or 0
 				-- Leaf losses and neighbour gains are ranked (screened when that is cheaper); each swap is then computed exactly
@@ -451,6 +451,11 @@ function M.optimize_tree(a)
 			end
 			if #opts > 0 then dependsOn[#dependsOn + 1] = string.format("added %s (%d) counts only with %s", tostring(n.name), n.id, table.concat(opts, ", ")) end
 		end
+		-- The search counts these nodes for critical hits only; before and after are PoB's numbers
+		local critNodes = {}
+		for _, n in ipairs(netAdd) do if Crit.hasLine(n.stats) then critNodes[#critNodes + 1] = string.format("%s (%d)", tostring(n.name), n.id) end end
+		local critWhy = #critNodes > 0 and select(2, Crit.wrap(calc)) or nil
+		if critWhy then dependsOn[#dependsOn + 1] = "added " .. table.concat(critNodes, ", ") .. ": " .. Crit.warning(critWhy, "The search counted it for the part from critical hits only, but the gain shown is PoB's, too high for these nodes.") end
 		local stateOf = { BlindChance = "Blinded" }
 		for st, src in pairs(AILMENT_SOURCES) do for i = 2, #src do stateOf[src[i]] = st end end
 		-- Accuracy matters only past some distance: at PoB's default distance a plan frees accuracy nodes for nothing
@@ -628,7 +633,7 @@ function M.tree_model(a)
 		for _, id in ipairs(a.allocate or {}) do
 			if not dist[tonumber(id)] then error("Node " .. tostring(id) .. " is further than max_distance from the tree: raise max_distance", 0) end
 		end
-		local calc = miscCalc()
+		local calc = Crit.wrap(miscCalc())
 		local base = calc({}, useFull)
 		local b = val(base, objective)
 		local scale = math.max(1e-9, math.abs(b))
@@ -997,7 +1002,9 @@ modSourceName = function(mod)
 end
 
 -- PoB's Calcs tab has its own skill selection; build a CALCS pass for the wanted group with the same skill part/stages as the build
-calcsEnvFor = function(index, activeIndex)
+-- With an override (what-if passives), that state alone, without the Full DPS of the other skills, and always with the config's
+-- buffs and enemy whatever the Calcs tab shows
+calcsEnvFor = function(index, activeIndex, o)
 	local ct, groups = build.calcsTab, build.skillsTab.socketGroupList
 	local g = groups[index]
 	if not g then error("No skill group " .. tostring(index) .. " (see pob_get_skills)", 0) end
@@ -1014,8 +1021,16 @@ calcsEnvFor = function(index, activeIndex)
 		-- The Calcs tab keeps its own stat set choice (Projectile / Pulse…): use the one the build counts
 		if gem.statSet then gem.statSetCalcs = copyTable(gem.statSet) end
 	end
-	local ok, env = pcall(ct.calcs.buildOutput, build, "CALCS")
-	ct.input.skill_number, g.mainActiveSkillCalcs = saved.num, saved.active
+	local mode = ct.input.misc_buffMode
+	local ok, env = pcall(function()
+		if not o then return ct.calcs.buildOutput(build, "CALCS") end
+		ct.input.misc_buffMode = "EFFECTIVE"
+		clearRadiusCache()
+		local e = ct.calcs.initEnv(build, "CALCS", o)
+		ct.calcs.perform(e)
+		return e
+	end)
+	ct.input.skill_number, g.mainActiveSkillCalcs, ct.input.misc_buffMode = saved.num, saved.active, mode
 	for gem, v in pairs(saved.gems) do gem.skillPartCalcs, gem.skillStageCountCalcs, gem.skillMineCountCalcs, gem.statSetCalcs = v[1], v[2], v[3], v[4] end
 	if not ok then error(env, 0) end
 	return env
@@ -1399,7 +1414,7 @@ function M.worth(a)
 	local it, spec, list = build.itemsTab, build.spec, build.skillsTab.socketGroupList
 	local t0, budget = os.clock(), a.time_budget_s or 60
 	return withTemp(gearConfig(a), nil, function()
-		local calc = miscCalc()
+		local calc, critCtx = Crit.wrap(miscCalc()), {}
 		local base = calc({}, full)
 		checkObjective(objective, base, "objective")
 		local b0, e0 = base[objective] or 0, base.TotalEHP or 0
@@ -1408,7 +1423,7 @@ function M.worth(a)
 			if type(out) ~= "table" then return end
 			rows[#rows + 1] = { kind = kind, name = name, where = where,
 				worth_pct = b0 ~= 0 and num((b0 - (out[objective] or 0)) / math.abs(b0) * 100) or 0,
-				ehp_worth_pct = e0 ~= 0 and num((e0 - (out.TotalEHP or 0)) / e0 * 100) or 0 }
+				ehp_worth_pct = e0 ~= 0 and num((e0 - (out.TotalEHP or 0)) / e0 * 100) or 0, crit_only = Crit.row(critCtx, out, base, objective, true) }
 		end
 		local function timeUp(kind) if os.clock() - t0 > budget then skipped[kind] = true; return true end end
 		local function measure(fn, undo)
@@ -1523,7 +1538,7 @@ function M.worth(a)
 			objective = objective, base = num(b0), evaluated = #rows,
 			worth_most = cut(top, limit), defence = #defence > 0 and cut(defence, 10) or nil, costs = #costs > 0 and cut(costs, 10) or nil,
 			measured_nothing = #nothingNames > 0 and nothingNames or nil, not_measured_for_time = #sk > 0 and sk or nil,
-			config_forces = #forced > 0 and forced or nil,
+			config_forces = #forced > 0 and forced or nil, crit_only_warning = Crit.warning(critCtx.critWhy),
 			note = "Nothing was changed in the build. worth_pct / ehp_worth_pct: what " .. objective .. " / EHP lose when that piece alone is taken out (an item or jewel removed, a skill group or support turned off, a notable or keystone without its stats, a config option back to PoB's default). " ..
 				"Pieces overlap (two sources of the same buff), so worths do not add up. costs: pieces the objective is better without (often a defence or a requirement). " ..
 				"measured_nothing: PoB counts nothing for them in this objective or EHP; they may give what PoB does not measure (speed, area, ailments, comfort): ask before calling them useless. config_forces: conditions the config sets by hand (an enemy Shocked, Blinded…): the skills that apply them in game measure 0 here, so never drop those from this list alone. Supports of twin groups (same gems) are taken out of all of them together.",

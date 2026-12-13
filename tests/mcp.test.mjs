@@ -15,8 +15,8 @@ const stat = (ks, k, v) => { if (k !== "ManaNetPerSecond") return ks[k]; const d
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 let client;
 
-async function call(name, args = {}) {
-  const res = await client.callTool({ name, arguments: args });
+async function call(name, args = {}, server = client) {
+  const res = await server.callTool({ name, arguments: args });
   const text = res.content?.[0]?.text ?? "";
   if (res.isError) return { error: text };
   const parsed = JSON.parse(text);
@@ -28,12 +28,14 @@ const buildsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pob-mcp-builds-"));
 process.env.POB_MCP_BUILDS_DIR = buildsDir; // never write into the player's real PoB folder during tests
 process.env.POB_MCP_DATA_DIR = path.join(buildsDir, "data"); // nor into PoB Verdict's own settings
 
-before(async () => {
-  client = new Client({ name: "pob-mcp-test", version: "0" });
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: [path.join(root, "src", "server.mjs")], cwd: root, stderr: "ignore", env: { ...process.env },
+async function startServer(env = {}) {
+  const c = new Client({ name: "pob-mcp-test", version: "0" });
+  await c.connect(new StdioClientTransport({
+    command: process.execPath, args: [path.join(root, "src", "server.mjs")], cwd: root, stderr: "ignore", env: { ...process.env, ...env },
   }));
-});
+  return c;
+}
+before(async () => { client = await startServer(); });
 after(async () => {
   await client?.close();
   // The engine's DLLs stay locked until its process has ended
@@ -705,6 +707,106 @@ test("a radius jewel is computed in every socket; rows match a real equip, movin
   assert.ok(cur && cur.socket === best.socket && cur.objective_gain_pct === 0, JSON.stringify(mv.allocated_sockets).slice(0, 400));
   assert.match((await call("pob_jewel_sockets", { item_text: "Rarity: RARE\nTest Ring\nRuby Ring\n+30 to maximum Life" })).error ?? "", /not a jewel/);
   await call("pob_undo");
+});
+
+// "Magnitude of Damaging Ailments you inflict with Critical Hits": what each tool says it is worth, at the build's own critical
+// hit chance (about 10%) and when every hit is critical
+const CRIT_AILMENT = "20% increased Magnitude of Damaging Ailments you inflict with Critical Hits";
+async function critAilmentWorth(server) {
+  const ask = (name, args) => call(name, args, server);
+  await ask("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "critical ailments" });
+  const before = (await ask("pob_summary")).key_stats;
+  const jewel = (line, base = "Sapphire") => `Rarity: RARE\nTest Jewel\n${base}\nItem Level: 82\nImplicits: 0\n${line}`;
+  const line = jewel(CRIT_AILMENT), anyHit = jewel(CRIT_AILMENT.replace(" with Critical Hits", ""));
+  const timeLost = jewel(`Radius: Large\nNotable Passive Skills in Radius also grant ${CRIT_AILMENT.replace("20%", "10%")}`, "Time-Lost Sapphire");
+  const equip = (item_text) => ({ equip: { slot: "Jewel 7960", item_text } });
+  const at = {};
+  for (const [name, customMods] of [["low", ""], ["high", "Your Hits are always Critical Hits"]]) {
+    const config = { customMods };
+    const wi = await ask("pob_what_if", { config, scenarios: [equip(line), equip(anyHit), equip(timeLost)] });
+    assert.ok(!wi.error, wi.error);
+    const cg = await ask("pob_compare_gear", { config, candidates: [line, anyHit, timeLost].map((item_text) => ({ item_text, slot: "Jewel 7960" })), objective: "IgniteDPS" });
+    assert.ok(!cg.error, cg.error);
+    const rm = await ask("pob_rank_mods", { config, slot: "Jewel 7960", base: "Sapphire", objective: "IgniteDPS", limit: 40 });
+    at[name] = { crit: wi.base.CritChance, wi, cg, rm, affix: rm.results.find((x) => x.id === "JewelCriticalAilmentEffect") };
+  }
+  const sn = await ask("pob_suggest_nodes", { metric: "IgniteDPS", max_cost: 5, limit: 30 });
+  const craft = await ask("pob_craft_item", { base: "Sapphire", mods: ["JewelCriticalAilmentEffect"] });
+  assert.deepEqual((await ask("pob_summary")).key_stats, before, "measuring the line leaves the build as it was");
+  // On the build: what the jewel is worth, and what the summary says about it
+  await ask("pob_apply", equip(line));
+  const worth = await ask("pob_worth", { objective: "IgniteDPS", limit: 40 });
+  const score = await ask("pob_gear_score", { slots: ["Jewel 7960"], objective: "IgniteDPS" });
+  const { checks } = await ask("pob_summary");
+  await ask("pob_undo");
+  const node = sn.results.find((x) => x.id === 5284 || x.id === 57178);
+  assert.ok(at.low.affix && at.high.affix && node && !worth.error && !score.error, JSON.stringify({ worth: worth.error, score: score.error, node }));
+  return { ...at, node, craft, worth, score, checks, jewelWorth: worth.worth_most.find((x) => x.where === "Jewel 7960"), affixWorth: score.results[0].affixes[0],
+    warnings: [at.low.wi, at.low.cg, at.low.rm, sn, craft, worth, score].map((r) => r.crit_only_warning) };
+}
+const ignite = (r, real) => (real ? r.crit_only.changes : r.changes).IgniteDPS.pct;
+// Right: the line is worth less than the same one without its condition, by the part critical hits make
+const pobCountsItRight = (r) => ignite(r.low.wi.results[0]) < 0.9 * ignite(r.low.wi.results[1]);
+let critReal;
+
+test("ailment lines 'with Critical Hits' are counted for critical hits only, and the answer says so", async () => {
+  const r = critReal = await critAilmentWorth();
+  const { low, high } = r;
+  assert.ok(low.crit > 5 && low.crit < 20 && high.crit === 100, `${low.crit} / ${high.crit}`);
+  // Every hit is critical: the line is worth as much as the one without the condition, and there is nothing to say
+  for (const x of [high.wi, high.cg, high.rm]) assert.equal(x.crit_only_warning, undefined);
+  assert.ok(!JSON.stringify([high.wi, high.cg, high.rm]).includes("crit_only"));
+  assert.equal(ignite(high.wi.results[0]), ignite(high.wi.results[1]));
+  assert.equal(high.cg.results.length, 3);
+  if (pobCountsItRight(r)) return assert.deepEqual(r.warnings.filter(Boolean), [], "PoB counts the line right: no warning left");
+  // 10% critical hit chance: every tool warns, with that chance (the passives' path adds some) and the part critical hits make
+  for (const w of r.warnings) assert.match(w ?? "", /has a [\d.]+% critical hit chance and critical hits make about \d+% of its Ignite damage/);
+  assert.ok(low.wi.crit_only_warning.includes(`has a ${low.crit}% critical hit chance`), low.wi.crit_only_warning);
+  const [own, any, lost] = low.wi.results;
+  const part = own.crit_only.ailment_damage_from_crits_pct.Ignite / 100;
+  assert.ok(part > low.crit / 100 && part < 0.5, `part ${part}`);
+  assert.equal(any.crit_only, undefined, "a line without the condition is PoB's number");
+  // 'changes' stays what PoB shows; crit_only has the real gain
+  assert.ok(Math.abs(ignite(own, true) - ignite(own) * part) < 0.1, `${ignite(own, true)} / ${ignite(own)} x ${part}`);
+  assert.ok(lost.crit_only.changes.IgniteDPS.pct < ignite(lost) * 0.5, "the Time-Lost version too");
+  // Rankings follow the real gain and keep PoB's next to it
+  const gain = (i) => low.cg.results.find((x) => x.changes.IgniteDPS.pct === ignite(low.wi.results[i], i !== 1));
+  assert.ok(gain(0) && gain(1) && gain(2), JSON.stringify(low.cg.results.map((x) => [x.objective_gain_pct, x.crit_only])));
+  assert.equal(gain(0).crit_only.pob_gain_pct, ignite(own));
+  assert.ok(low.affix.gain_pct < low.affix.crit_only.pob_gain_pct * 0.5 && low.affix.crit_only.crit_chance === low.crit);
+  const sorted = low.rm.results.map((x) => x.gain_pct);
+  assert.deepEqual(sorted, [...sorted].sort((a, b) => b - a));
+  assert.ok(r.node.crit_only.pob_gain_pct > r.node.gain_pct);
+  for (const x of [r.jewelWorth, r.affixWorth]) assert.ok(x.worth_pct > 0 && x.worth_pct < x.crit_only.pob_worth_pct * 0.5, JSON.stringify(x));
+  assert.ok(r.checks.some((c) => /ailment lines 'with Critical Hits'.*shows too much: IgniteDPS/.test(c)), JSON.stringify(r.checks));
+});
+
+test("the warning on critical ailment lines goes away with a PoB that counts them right", async (t) => {
+  const s = await call("pob_status");
+  if (!critReal || pobCountsItRight(critReal)) return t.skip("the PoB under test counts them right already");
+  // The same PoB with its calculation repaired: the crit condition applies to the critical hits' part of the ailment
+  const dir = path.join(buildsDir, "pob-repaired");
+  fs.cpSync(s.pob_dir, dir, { recursive: true, filter: (f) => fs.statSync(f).isDirectory() ? !/[\\/](\.git|Update|Assets|Export|spec|tests|docs)$/.test(f) : /\.(lua|dll)$|manifest\.xml$/.test(f) });
+  const file = [path.join(dir, "src"), dir].map((d) => path.join(d, "Modules", "CalcOffence.lua")).find((f) => fs.existsSync(f));
+  const lua = fs.readFileSync(file, "utf8"), sum = 'globalOutput[ailment .. "MagnitudeEffect"] = calcLib.mod(skillModList, dotCfg, "AilmentMagnitude")';
+  if (lua.split(sum).length !== 2) return t.skip("PoB's calculation is written another way");
+  fs.writeFileSync(file, lua.replace(sum, () => `local hitCfg = setmetatable({ skillCond = setmetatable({ CriticalStrike = false }, { __index = dotCfg.skillCond }) }, { __index = dotCfg })
+			globalOutput[ailment .. "MagnitudeEffect"] = calcLib.mod(skillModList, hitCfg, "AilmentMagnitude")
+			local critScale = calcLib.mod(skillModList, dotCfg, "AilmentMagnitude") / globalOutput[ailment .. "MagnitudeEffect"]
+			critMin, critMax, critAvg = critMin * critScale, critMax * critScale, critAvg * critScale`));
+  const server = await startServer({ POB_MCP_POB_DIR: dir });
+  try {
+    const r = await critAilmentWorth(server);
+    assert.ok(pobCountsItRight(r), "the repair works");
+    assert.deepEqual(r.warnings.filter(Boolean), []);
+    assert.ok(!JSON.stringify(r).includes("crit_only") && !r.checks.some((c) => /with Critical Hits/.test(c)), "nothing about it is left in the answers");
+    // And the gains this server works out from PoB's numbers are those of the repaired PoB
+    const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 0.02 + 0.005 * Math.abs(b), `${what}: ${a} here, ${b} in the repaired PoB`);
+    for (const i of [0, 2]) near(ignite(critReal.low.wi.results[i], true), ignite(r.low.wi.results[i]), `what_if ${i}`);
+    near(critReal.low.affix.gain_pct, r.low.affix.gain_pct, "rank_mods");
+    near(critReal.node.gain_pct, r.node.gain_pct, "suggest_nodes");
+    assert.deepEqual(r.high.rm.results.map((x) => [x.id, x.gain_pct]), critReal.high.rm.results.map((x) => [x.id, x.gain_pct]));
+  } finally { await server.close(); }
 });
 
 test("worth: each piece taken out alone, numbers match a real removal, the build stays intact", async () => {

@@ -474,6 +474,9 @@ function M.what_if(a)
 		local basePoints = pointBudget()
 		local baseWeaponSets = weaponSetPoints().used
 		local base = calcFunc({}, a.full_dps)
+		-- Ailment lines 'with Critical Hits': 'changes' stays what PoB shows, crit_only says what is left of it
+		local _, _, critAdjust = Crit.wrap(calcFunc)
+		local critCtx = {}
 		-- 'why' describes the skill dealing most of Full DPS (the main skill can be a small part of it)
 		local whyTarget
 		if a.why and a.full_dps and type(base.SkillDPS) == "table" then
@@ -498,7 +501,7 @@ function M.what_if(a)
 		end
 		local results = {}
 		for i, sc in ipairs(a.scenarios or {}) do
-			local whyMods, dmgOut
+			local whyMods, dmgOut, real
 			local ok, res = pcall(function()
 				local out, cost, freed, ascCost, addedNames, planRemoved = withTree(sc, function()
 					-- Deallocations depend on the tree, so they are read once the scenario's passives are in place
@@ -546,6 +549,7 @@ function M.what_if(a)
 							local function run()
 								local cf = hasKeys(sc.config) and miscCalc() or calcFunc
 								local r = cf(o, a.full_dps)
+								real = critAdjust(r, o, cf)
 								if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
 								if dmgSrc then dmgOut = calcAsSkill(dmgSrc, cf, o) end
 								return r
@@ -555,6 +559,7 @@ function M.what_if(a)
 						end)
 					else
 						out = calcFunc(o, a.full_dps)
+						real = critAdjust(out, o)
 						if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
 						if dmgSrc then dmgOut = calcAsSkill(dmgSrc, calcFunc, o) end
 					end
@@ -568,6 +573,11 @@ function M.what_if(a)
 				for _, n in ipairs(out.dealloc or {}) do removedNames[#removedNames + 1] = n end
 				out = out.out
 				local d = deltas(base, out)
+				local crit = real and Crit.row(critCtx, real, base, a.full_dps and "FullDPS" or "CombinedDPS")
+				if crit then
+					crit.pob_gain_pct, crit.changes = nil, not real.critOnly.why.unknown and {} or nil
+					for k, v in pairs(crit.changes and deltas(base, real) or {}) do if k:find("DPS") or k == "TotalDot" then crit.changes[k] = v end end
+				end
 				local ms = mainSkillMana(out)
 				-- Attribute requirements the scenario breaks (an item or gem the character could no longer use)
 				local reqBefore, reqNew = {}, {}
@@ -579,7 +589,7 @@ function M.what_if(a)
 					unmet_requirements = #reqNew > 0 and reqNew or nil,
 					points_refunded = freed > 0 and freed or nil, over_budget = overBudget,
 					nodes_added = addedNames and #addedNames > 0 and addedNames or nil, nodes_removed = #removedNames > 0 and removedNames or nil,
-					changes = d, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
+					changes = d, crit_only = crit, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
 					forced_by_config = sc.gems and forcedStates(sc.gems) or nil, damage_skill_mana = dmgMana(dmgOut),
 					loses_passives = lostPassives, loses_skills = lostSkills,
 					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
@@ -591,6 +601,7 @@ function M.what_if(a)
 		local enemy = enemyInfo()
 		local bms = mainSkillMana(base)
 		return { base = key(base), config = a.config, enemy = enemy, checks = assumptionChecks(base, enemy), why_skill = whyTarget and whyTarget.label or nil, base_seconds_of_casting = bms and bms.seconds_of_casting or nil, results = results,
+			crit_only_warning = Crit.warning(critCtx.critWhy, "'changes' is what PoB shows, too high here; crit_only.changes counts the line for the part from critical hits only: quote and compare that one."),
 			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved). over_budget: the scenario uses more passive or ascendancy points than the character has (pob_optimize_tree allocate takes the same nodes and frees the points they cost where they are worth least)." ..
 				(a.why and " 'why' lists what moved for the main skill (for why_skill when the build uses Full DPS): its level (LEVEL), modifier totals (MORE in % more, INC in % increased, CHANCE as a 0-1 chance, BASE flat, FLAG on/off) and the enemy's ('enemy …'): the causes behind 'changes'." or "") }
 	end)
@@ -748,7 +759,7 @@ function M.suggest_nodes(a)
 end
 suggestNodes = function(a)
 	local metric, maxCost, limit = a.metric or "CombinedDPS", a.max_cost or 5, a.limit or 10
-	local calcFunc = miscCalc()
+	local calcFunc, critCtx = Crit.wrap(miscCalc()), {}
 	local full = metric == "FullDPS"
 	local base = calcFunc({}, full)
 	local b0 = base[metric]
@@ -771,7 +782,7 @@ suggestNodes = function(a)
 		local out = calcFunc({ addNodes = set }, full)
 		evaluated = evaluated + 1
 		local gain = (out[metric] or 0) - b0
-		if gain > 0 then rows[#rows + 1] = { node = node, gain = gain, cost = #node.path } end
+		if gain > 0 then rows[#rows + 1] = { node = node, gain = gain, cost = #node.path, crit = Crit.row(critCtx, out, base, metric) } end
 	end
 	table.sort(rows, function(x, y) return x.gain / x.cost > y.gain / y.cost end)
 	-- Ascendancy points are a budget of their own: their nodes are ranked apart
@@ -793,7 +804,7 @@ suggestNodes = function(a)
 	local offBase
 	if offCfg then
 		withTemp(offCfg, nil, function()
-			local cf = miscCalc()
+			local cf = Crit.wrap(miscCalc())
 			local nb0 = cf({}, full)[metric] or 0
 			offBase = nb0
 			for _, r in ipairs(shown) do
@@ -808,6 +819,7 @@ suggestNodes = function(a)
 		local nb = nodeBrief(r.node)
 		nb.gain = num(r.gain); nb.gain_pct = b0 ~= 0 and metric ~= "ManaNetPerSecond" and num(r.gain / math.abs(b0) * 100) or nil; nb.gain_per_point = num(r.gain / r.cost)
 		nb.target_gain = r.target and num(r.target) or nil
+		nb.crit_only = r.crit
 		nb.gain_without_enemy_conditions = r.off and num(r.off) or nil
 		nb.gain_pct_without_enemy_conditions = r.off and offBase and offBase ~= 0 and num(r.off / math.abs(offBase) * 100) or nil
 		local path, via = {}, {}
@@ -833,6 +845,7 @@ suggestNodes = function(a)
 	end
 	return {
 		metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out, ascendancy = ascInfo,
+		crit_only_warning = Crit.shown(critCtx, out, ascOut),
 		note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
 			(a.include_ascendancy and "Ascendancy nodes use their own points: they are ranked apart in 'ascendancy'. " or "") ..
 			"The gain is for the whole path: 'via' names the other nodes on it that carry stats, 'target_gain' is what the named node adds by itself. 'conditional' marks stat text with a condition (crit recently, enemy ignited…); 'conditions' names the config option behind it, whether it must be on or off (needs) or a threshold (needs_at_most: enemyDistance in units, 10 = 1 metre), and whether the config meets it now (met: false means PoB does not count that stat; assumed: met only through PoB's default value, which the player never set: ask, a ranged build rarely fights within 2 m). not_in_config: no option sets it, the build's own state does (a mark it applies, the weapon it wields); met says whether PoB counts it now. " ..
