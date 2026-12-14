@@ -19,7 +19,7 @@ const win = process.platform === "win32";
 // Starts launch.cmd as the plugins do and calls pob_status
 function client(launcher, env) {
   return new Promise((resolve, reject) => {
-    const vars = { ...process.env, ProgramFiles: path.join(tmp, "nothing"), POB_VERDICT_NODE_URL: NO_NET, ...env };
+    const vars = { ...process.env, POB_VERDICT_NODE_URL: NO_NET, ...env };
     for (const k of Object.keys(vars)) if (/^path$/i.test(k)) delete vars[k];
     vars.PATH = env.PATH ?? WINDOWS;
     const p = spawn("cmd", ["/d", "/c", "call", launcher + " "], { env: vars, cwd: tmp, windowsHide: true });
@@ -42,7 +42,14 @@ function client(launcher, env) {
 }
 
 test("no Node.js and no network: the app still connects, and the player is told what to do", { skip: !win, timeout: 60_000 }, async () => {
-  const r = await client(path.join(root, "src", "launch.cmd"), { POB_VERDICT_HOME: path.join(tmp, "a") });
+  // This PC can have Node.js in Program Files, and Windows gives each new process the real %ProgramFiles%: the launcher
+  // tested here is a copy that does not look there
+  const lines = fs.readFileSync(path.join(root, "src", "launch.cmd"), "latin1").split("\r\n");
+  const kept = lines.filter((l) => !l.includes("%ProgramFiles%"));
+  assert.equal(kept.length, lines.length - 1);
+  fs.writeFileSync(path.join(tmp, "launch.cmd"), kept.join("\r\n"), "latin1");
+  fs.copyFileSync(path.join(root, "src", "launch.ps1"), path.join(tmp, "launch.ps1"));
+  const r = await client(path.join(tmp, "launch.cmd"), { POB_VERDICT_HOME: path.join(tmp, "a") });
   assert.equal(r.init.serverInfo.name, "pob-verdict"); // Claude Desktop drops the tools of a server with another name
   assert.match(r.init.instructions, /Call pob_status and tell the player/);
   assert.deepEqual(r.tools.map((t) => t.name), ["pob_status"]);
