@@ -3,7 +3,7 @@
 -- Decide between gear options under the player's constraints, all evaluated with one combat config.
 -- Several items can be worn at once by pointing slots at temporary items, then restoring everything.
 local TMP_ID = 900000
-local OFF_HAND = { ["Weapon 1"] = "Weapon 2", ["Weapon 1 Swap"] = "Weapon 2 Swap" }
+local OFF_HAND = { ["Weapon 1"] = "Weapon 2", ["Weapon 1 Swap"] = "Weapon 2 Swap", ["Weapon 1 Set 3"] = "Weapon 2 Set 3" }
 -- info (optional) receives the items taken out: replaced ones and an off-hand a two-handed weapon removes
 withEquips = function(equips, fn, info)
 	local it = build.itemsTab
@@ -725,7 +725,7 @@ end
 -- How good each equipped rare is: every affix against the best tier of its group at its top roll (100 = six affixes,
 -- all best tier, top roll), and what the same item with every affix perfect would give. Upgrading an item into a
 -- better copy of itself changes nothing else in the build: that gain is the surest one to aim for on trade.
-local GEAR_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt" }
+local GEAR_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt" }
 -- Trade searches (opened by the player; nothing here contacts the site): the bridge gives the query, src/trade.mjs makes the
 -- link. Stat ids come from PoB's mod data (tradeHashes).
 -- Stats the site also totals over every source (hybrids, all-resistance lines): the copy may roll them differently
@@ -820,11 +820,13 @@ function M.gear_score(a)
 		for _, name in ipairs(wanted) do
 			local slot = it.slots[name]
 			local cur = slot and slot.selItemId and it.items[slot.selItemId]
-			local swap = name:match("Swap$") ~= nil
-			if not slot then error("Unknown slot '" .. tostring(name) .. "'", 0)
+			local onSet = Sets.ofSlot(name)
+			if not slot then
+				-- No third set before PoB 0.25
+				if onSet ~= 3 or a.slots then error("Unknown slot '" .. tostring(name) .. "'", 0) end
 			elseif not cur then -- nothing equipped
-			elseif name:match("^Weapon") and (swap and mainSet ~= 2 or not swap and mainSet == 2) and not a.slots then
-				skipped[#skipped + 1] = { slot = name, item = cur.name, reason = "weapon set " .. (swap and 2 or 1) .. ", the main skill uses set " .. mainSet }
+			elseif onSet and onSet ~= mainSet and not a.slots then
+				skipped[#skipped + 1] = { slot = name, item = cur.name, reason = "weapon set " .. onSet .. ", the main skill uses set " .. mainSet }
 			elseif cur.rarity ~= "RARE" then
 				skipped[#skipped + 1] = { slot = name, item = cur.name, reason = (cur.rarity == "UNIQUE" and "unique: its mods are fixed (pob_rank_uniques compares uniques)" or (tostring(cur.rarity):lower() .. " item")) }
 			elseif os.clock() - t0 > budget then
@@ -1331,6 +1333,7 @@ function M.rank_mods(a)
 	end)
 end
 
+do
 -- What one orb does to an item: every modifier it can add (or, for a Chaos Orb, remove and add), and what each result
 -- is worth to the build, computed in PoB. PoB's data says if a modifier can roll on a base (its weight is 1 or 0), not
 -- how often: the results are counted, no chance is given.
@@ -1522,6 +1525,7 @@ function M.orb_value(a)
 				"Not modelled: essences, omens other than prefix/suffix only (only_add, only_remove), desecrated and fractured crafting. unrecognised_lines may take affix slots the counts here do not see. No prices.",
 		}
 	end)
+end
 end
 
 -- A rare item from a base and affixes PoB knows can roll on it, as text for the other tools.
@@ -1750,8 +1754,7 @@ function M.meta(a)
 		if e.active then
 			equipped[tostring(e.item.title or e.item.name):lower()] = e.slot
 			-- The weapons of the set in use
-			local swap = it.activeItemSet and it.activeItemSet.useSecondWeaponSet or false
-			if tostring(e.slot):match("^Weapon") and (tostring(e.slot):match("Swap$") ~= nil) == swap then weapons[#weapons + 1] = e.item.type end
+			if Sets.ofSlot(e.slot) == Sets.active() then weapons[#weapons + 1] = e.item.type end
 		end
 	end
 	for _, g in ipairs(list) do for _, gem in ipairs(g.gemList or {}) do gems[gemName(gem):lower()] = true end end
@@ -1837,7 +1840,7 @@ function M.meta(a)
 			r.kind = "rarity"
 			local want, slotWord = n:match("^(%a+) (.+)$")
 			for _, e in ipairs(equippedItems()) do
-				if e.active and tostring(e.slot):lower():gsub(" %d$", "") == slotWord and not tostring(e.slot):match("Swap$") then
+				if e.active and tostring(e.slot):lower():gsub(" %d$", "") == slotWord then
 					r.you_have = r.you_have or tostring(e.item.rarity):lower() == want
 					if r.you_have == nil then r.you_have = false end
 				end

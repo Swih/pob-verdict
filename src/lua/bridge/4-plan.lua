@@ -1165,6 +1165,17 @@ explain = function(a)
 			end
 		end
 	end
+	-- PoB shows no formula for its combined total: the sum it makes at the end of CalcOffence
+	if stat == "CombinedDPS" and #formula == 0 then
+		local rate = out.HitSpeed or out.Speed or 0
+		formula[1] = string.format("Hits %g/s (TotalDPS: average damage %g x %g hits per second)", num(out.TotalDPS) or 0, num(out.AverageDamage) or 0, num(rate) or 0)
+		local impale = (out.ImpaleDPS or 0) * (out.PerSecondAverage and rate or 1)
+		if impale > 0 then formula[#formula + 1] = string.format("+ impale %g/s", num(impale)) end
+		if (out.TotalDotDPS or 0) > 0 then formula[#formula + 1] = string.format("+ damage over time %g/s (TotalDotDPS: ailments and the skill's own)", num(out.TotalDotDPS)) end
+		if (out.CullMultiplier or 1) > 1 then formula[#formula + 1] = string.format("x %g culling strike", num(out.CullMultiplier)) end
+		if (out.ReservationDpsMultiplier or 1) ~= 1 then formula[#formula + 1] = string.format("x %g enemy life reserved", num(out.ReservationDpsMultiplier)) end
+		formula[#formula + 1] = string.format("= %g", num(out.CombinedDPS) or 0)
+	end
 	-- PoB writes the crit multiplier formula only when the enemy changes it: rebuild it the way CalcOffence computes it
 	if stat == "CritMultiplier" and #formula == 0 and actor.mainSkill and actor.mainSkill.skillModList and type(out.CritMultiplier) == "number" then
 		local list, cfg = actor.mainSkill.skillModList, actor.mainSkill.skillCfg
@@ -1437,8 +1448,8 @@ function M.worth(a)
 			local main = list[build.mainSocketGroup]
 			local mainSet = main and groupWeaponSet(main) or 1
 			local slots = {}
-			for _, n in ipairs({ "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt", "Charm 1", "Charm 2", "Charm 3", "Flask 1", "Flask 2" }) do
-				if not n:match("^Weapon") or (n:match("Swap$") ~= nil) == (mainSet == 2) then slots[#slots + 1] = { n, it.slots[n] } end
+			for _, n in ipairs({ "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt", "Charm 1", "Charm 2", "Charm 3", "Flask 1", "Flask 2" }) do
+				if (Sets.ofSlot(n) or mainSet) == mainSet and it.slots[n] then slots[#slots + 1] = { n, it.slots[n] } end
 			end
 			for id, sock in pairs(it.sockets or {}) do
 				local node = spec.nodes[id]
@@ -1548,6 +1559,7 @@ function M.worth(a)
 	end)
 end
 
+do
 -- Rank every support gem that can support a skill group, by computing each one in PoB (like PoB's own
 -- 'sort gems by DPS' dropdown), either in a new socket or in place of an existing support.
 -- What a support's modifiers depend on (Ferocity: a Frenzy Charge to consume), read from its stat map
@@ -1721,11 +1733,13 @@ function M.suggest_gems(a)
 				if ok and type(out[metric]) == "number" then
 					local manaDiff = num((base.ManaCost or 0) - (out.ManaCost or 0))
 					local wp = b0 ~= 0 and num((b0 - out[metric]) / math.abs(b0) * 100) or nil
-					-- A support PoB values little is often there for what PoB does not count: say what it does
-					local little = wp and wp < 3 or nil
+					-- A support PoB values little is often there for what PoB does not count: say what it does. One that takes
+					-- damage away ("less damage" for an effect) is another case: the player must hear it
+					local costs = (wp and wp < -0.1) or nil
+					local little = (wp and wp < 3 and not costs) or nil
 					table.insert(current, 1, { name = gemName(gem), index = i, worth = num(b0 - out[metric]), worth_pct = wp,
-						mana_cost = manaDiff ~= 0 and manaDiff or nil, needs = gemNeeds(ge), measured_little = little,
-						what_it_does = little and type(ge.description) == "string" and ge.description or nil })
+						mana_cost = manaDiff ~= 0 and manaDiff or nil, needs = gemNeeds(ge), measured_little = little, lowers_metric = costs,
+						what_it_does = (little or costs) and type(ge.description) == "string" and ge.description or nil })
 				end
 			end
 		end
@@ -1815,10 +1829,11 @@ function M.suggest_gems(a)
 			twin_note = #twins > 0 and ("Group(s) " .. table.concat(twins, ", ") .. " have the same gems (often another part of the same skill, counted in Full DPS). These numbers change group " .. gi .. " only: pass also_groups to make the same change there too.") or nil,
 			note = (evaluated < #cands and "Time budget reached: not every support was evaluated. " or "") ..
 				"Nothing was changed. 'add' assumes a free support socket (PoB does not know how many sockets the gem has: ask the player). current_supports: what each support in the group is worth now for this metric, and the mana cost it adds per cast. " ..
-				"A low worth (measured_little, with what_it_does) means PoB counts little of it for this metric, not that it is useless: players keep supports for area, projectile speed, duration, reach or mechanics PoB does not model (seals, whirlwinds, triggers). Never tell the player to drop one from its worth alone: ask what it does for them first. best_with_useless_support_replaced tests the top gem added together with another in place of the support worth least. " ..
+				"A low worth (measured_little, with what_it_does) means PoB counts little of it for this metric, not that it is useless: players keep supports for area, projectile speed, duration, reach or mechanics PoB does not model (seals, whirlwinds, triggers). Never tell the player to drop one from its worth alone: ask what it does for them first. lowers_metric is different: the support takes that much away now (a negative worth). Say so, with what it gives in return, and what another support in its place would add (replace). best_with_useless_support_replaced tests the top gem added together with another in place of the support worth least. " ..
 				"Look at 'changes' for side effects (e.g. an ailment or speed that drops). 'needs' lists the config options a support's effect depends on (a charge to consume, a condition) and whether the config meets them now (met): when the player does not really have it, the gain is not real. Lineage supports are rare; a support already used in another group may not be allowed twice (PoB warns after pob_apply).",
 		}
 	end)
+end
 end
 
 -- Compare the loaded build with another one: stats, passives, items, skills, config.
@@ -1883,12 +1898,12 @@ function M.group_players(a)
 			local s = snapshot()
 			local shared = 0
 			for id in pairs(s.nodes) do if mine[id] then shared = shared + 1 end end
-			-- Both weapon sets, the set not in use too
+			-- Every weapon set, those not in use too
 			local w = {}
-			for _, slot in ipairs({ "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap" }) do
+			for _, slot in ipairs({ "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3" }) do
 				local sl = build.itemsTab.slots[slot]
 				local it = sl and build.itemsTab.items[sl.selItemId or 0]
-				if it then w[#w + 1] = (it.rarity == "UNIQUE" and it.title or it.rarity:lower() .. " " .. tostring(it.baseName)) .. (slot:match("Swap") and " (set 2)" or "") end
+				if it then w[#w + 1] = (it.rarity == "UNIQUE" and it.title or it.rarity:lower() .. " " .. tostring(it.baseName)) .. (Sets.ofSlot(slot) > 1 and " (set " .. Sets.ofSlot(slot) .. ")" or "") end
 			end
 			local mg, T = build.skillsTab.socketGroupList[build.mainSocketGroup], SkillType
 			local act = mg and mg.displaySkillList and mg.displaySkillList[mg.mainActiveSkill or 1]
@@ -2093,7 +2108,7 @@ function PobMcp_call(name, argsJson)
 		return dkjson.encode({ ok = false, error = first, traceback = msg })
 	end
 	if #unreadGiven > 0 and type(res) == "table" then
-		res.unread_lines = { lines = { unpack(unreadGiven, 1, 12) }, warning = "PoB cannot read these lines of the item texts given, so no number here counts them: the items that carry them can be worth more (or less) than shown. Say it with the result, and check the spelling of a line typed by hand." }
+		res.unread_lines = { lines = { unpack(unreadGiven, 1, 12) }, warning = "PoB cannot read these lines of the texts given, so no number here counts them: what carries them can be worth more (or less) than shown. Say it with the result, and check the spelling of a line typed by hand." }
 	end
 	return dkjson.encode({ ok = true, result = res }, { exception = function() return "null" end })
 end

@@ -709,7 +709,7 @@ do
 				if slotName:lower():match("^jewels?$") or slotName:lower():match("^time%-?%s?lost") then
 					timeLost = timeLost or slotName:lower():match("^time") ~= nil
 					slotName = pickSocket(ctx, timeLost)
-				elseif slotName:match("^Weapon %d Swap$") and mainSet == 2 and it.slots[slotName] then
+				elseif mainSet > 1 and Sets.ofSlot(slotName) == mainSet and it.slots[slotName] then
 					-- PoB hides the other set's slots, but the main skill uses them
 				else
 					slotName = slotOrError(slotName).slotName
@@ -718,7 +718,7 @@ do
 					if socket and not (node and node.alloc) then error("Jewel socket " .. socket .. " is not allocated on this tree: a jewel there does nothing (pob_jewel_sockets lists the sockets)", 0) end
 				end
 				if slotName:match("^Weapon") then
-					if mainSet == 2 and not slotName:match("Swap$") then head.weapon_set_warning = "The main skill uses weapon set 2: search '" .. slotName .. " Swap' for it. This slot only counts for skills on set 1."
+					if mainSet > 1 and Sets.ofSlot(slotName) == 1 then head.weapon_set_warning = string.format("The main skill uses weapon set %d: search '%s%s' for it. This slot only counts for skills on set 1.", mainSet, slotName, Sets.SUFFIX[mainSet])
 					else head.weapon_set_warning = swapNote({ slotName }) end
 				end
 			end
@@ -748,8 +748,7 @@ do
 			local t0, budget, rows, skipped = os.clock(), a.time_budget_s or 120, {}, {}
 			local names = {}
 			for _, n in ipairs(GEAR_SLOTS) do
-				local swap = n:match("Swap$") ~= nil
-				if not (n:match("^Weapon") and ((mainSet == 2) ~= swap)) then names[#names + 1] = n end
+				if (Sets.ofSlot(n) or mainSet) == mainSet and it.slots[n] then names[#names + 1] = n end
 			end
 			names[#names + 1] = "Jewel"
 			-- A slot with no line for the objective (boots, belt, body armour under a damage objective) is searched for EHP

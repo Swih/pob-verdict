@@ -36,6 +36,18 @@ export const windows = {
       return exe ? path.dirname(exe) : null;
     } catch { return null; }
   },
+  // The player's Documents folder: OneDrive or the player can have moved it
+  documents() {
+    if (process.platform !== "win32") return null;
+    try {
+      const out = execFileSync("reg.exe", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "/v", "Personal"], { encoding: "utf8", windowsHide: true, timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] });
+      const dir = /\bREG_(?:EXPAND_)?SZ\s+(.+)/.exec(out)?.[1].trim().replace(/%([^%]+)%/g, (m, n) => process.env[n] ?? m);
+      if (!dir || fs.existsSync(dir)) return dir || null;
+      // reg.exe answers in the console's old code page, where some folder names are lost: ask Windows through PowerShell
+      const exact = execFileSync("powershell.exe", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetFolderPath('MyDocuments')"], { encoding: "utf8", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+      return exact && fs.existsSync(exact) ? exact : null;
+    } catch { return null; }
+  },
 };
 // PoB's program in this folder; null for the PoE1 version of PoB, whose folder looks the same
 export function pobExe(root) {
@@ -78,8 +90,19 @@ export function locatePob(folder) {
   throw new Error(`Path of Building (PoE2) is not installed on this PC, and PoB Verdict computes nothing without it. Tell the player first: download PathOfBuildingCommunity-PoE2-Setup.exe from ${DOWNLOAD}, install it, then say so here (nothing else to set up). If it is already on the PC (a portable version), call pob_update with its folder.`);
 }
 
-// Where PoB keeps the player's saved builds (used only when the user asks to save).
-export function buildsDir() {
+// Where PoB keeps the player's saved builds. pobRoot: the folder of the player's own PoB
+export function buildsDir(pobRoot) {
   if (setting("POB_MCP_BUILDS_DIR")) return setting("POB_MCP_BUILDS_DIR");
-  return path.join(os.homedir(), "Documents", "Path of Building (PoE2)", "Builds");
+  // A portable PoB keeps the player's files in its own folder, an installed one (installed.cfg) in Windows' Documents
+  const portable = pobRoot && fs.existsSync(path.join(pobRoot, "Launch.lua")) && !fs.existsSync(path.join(pobRoot, "installed.cfg"));
+  const user = portable ? pobRoot : path.join(windows.documents() ?? path.join(os.homedir(), "Documents"), "Path of Building (PoE2)");
+  // "Build save path" in PoB's options. Only this attribute is read from the file.
+  let chosen;
+  try { chosen = /\bbuildPath="([^"]+)"/.exec(fs.readFileSync(path.join(user, "Settings.xml"), "utf8"))?.[1]; } catch {}
+  if (chosen) {
+    const plain = { amp: "&", quot: '"', apos: "'", "#39": "'", lt: "<", gt: ">" };
+    chosen = path.resolve(pobRoot ?? user, chosen.replace(/&(amp|quot|apos|#39|lt|gt);/g, (_, e) => plain[e]));
+    if (fs.existsSync(chosen)) return chosen;
+  }
+  return path.join(user, "Builds");
 }

@@ -33,6 +33,24 @@ function M.summary()
 		checks[#checks + 1] = "PoB's data does not yet say which bonuses apply to " .. table.concat(filled, ", ") .. ": the PoB window leaves them out and shows less damage. PoB Verdict reads them from the skill's own types (in brackets), so its numbers for " ..
 			(#filled > 1 and "these skills" or "this skill") .. " are higher than PoB's until PoB completes its data. Tell the player."
 	end
+	-- Skills PoB does not count per second (1-core, Skill)
+	local per = Skill.inBuild(o)
+	if #per.release > 0 then
+		local shows = {}
+		for _, k in ipairs({ "FullDPS", "IgniteDPS", "BleedDPS", "PoisonDPS" }) do
+			local a, b = tonumber(per.pob and per.pob[k]) or 0, tonumber(o[k]) or 0
+			if math.abs(a - b) > 1e-3 * math.max(1, a) then shows[#shows + 1] = string.format("%s %.0f (here %.0f)", k, a, b) end
+		end
+		if #shows > 0 then
+			checks[#checks + 1] = string.format("PoB counts one full release of %s per cast of its channel, several times too many. The numbers here count one release per channel time. The player's PoB window shows %s. Tell the player why the two differ.",
+				table.concat(per.release, ", "), table.concat(shows, ", "))
+		end
+	end
+	for _, c in ipairs(Skill.choiceChecks(o)) do checks[#checks + 1] = c end
+	if per.average then
+		checks[#checks + 1] = string.format("PoB's window shows %s as damage per use (Average Hit %.0f, with ailments %.0f), not per second. CombinedDPS here is %.0f per second: that damage at %.2f uses per second, one hit per use, plus damage over time, the sum PoB makes for other skills. If one use hits several times, the real damage is higher. To compare damage per use instead, pass objective or metric \"CombinedAvg\".",
+			per.average, statOf(o, "AverageHit") or 0, o.CombinedAvg or 0, o.CombinedDPS or 0, o.HitSpeed or o.Speed or 0)
+	end
 	-- An export can lose a skill the exporting site's PoB did not know: the build is then left with buffs only
 	local lostMain = (build.characterLevel or 1) >= 20 and #build.skillsTab.socketGroupList > 0 and not hasDamageSkill() or nil
 	if lostMain then
@@ -245,8 +263,12 @@ function M.summary()
 		end)
 		if okC and charmCheck then checks[#checks + 1] = charmCheck end
 		local wsp = weaponSetPoints()
-		for k = 1, 2 do
-			if wsp.free[k] > 0 then checks[#checks + 1] = string.format("Weapon set %d has %d free passive%s (set %d has %d): they cost no point. pob_weapon_sets plans them.", k, wsp.free[k], wsp.free[k] > 1 and "s" or "", 3 - k, wsp.used[3 - k]) end
+		for k = 1, #wsp.used do
+			if wsp.free[k] > 0 then
+				local top = 1
+				for j, u in ipairs(wsp.used) do if u > wsp.used[top] then top = j end end
+				checks[#checks + 1] = string.format("Weapon set %d has %d free passive%s (set %d has %d): they cost no point. pob_weapon_sets plans them.", k, wsp.free[k], wsp.free[k] > 1 and "s" or "", top, wsp.used[top])
+			end
 			if wsp.used[k] > wsp.cap then checks[#checks + 1] = string.format("Weapon set %d has %d passives, %d allowed (PoB's warning).", k, wsp.used[k], wsp.cap) end
 		end
 		if unspent > 0 or asc > 0 then
@@ -285,14 +307,15 @@ local function groupWeaponSet(g)
 	end
 	-- A skill granted by an item in a swap slot (Weapon 1 Swap) is on weapon set 2
 	if type(g.slot) == "string" and g.slot:match("Swap$") then return 2 end
-	return build.itemsTab.activeItemSet and build.itemsTab.activeItemSet.useSecondWeaponSet and 2 or 1
+	return Sets.active()
 end
 local function swapNote(slots)
 	local main = build.skillsTab.socketGroupList[build.mainSocketGroup]
-	if groupWeaponSet(main) == 2 then return nil end
+	local mainSet = main and groupWeaponSet(main) or 1
 	for _, s in ipairs(slots) do
-		if tostring(s):match("Swap$") then
-			return "Weapon set 2 (" .. s .. ") is not used by the main skill, which uses weapon set 1: items there only count for skills on set 2."
+		local n = Sets.ofSlot(s)
+		if n and n > 1 and n ~= mainSet then
+			return string.format("Weapon set %d (%s) is not used by the main skill, which uses weapon set %d: items there only count for skills on set %d.", n, s, mainSet, n)
 		end
 	end
 end
@@ -310,10 +333,15 @@ function M.skills()
 		end
 	end)
 	for i, g in ipairs(build.skillsTab.socketGroupList) do
-		local gems = {}
+		local gems, choice = {}, {}
+		for _, s in ipairs(g.displaySkillList or {}) do
+			local c = Skill.choices(s)
+			local gem = s.activeEffect and s.activeEffect.srcInstance
+			if gem and not choice[gem] and (c.part or c.max_stages) then choice[gem] = c end
+		end
 		for _, gem in ipairs(g.gemList or {}) do
-			local eff = effective[gem]
-			gems[#gems + 1] = { name = gem.nameSpec, level = gem.level, effective_level = eff and eff ~= gem.level and eff or nil, quality = gem.quality, enabled = gem.enabled,
+			local eff, c = effective[gem], choice[gem] or {}
+			gems[#gems + 1] = { part = c.part and c.parts[c.part] or nil, parts = c.part and c.parts or nil, stages = c.stages, max_stages = c.max_stages, name = gem.nameSpec, level = gem.level, effective_level = eff and eff ~= gem.level and eff or nil, quality = gem.quality, enabled = gem.enabled,
 				lineage = gem.gemData and gem.gemData.grantedEffect and gem.gemData.grantedEffect.isLineage or nil,
 				unknown = (gem.nameSpec or "") ~= "" and not gem.gemData and not gem.grantedEffect or nil }
 		end
@@ -325,7 +353,7 @@ function M.skills()
 		}
 	end
 	return { main_skill_index = build.mainSocketGroup, groups = out,
-		note = "unknown: a gem this version of PoB has no data for (the build comes from a newer one): PoB does not count it." }
+		note = "unknown: a gem this version of PoB has no data for (the build comes from a newer one): PoB does not count it. part: what PoB computes of a skill made of several parts, stages: how many it is charged to (pob_apply gems changes both)." }
 end
 
 function M.items()
@@ -342,7 +370,7 @@ function M.items()
 			local node = build.spec.nodes[slot.nodeId]
 			e.socket_id = slot.nodeId
 			e.active = (node and node.alloc) and true or false
-		elseif slot.slotName:find("Swap") then
+		elseif (Sets.ofSlot(slot.slotName) or 1) > 1 then
 			e.weapon_swap = true
 		end
 		out[#out + 1] = e
@@ -527,7 +555,7 @@ function M.what_if(a)
 						end
 						if asc > pb.ascendancy_available then msg[#msg + 1] = string.format("%d ascendancy points used, %d available", asc, pb.ascendancy_available) end
 						local ws = weaponSetPoints()
-						for k = 1, 2 do
+						for k = 1, #ws.used do
 							if ws.used[k] > ws.cap and ws.used[k] > (baseWeaponSets and baseWeaponSets[k] or 0) then msg[#msg + 1] = string.format("%d weapon set %d passives, %d allowed", ws.used[k], k, ws.cap) end
 						end
 						over = #msg > 0 and table.concat(msg, "; ") or nil
@@ -598,10 +626,43 @@ function M.what_if(a)
 	end)
 end
 
+do
+-- The build's tree taken to the newest game version, as PoB's "Convert" button does. The old tree stays in the build.
+-- Says what the player loses: passives that no longer exist or are cut off, and those whose effect changed
+local function convertTree()
+	if not oldTree() then error("The passive tree is already of the newest game version this PoB knows", 0) end
+	local old = build.spec
+	local oldNodes = {}
+	for id, n in pairs(old.allocNodes) do if n.type ~= "ClassStart" and n.type ~= "AscendClassStart" then oldNodes[id] = { name = n.dn, big = n.isNotable or n.isKeystone or n.type == "Socket", asc = n.ascendancyName, text = strip(table.concat(n.sd or {}, " / ")) } end end
+	build.treeTab:ConvertToVersion(latestTreeVersion, false, false)
+	recalc()
+	local lost, changed, small, kept = {}, {}, 0, 0
+	for id, o in pairs(oldNodes) do
+		local n = build.spec.allocNodes[id]
+		if n then
+			kept = kept + 1
+			local text = strip(table.concat(n.sd or {}, " / "))
+			if o.big and text ~= o.text then changed[#changed + 1] = string.format("%s: was '%s', now '%s'", o.name, o.text, text) end
+		elseif o.big then lost[#lost + 1] = o.name .. (o.asc and " (" .. o.asc .. ")" or "")
+		else small = small + 1 end
+	end
+	table.sort(lost); table.sort(changed)
+	local ok, points = pcall(pointBudget)
+	local free = ok and type(points) == "table" and points.unspent or nil
+	return {
+		kept = kept, lost_notables = #lost > 0 and lost or nil, lost_small = small > 0 and small or nil, changed_notables = #changed > 0 and { unpack(changed, 1, 15) } or nil,
+		changed_more = #changed > 15 and #changed - 15 or nil, points_to_spend = free,
+		ascendancy_points_to_spend = ok and type(points) == "table" and (points.ascendancy_available or 0) - (points.ascendancy_used or 0) or nil,
+		summary = string.format("passive tree converted from %s to %s: %d passives kept, %d lost", old.treeVersion:gsub("_", ".", 1), latestTreeVersion:gsub("_", ".", 1), kept, #lost + small),
+		note = "Passives are lost when they are gone from the new tree or no longer connected. The old tree is still in the build (PoB's tree list). Next: pob_optimize_tree extra_points to spend the free points.",
+	}
+end
+
 function M.apply(a)
 	needBuild()
 	local before = key(build.calcsTab.mainOutput)
-	local done = {}
+	local done, converted = {}, nil
+	if a.convert_tree then converted = convertTree(); done[#done + 1] = converted.summary end
 	-- Config and gem changes go first and are undone on error, so a typo leaves the build as it was
 	if hasKeys(a.config) then
 		local saved = {}
@@ -732,8 +793,10 @@ function M.apply(a)
 	for _, line in pairs(build.controls.warnings.lines or {}) do w[#w + 1] = strip(line) end
 	local afterKey = key(after)
 	local split = mid and deltas(mid, afterKey) and deltas(before, mid)
-	return { done = done, changes = deltas(before, after), key_stats = afterKey, warnings = w, main_skill = mainSkillInfo(),
+	if converted then converted.summary = nil end
+	return { done = done, tree_conversion = converted, changes = deltas(before, after), key_stats = afterKey, warnings = w, main_skill = mainSkillInfo(),
 		changes_from_config = split and deltas(before, mid) or nil, changes_from_the_rest = split and deltas(mid, afterKey) or nil }
+end
 end
 
 -- Config for a ranking call: its config plus the enemy shortcut
@@ -850,9 +913,8 @@ end
 -- and where a set's free points would be worth most. Changes nothing.
 local SET_STATS = { "Life", "EnergyShield", "TotalEHP", "Spirit", "SpiritUnreserved", "FireResist", "ColdResist", "LightningResist", "ChaosResist" }
 local function usableOn(g, n)
-	if g.set1 == false and g.set2 == false then return false end
-	if g.set1 == false then return n == 2 end
-	if g.set2 == false then return n == 1 end
+	if g["set" .. n] == false then return false end
+	for k = 1, Sets.count() do if g["set" .. k] == false then return true end end
 	local slot = type(g.slot) == "string" and build.itemsTab.slots[g.slot]
 	if slot and slot.weaponSet then return slot.weaponSet == n end
 	return true
@@ -868,13 +930,12 @@ local function groupName(g, i)
 	for _, gem in ipairs(g.gemList or {}) do if (gem.nameSpec or "") ~= "" then return gem.nameSpec end end
 	return "group " .. i
 end
+do
 -- Runs fn(calc, group) with weapon set n active: PoB 0.23 reads the item set's switch, 0.24 the override. The skill is
 -- the main one when it can be used on this set, else the one of this set that deals the most damage.
 local function withWeaponSet(n, fn)
-	local set, prevMain = build.itemsTab.activeItemSet, build.mainSocketGroup
-	local prevUse = set.useSecondWeaponSet
+	local restoreSet, prevMain = Sets.use(n), build.mainSocketGroup
 	local ok, res = pcall(function()
-		set.useSecondWeaponSet = n == 2
 		local raw = miscCalc()
 		local function calc(o, full) o = o or {}; o.weaponSet = n; return raw(o, full) end
 		local list = build.skillsTab.socketGroupList
@@ -898,7 +959,8 @@ local function withWeaponSet(n, fn)
 		build.mainSocketGroup = pick or prevMain
 		return fn(calc, pick)
 	end)
-	set.useSecondWeaponSet, build.mainSocketGroup = prevUse, prevMain
+	restoreSet()
+	build.mainSocketGroup = prevMain
 	if not ok then error(res, 0) end
 	return res
 end
@@ -914,7 +976,7 @@ function M.weapon_sets(a)
 	local t0, budget = os.clock(), a.time_budget_s or 40
 	return withTemp(gearConfig(a), nil, function()
 		local sets, statsBy = {}, {}
-		for n = 1, 2 do
+		for n = 1, Sets.count() do
 			sets[n] = withWeaponSet(n, function(calc, pick)
 				local out = calc({}, full)
 				checkObjective(objective, out, "objective")
@@ -923,7 +985,8 @@ function M.weapon_sets(a)
 				for _, k in ipairs(SET_STATS) do if type(out[k]) == "number" then st[k] = num(out[k]) end end
 				statsBy[n] = out
 				local weapons = {}
-				for _, name in ipairs(n == 1 and { "Weapon 1", "Weapon 2" } or { "Weapon 1 Swap", "Weapon 2 Swap" }) do
+				for hand = 1, 2 do
+					local name = "Weapon " .. hand .. Sets.SUFFIX[n]
 					local slot = it.slots[name]
 					local item = slot and slot.selItemId and it.items[slot.selItemId]
 					if item then weapons[#weapons + 1] = name .. ": " .. tostring(item.name) end
@@ -931,7 +994,7 @@ function M.weapon_sets(a)
 				local skills = {}
 				for i, g in ipairs(build.skillsTab.socketGroupList) do
 					local slot = type(g.slot) == "string" and it.slots[g.slot]
-					local specific = g.set1 == false or g.set2 == false or (slot and slot.weaponSet)
+					local specific = g.set1 == false or g.set2 == false or g.set3 == false or (slot and slot.weaponSet)
 					if g.enabled ~= false and specific and usableOn(g, n) then skills[#skills + 1] = groupName(g, i) end
 				end
 				-- Each node of this set: what the set loses without it (and the nodes that hang on it)
@@ -1003,20 +1066,21 @@ function M.weapon_sets(a)
 			end)
 		end
 		local checks = {}
-		if ws.cap > 0 and ws.used[1] == 0 and ws.used[2] == 0 then
-			checks[#checks + 1] = string.format("No passive is assigned to a weapon set: 0 of the %d weapon set passives allowed are in use (PoB's tree tab assigns a node to set 1 or 2).", ws.cap)
+		if ws.cap > 0 and math.max(unpack(ws.used)) == 0 then
+			checks[#checks + 1] = string.format("No passive is assigned to a weapon set: 0 of the %d weapon set passives allowed are in use (PoB's tree tab assigns a node to a set).", ws.cap)
 		end
-		for n = 1, 2 do
+		for n = 1, #ws.used do
 			if ws.used[n] > ws.cap then checks[#checks + 1] = string.format("Weapon set %d has %d passives, %d more than the %d allowed.", n, ws.used[n], ws.used[n] - ws.cap, ws.cap) end
-			if ws.free[n] > 0 then checks[#checks + 1] = string.format("Weapon set %d has %d free passive%s: they cost no point (each point pays for a node on both sets)%s.", n, ws.free[n], ws.free[n] > 1 and "s" or "",
+			if ws.free[n] > 0 then checks[#checks + 1] = string.format("Weapon set %d has %d free passive%s: they cost no point (each point pays for a node on every set)%s.", n, ws.free[n], ws.free[n] > 1 and "s" or "",
 				sets[n].plan and string.format("; plan below: %+.1f%% %s", sets[n].plan.gain_pct or 0, objective) or "") end
 			local su = statsBy[n].SpiritUnreserved
 			if type(su) == "number" and su < 0 then checks[#checks + 1] = string.format("With weapon set %d active, the reserved skills need %d more Spirit than the build has.", n, -su) end
 		end
-		return { weapon_set_passives_allowed = ws.cap, from_items = ws.from_items, active_set = it.activeItemSet.useSecondWeaponSet and 2 or 1, objective = objective,
+		return { weapon_set_passives_allowed = ws.cap, from_items = ws.from_items, active_set = Sets.active(), objective = objective,
 			sets = sets, checks = #checks > 0 and checks or nil,
 			note = "Nothing was changed in the build. Each set is computed with it active; 'skill' is the main skill, or on a set it cannot use, the skill of that set that deals the most damage. " ..
 				"nodes: the passives allocated on that set, with what the set loses without each one (worth_pct of the objective, ehp_worth_pct). free_passives cost no point: one point pays for a node on each set. " ..
 				"plan: where those free points are worth most on that set (greedy, each step computed in PoB); pob_what_if with allocate and weapon_set measures it, pob_apply with the same takes it." }
 	end)
+end
 end

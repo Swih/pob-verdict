@@ -76,6 +76,50 @@ local function skillLabel(s)
 	local part = skillPart(s)
 	return part and (ge.name .. " (" .. part .. ")") or ge.name
 end
+-- What the player chooses for a skill in PoB: which part it computes (PoB counts one at a time) and how many stages it holds
+local Skill = { on = true, release = {} } -- one table: a Lua chunk holds 200 locals at most
+function Skill.choices(s)
+	local eff = s and s.activeEffect
+	local ge, inst = eff and eff.grantedEffect, eff and eff.srcInstance
+	if not ge or type(inst) ~= "table" then return {} end
+	local c = { effect = ge, parts = {} }
+	if type(ge.parts) == "table" and #ge.parts > 1 then
+		for i, p in ipairs(ge.parts) do c.parts[i] = tostring(p.name) end
+		c.by, c.part = "parts", inst.skillPart or 1
+	elseif type(ge.statSets) == "table" and #ge.statSets > 1 then
+		for i, set in ipairs(ge.statSets) do c.parts[i] = type(set.label) == "string" and set.label ~= "" and set.label or ge.name end
+		c.by, c.part = "statSets", eff.statSet and eff.statSet.index or 1
+	end
+	local ok, max = pcall(function() return s.skillModList:Sum("BASE", s.skillCfg, "Multiplier:" .. ge.name:gsub("%s+", "") .. "MaxStages") end)
+	if ok and type(max) == "number" and max > 1 then c.max_stages, c.stages = max, math.min(max, math.max(inst.skillStageCount or 1, 1)) end
+	return c
+end
+-- Weapon sets: two, or three with "Gain an additional Weapon Set" (PoB 0.25+). The set in use is the item set's
+-- weaponSet since PoB 0.25, its useSecondWeaponSet switch before
+local Sets = { SUFFIX = { "", " Swap", " Set 3" } }
+function Sets.count()
+	local it = build.itemsTab
+	if type(it.GetWeaponSetCount) ~= "function" then return 2 end
+	local ok, n = pcall(it.GetWeaponSetCount, it)
+	return ok and n == 3 and 3 or 2
+end
+function Sets.active()
+	local set = build.itemsTab.activeItemSet or {}
+	return set.weaponSet or (set.useSecondWeaponSet and 2 or 1)
+end
+-- Puts the build on set n; returns what puts it back
+function Sets.use(n)
+	local set = build.itemsTab.activeItemSet
+	local field = set.weaponSet ~= nil and "weaponSet" or "useSecondWeaponSet"
+	local prev = set[field]
+	if field == "weaponSet" then set.weaponSet = n else set.useSecondWeaponSet = n == 2 end
+	return function() set[field] = prev end
+end
+-- The set of a weapon slot ("Weapon 1", "Weapon 1 Swap", "Weapon 1 Set 3"); nil for the others
+function Sets.ofSlot(name)
+	local suffix = tostring(name):match("^Weapon %d(.*)$")
+	for n, s in ipairs(Sets.SUFFIX) do if suffix == s then return n end end
+end
 -- Active skills of a group (a gem can grant several, e.g. "Load Shockburst Rounds" and "Shockburst Rounds")
 local function activeSkillNames(group)
 	local names = {}
@@ -114,7 +158,9 @@ local function mainSkillInfo()
 	if not group then return nil end
 	local active = group.displaySkillList and group.displaySkillList[group.mainActiveSkill or 1]
 	local names = activeSkillNames(group)
+	local c = Skill.choices(active)
 	return {
+		stages = c.stages, max_stages = c.max_stages, parts = c.by and c.parts or nil,
 		index = build.mainSocketGroup,
 		label = strip(group.label ~= "" and group.label or nil) ~= "" and strip(group.label) or nil,
 		skill = active and active.activeEffect and active.activeEffect.grantedEffect.name or nil, part = skillPart(active),
@@ -173,19 +219,27 @@ local function nodeBrief(node)
 	}
 end
 
--- Item lines PoB cannot read (red in PoB's item tooltip): no number counts them
+-- Item lines PoB cannot read (red in PoB's item tooltip): no number counts them. What the game writes on a flask or a
+-- charm about its use (trigger, duration, charges) is no effect
+local function usageLine(l)
+	return l:match("^Used when ") or l:match("^Lasts [%d.,]+ Second") or l:match("^Consumes %d+ of %d+ Charges") or l:match("^Currently has %d+ Charge")
+		or l:match("^Recovers [%d.,]+ %a+ over [%d.,]+ Second")
+end
 local MOD_LINE_LISTS = { "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines" }
 local function unsupportedLines(item)
 	local out = {}
 	for _, k in ipairs(MOD_LINE_LISTS) do
 		for _, ml in ipairs(item[k] or {}) do
-			if ml.extra and (not ml.variantList or not item.variant or ml.variantList[item.variant]) then out[#out + 1] = strip(ml.line) end
+			if ml.extra and (not ml.variantList or not item.variant or ml.variantList[item.variant]) and not usageLine(strip(ml.line)) then out[#out + 1] = strip(ml.line) end
 		end
 	end
 	return out
 end
--- Those of the item texts given to the current call: PobMcp_call says them with the result
+-- Those of the texts given to the current call: PobMcp_call says them with the result
 local unreadGiven = {}
+local function noteUnread(said)
+	if not unreadGiven[said] then unreadGiven[said] = true; unreadGiven[#unreadGiven + 1] = said end
+end
 local function parseItem(text)
 	-- PoB's paste copies the equipped item's anoint and runes onto the new one (a UI convenience): a pasted item
 	-- here is exactly its text, and the tools say which granted passives a swap loses
@@ -204,8 +258,7 @@ local function parseItem(text)
 		if any then item:UpdateRunes(); item:BuildModList() end
 	end
 	for _, line in ipairs(unsupportedLines(item)) do
-		local said = tostring(item.name) .. ": '" .. line .. "'"
-		if not unreadGiven[said] then unreadGiven[said] = true; unreadGiven[#unreadGiven + 1] = said end
+		noteUnread(tostring(item.name) .. ": '" .. line .. "'")
 	end
 	return item
 end
@@ -346,25 +399,27 @@ end
 -- Points the tree uses and can use (all quest points counted), as PoB's warnings count them
 local function pointBudget()
 	local spec = build.spec
-	local used, asc, _, _, ws1, ws2 = spec:CountAllocNodes()
+	local used, asc, _, _, ws1, ws2, ws3 = spec:CountAllocNodes()
+	ws1, ws2, ws3 = ws1 or 0, ws2 or 0, ws3 or 0
 	local extra = build.calcsTab.mainOutput and build.calcsTab.mainOutput.ExtraPoints or 0
 	local quest = build.acts and build.maxActs and build.acts[build.maxActs] and build.acts[build.maxActs].questPoints or 0
 	local available = (build.characterLevel or 1) - 1 + quest + extra
-	used = used - math.min(ws1 or 0, ws2 or 0)
+	used = used - (ws1 + ws2 + ws3 - math.max(ws1, ws2, ws3)) -- one point pays for a node on each set
 	return { used = used, available = available, unspent = available - used, ascendancy_used = asc, ascendancy_available = 8, quest = quest, extra = extra }
 end
 -- Weapon set passives (PoE2): each set holds up to cap nodes of its own. One point pays for a node on each set, so
 -- the set with fewer nodes has the difference for free (PoB: "You have N Weapon set X passives available").
 local function weaponSetPoints()
-	local _, _, _, _, ws1, ws2 = build.spec:CountAllocNodes()
+	local used = { select(5, build.spec:CountAllocNodes()) }
 	local fromItems = build.calcsTab.mainOutput and build.calcsTab.mainOutput.PassivePointsToWeaponSetPoints or 0
 	local cap = (build.maxWeaponSets or 0) + fromItems
-	ws1, ws2 = ws1 or 0, ws2 or 0
-	local top = math.min(cap, math.max(ws1, ws2))
-	return { cap = cap, used = { ws1, ws2 }, free = { math.max(0, top - ws1), math.max(0, top - ws2) }, from_items = fromItems > 0 and fromItems or nil }
+	for n = #used, Sets.count() + 1, -1 do used[n] = nil end
+	local top, free = math.min(cap, math.max(unpack(used))), {}
+	for n, u in ipairs(used) do free[n] = math.max(0, top - u) end
+	return { cap = cap, used = used, free = free, from_items = fromItems > 0 and fromItems or nil }
 end
 local function checkWeaponSet(n)
-	if n ~= nil and n ~= 1 and n ~= 2 then error("weapon_set must be 1 or 2", 0) end
+	if n ~= nil and (n < 1 or n > Sets.count()) then error("weapon_set: this build has sets 1 to " .. Sets.count(), 0) end
 	return n or 0
 end
 -- PoB tags a node's mods with its weapon set while it computes (in the node's own mod list) and removes the tag when
@@ -911,6 +966,15 @@ local function setConfig(map, saved)
 	local input = build.configTab.input
 	for var, val in pairs(map or {}) do
 		local set = configSet()
+		if var == "customMods" and type(val) == "string" and val ~= "default" then
+			-- PoB skips without a word a modifier it cannot read
+			local had = customModText()
+			for line in val:gmatch("[^\r\n]+") do
+				line = strip(line):match("^%s*(.-)%s*$")
+				local okP, mods, extra = pcall(modLib.parseMod, line)
+				if line ~= "" and (not okP or not mods or extra) and not had:find(line, 1, true) then noteUnread("customMods: '" .. line .. "'") end
+			end
+		end
 		if var == "customMods" and set.customModsList and not pcall(findVar, var) then
 			-- PoB 0.24+: the text replaces every group of custom modifiers
 			saved[#saved + 1] = { var = var, value = input[var], list = set.customModsList }
@@ -954,6 +1018,76 @@ do
 			filledFlags[id] = flags
 		end
 	end
+end
+-- Damage per second of two kinds of skills PoB leaves out of it. In memory only; pob_summary says when the main skill is concerned.
+-- 1. A channelled skill released after several casts (Flameblast) hits once per channel. PoB says so for Detonating Arrow or
+-- Supercharged Slam (hitTimeMultiplier) and forgets the others: Full DPS then counts a full release per cast, ten times too many.
+-- 2. For a skill the game shows as average damage, PoB makes CombinedDPS one average hit: cast speed and ailments would be
+-- worth nothing in every comparison. It gets the same sum as any other skill: hits per second, impale, damage over time.
+for id, ge in pairs(type(data) == "table" and data.skills or {}) do
+	local pre = ge.preDamageFunc
+	if type(pre) == "function" then
+		ge.preDamageFunc = function(skill, output, ...)
+			local r = pre(skill, output, ...)
+			local d = skill and skill.skillData
+			local eff = skill and skill.activeEffect or {}
+			-- The Calcs tab keeps its own stat set
+			local function releases(set) return set and set.skillFlags and set.skillFlags.channelRelease end
+			if Skill.on and d and d.channelTimeMultiplier and not d.hitTimeMultiplier and not d.hitTimeOverride and (releases(eff.statSet) or releases(eff.statSetCalcs)) then
+				d.hitTimeMultiplier = d.channelTimeMultiplier
+				Skill.release[id] = true
+			end
+			return r
+		end
+	end
+end
+function Skill.wrap(calcs)
+	local raw = type(calcs) == "table" and calcs.offence
+	if type(raw) ~= "function" or calcs.skillWrapped == raw then return calcs end
+	calcs.offence = function(env, actor, skill, ...)
+		local r = raw(env, actor, skill, ...)
+		local out, d = actor and actor.output, skill and skill.skillData
+		local rate = out and (out.HitSpeed or out.Speed)
+		-- Warcries at their maximum hit: the player asked to see one hit
+		if Skill.on and d and d.showAverage and type(rate) == "number" and rate > 0 and type(out.TotalDPS) == "number" and out.TotalDPS > 0
+			and not (skill.skillModList and skill.skillModList:Flag(nil, "Condition:WarcryMaxHit")) then
+			local dps = out.TotalDPS + (out.ImpaleDPS or 0) * rate + (out.TotalDotDPS or 0)
+			local cull, reserved = math.max(1, out.CullMultiplier or 1), out.ReservationDpsMultiplier or 1
+			out.CullingDPS, out.ReservationDPS = dps * (cull - 1), dps * (reserved - 1)
+			out.CombinedDPS = dps * cull * reserved
+			out.PerSecondAverage = true
+		end
+		return r
+	end
+	calcs.skillWrapped = calcs.offence
+	return calcs
+end
+do
+	local load = LoadModule
+	LoadModule = function(name, ...)
+		if name == "Modules/Calcs" then return Skill.wrap((load(name, ...))) end
+		return load(name, ...)
+	end
+end
+-- The skills of the loaded build concerned, for pob_summary: the main one shown as average damage, those released after a channel
+function Skill.inBuild(o)
+	local out = { average = o.PerSecondAverage and (mainSkillInfo() or {}).skill or nil, release = {} }
+	local seen, main = {}, build.skillsTab.socketGroupList[build.mainSocketGroup]
+	for _, skill in ipairs(build.calcsTab.mainEnv and build.calcsTab.mainEnv.player.activeSkillList or {}) do
+		local ge, g = skill.activeEffect and skill.activeEffect.grantedEffect, skill.socketGroup
+		if ge and Skill.release[ge.id] and not seen[ge.id] and g and (g == main or g.includeInFullDPS) then
+			seen[ge.id] = true
+			out.release[#out.release + 1] = ge.name
+		end
+	end
+	if #out.release > 0 then
+		local full = (o.FullDPS or 0) > 0
+		Skill.on = false
+		local ok, raw = pcall(function() return miscCalc()({}, full) end)
+		Skill.on = true
+		if ok and type(raw) == "table" then out.pob = raw end
+	end
+	return out
 end
 -- False when only buffs, warcries and banners are left: an export can lose a skill the exporting site's PoB did not know
 local function hasDamageSkill()
@@ -1029,7 +1163,9 @@ local function applyGems(ops, state)
 		local g = groupAt(op.group)
 		if not saved[g] then
 			local copy = { groupEnabled = g.enabled }
-			for i, gem in ipairs(g.gemList) do copy[i] = { ref = gem, level = gem.level, quality = gem.quality, enabled = gem.enabled } end
+			for i, gem in ipairs(g.gemList) do
+				copy[i] = { ref = gem, level = gem.level, quality = gem.quality, enabled = gem.enabled, part = gem.skillPart, stages = gem.skillStageCount, statSet = gem.statSet and copyTable(gem.statSet) }
+			end
 			saved[g] = copy; order[#order + 1] = g
 		end
 		-- remove + add in one change is a swap in place (the add used to be dropped silently)
@@ -1062,7 +1198,23 @@ local function applyGems(ops, state)
 			if op.level then gem.level = op.level end
 			if op.quality then gem.quality = op.quality end
 			if op.enabled ~= nil then gem.enabled = op.enabled end
-			done[#done + 1] = string.format("group %d: %s level %s quality %s%s", op.group, gemName(gem), tostring(gem.level), tostring(gem.quality), gem.enabled and "" or " (disabled)")
+			if op.part or op.stages then
+				local names, hit = {}, false
+				for _, s in ipairs(g.displaySkillList or {}) do
+					local c = s.activeEffect and s.activeEffect.srcInstance == gem and Skill.choices(s) or {}
+					if op.stages and c.max_stages then gem.skillStageCount = math.max(1, math.min(c.max_stages, op.stages)); hit = true end
+					for i, name in ipairs(op.part and c.parts or {}) do
+						names[#names + 1] = name
+						if name:lower() == op.part:lower() then
+							hit = true
+							if c.by == "parts" then gem.skillPart = i else gem.statSet = gem.statSet or {}; gem.statSet[c.effect.id] = i end
+						end
+					end
+				end
+				if not hit then error(gemName(gem) .. (op.part and " has no part '" .. op.part .. "'" .. (#names > 0 and ". Its parts: " .. table.concat(names, ", ") or "") or " has no stages in PoB"), 0) end
+			end
+			done[#done + 1] = string.format("group %d: %s level %s quality %s%s%s%s", op.group, gemName(gem), tostring(gem.level), tostring(gem.quality), gem.enabled and "" or " (disabled)",
+				op.part and ", part " .. op.part or "", op.stages and ", " .. gem.skillStageCount .. " stages" or "")
 		else
 			error("Each gem change needs one of: replace (+with), remove, add, gem, or enabled alone for the whole group", 0)
 		end
@@ -1074,7 +1226,10 @@ local function restoreGems(state)
 	for _, g in ipairs(state.order) do
 		local copy = state.saved[g]
 		for i = #g.gemList, 1, -1 do g.gemList[i] = nil end
-		for i, s in ipairs(copy) do s.ref.level, s.ref.quality, s.ref.enabled = s.level, s.quality, s.enabled; g.gemList[i] = s.ref end
+		for i, s in ipairs(copy) do
+			s.ref.level, s.ref.quality, s.ref.enabled, s.ref.skillPart, s.ref.skillStageCount, s.ref.statSet = s.level, s.quality, s.enabled, s.part, s.stages, s.statSet
+			g.gemList[i] = s.ref
+		end
 		g.enabled = copy.groupEnabled
 		build.skillsTab:ProcessSocketGroup(g)
 	end
@@ -1099,6 +1254,60 @@ withTemp = function(cfg, gems, fn)
 	restoreGems(savedGems); restoreConfig(savedCfg); restoreDisplayGems(display)
 	if not ok then error(res, 0) end
 	return res
+end
+-- PoB computes a skill for one part and a number of stages the player chooses (1 by default): what the other choices give,
+-- for the skills that count in the damage shown
+function Skill.choiceChecks(o)
+	local out, full = {}, (o.FullDPS or 0) > 0
+	local metric = full and "FullDPS" or "CombinedDPS"
+	local now = tonumber(o[metric]) or 0
+	if now <= 0 then return out end
+	local list, twice = {}, {}
+	if full then
+		for i, src in pairs(fullDpsSources(o)) do
+			if src.group and (o.SkillDPS[i].dps or 0) > 0 then list[#list + 1] = { src.group, src.active_skill } end
+		end
+	else
+		local g = build.skillsTab.socketGroupList[build.mainSocketGroup]
+		list[1] = { build.mainSocketGroup, g and g.mainActiveSkill }
+	end
+	local found = {}
+	for _, e in ipairs(list) do
+		local g = build.skillsTab.socketGroupList[e[1]]
+		local s = g and g.displaySkillList and g.displaySkillList[e[2] or 1]
+		local c = Skill.choices(s)
+		local gem = c.effect and s.activeEffect.srcInstance
+		-- Two groups with the same skill: each usually counts another part
+		if c.effect then twice[c.effect.id] = (twice[c.effect.id] or 0) + 1 end
+		if gem and gem.gemData and #found < 4 then found[#found + 1] = { group = e[1], gem = gemName(gem), c = c } end
+	end
+	for _, f in ipairs(found) do
+		local c = f.c
+		local function gain(choice)
+			choice.group, choice.gem = f.group, f.gem
+			local ok, v = pcall(withTemp, nil, { choice }, function() return miscCalc()({}, full)[metric] end)
+			return ok and type(v) == "number" and (v - now) / now * 100 or nil
+		end
+		if c.stages and c.stages < c.max_stages then
+			local g = gain({ stages = c.max_stages })
+			if g and math.abs(g) > 1 then
+				out[#out + 1] = string.format("%s is counted at %d of its %d stages (the player's choice in PoB, 1 when never set). At %d, %s %+.0f%%. Ask how many they charge, then set it: pob_apply gems [{\"group\": %d, \"gem\": \"%s\", \"stages\": %d}].",
+					c.effect.name, c.stages, c.max_stages, c.max_stages, metric, g, f.group, f.gem, c.max_stages)
+			end
+		end
+		if c.by and twice[c.effect.id] == 1 then
+			local others, differs = {}, false
+			for i = 1, math.min(#c.parts, 7) do
+				local g = i ~= c.part and gain({ part = c.parts[i] })
+				if g then others[#others + 1] = string.format("%s %+.0f%%", c.parts[i], g); differs = differs or math.abs(g) > 5 end
+			end
+			if differs then
+				out[#out + 1] = string.format("PoB computes one part of a skill at a time. %s is counted for its '%s' part; %s with another: %s. A use that lands several parts deals more than the number shown. Other part: pob_apply gems [{\"group\": %d, \"gem\": \"%s\", \"part\": \"…\"}].",
+					c.effect.name, tostring(c.parts[c.part]), metric, table.concat(others, ", "), f.group, f.gem)
+			end
+		end
+	end
+	return out
 end
 -- Config that turns off the states the config puts on the enemy (Shocked, Ignited…), to see which gains rest on them
 local function enemyConditionsOff()
@@ -1463,6 +1672,8 @@ function M.selfcheck()
 			need(okW and type(wsr[1]) == "number" and type(wsr[2]) == "number", "spec:CountAllocNodes weapon set counts")
 			need(type(build.maxWeaponSets) == "number", "build.maxWeaponSets")
 			need(type(build.spec.GetAllocationPath) == "function" and build.spec.allocMode ~= nil, "spec:GetAllocationPath and spec.allocMode")
+			need(build.itemsTab.activeItemSet and (build.itemsTab.activeItemSet.weaponSet or 1) == 1 and Sets.active() == 1
+				and (type(build.itemsTab.GetWeaponSetCount) ~= "function" or build.itemsTab.activeItemSet.weaponSet == 1), "item set weaponSet (the weapon set in use)")
 			need(build.itemsTab.activeItemSet and build.itemsTab.slots["Weapon 1 Swap"] and build.itemsTab.slots["Weapon 1 Swap"].weaponSet == 2, "item set weapon swap slots")
 			local okR, rr = pcall(function() return newItem("Rarity: RARE\nTest Helm\nRusted Greathelm\nSockets: S") end)
 			need(okR and rr and type(rr.runes) == "table" and rr.itemSocketCount == 1 and type(rr.UpdateRunes) == "function", "item.runes, itemSocketCount and item:UpdateRunes")
@@ -1536,8 +1747,73 @@ local function oldTree()
 	local v = build.spec and build.spec.treeVersion
 	if not v or type(latestTreeVersion) ~= "string" or v:match("^%d+_%d+") == latestTreeVersion:match("^%d+_%d+") then return nil end
 	local now = latestTreeVersion:gsub("_", ".")
-	return string.format("This build uses the passive tree of game version %s; the game is on %s. Passives have moved or changed since, so the numbers are those of the old tree, and a plan made on it may not exist in the game. Tell the player first: open the build in PoB, Tree tab, click \"Convert to %s\" at the bottom, check the passives it dropped, save, and load the build again.",
+	return string.format("This build uses the passive tree of game version %s; the game is on %s. Passives have moved or changed since, so the numbers are those of the old tree, and a plan made on it may not exist in the game. Tell the player first, and offer to convert it: pob_apply {\"convert_tree\": true} does what PoB's \"Convert to %s\" button does, lists the passives lost or changed, and pob_undo takes it back.",
 		(v:gsub("_", ".")), now, latestTreeVersion)
+end
+
+-- Items of the build that PoB drops while loading, without a word: it does not know their base (renamed or removed since)
+function Skill.droppedItems(xml)
+	local set = xml:match('<Items[^>]-activeItemSet="(%d+)"')
+	local slotOf = {}
+	for tag, body in xml:gmatch("(<ItemSet%f[%s][^>]*>)(.-)</ItemSet>") do
+		if not set or tag:match('%sid="(%d+)"') == set then
+			for slot in body:gmatch("<Slot%f[%s][^>]*>") do
+				local id = slot:match('itemId="(%d+)"')
+				if id and id ~= "0" then slotOf[id] = slot:match('%sname="([^"]+)"') end
+			end
+		end
+	end
+	local worn, bag = {}, 0
+	for id, text in xml:gmatch('<Item%f[%s][^>]-%sid="(%d+)"[^>]*>(.-)</Item>') do
+		if text:match("Rarity: ") and not build.itemsTab.items[tonumber(id)] then
+			if slotOf[id] then
+				local title, base = text:match("Rarity: [^\r\n]*%s*([^\r\n]+)[\r\n]+%s*([^\r\n]*)")
+				local name = (title or "?"):gsub("&apos;", "'")
+				if base and base ~= "" and not base:match("^[%w ]+: ") then name = name .. ", " .. base:gsub("&apos;", "'") end
+				worn[#worn + 1] = slotOf[id] .. ": " .. name
+			else bag = bag + 1 end
+		end
+	end
+	table.sort(worn)
+	return worn, bag
+end
+-- The numbers the player's PoB wrote in the build when it was saved, against the ones computed here: the same, or why not
+function Skill.savedNumbers(xml, summary)
+	local saved = {}
+	for tag in xml:gmatch("<PlayerStat%f[%s][^>]*>") do
+		local k, v = tag:match('stat="([^"]+)"'), tonumber(tag:match('value="([^"]+)"'))
+		if k and v then saved[k] = v end
+	end
+	local o = build.calcsTab.mainOutput
+	if #Skill.inBuild(o).release > 0 or o.PerSecondAverage then
+		-- PoB's own numbers, without what this server corrects
+		local full = (o.FullDPS or 0) > 0
+		Skill.on = false
+		local ok, raw = pcall(function() return miscCalc()({}, full) end)
+		Skill.on = true
+		if ok and type(raw) == "table" then o = raw end
+	end
+	local same, differ = {}, {}
+	-- Damage differs on purpose when this bridge completes the data of a skill (filledInBuild): the summary says so already
+	for _, k in ipairs(#filledInBuild() > 0 and { "Life", "EnergyShield", "TotalEHP" } or { "Life", "EnergyShield", "TotalEHP", "AverageDamage", "TotalDPS", "FullDPS" }) do
+		local a, b = saved[k], tonumber(o[k])
+		-- A few points of damage (a main skill that deals none) say nothing
+		if a and b and math.max(math.abs(a), math.abs(b)) >= 100 then
+			if math.abs(a - b) <= 0.01 * math.max(math.abs(a), math.abs(b)) then same[#same + 1] = k
+			else differ[#differ + 1] = string.format("%s %.0f, now %.0f%s", k, a, b, a ~= 0 and string.format(" (%+.0f%%)", (b - a) / math.abs(a) * 100) or "") end
+		end
+	end
+	local at = oldTree() and 2 or 1
+	if #differ > 0 then
+		table.insert(summary.checks, at, string.format("Saved in this build by the PoB that made it: %s with PoB %s. The save usually comes from an older PoB. If the player's own PoB, up to date, shows other numbers than here, trust it and tell them.",
+			table.concat(differ, "; "), tostring(launch and launch.versionNumber)))
+	elseif #same > 0 then summary.saved_numbers = "Same as those saved in the build by the player's PoB: " .. table.concat(same, ", ") end
+	local worn = Skill.droppedItems(xml)
+	if #worn > 0 then
+		table.insert(summary.checks, 1, "PoB dropped worn items while loading, because it does not know their base (the game renamed or removed it): " .. table.concat(worn, "; ") ..
+			". Every number here is the build WITHOUT them: say it first. To put them back, the player copies each item in game (Ctrl+C), or gives its text with today's base name: pob_apply equip.")
+	end
+	return summary
 end
 
 function M.load_xml(a)
@@ -1554,7 +1830,10 @@ function M.load_xml(a)
 	loadBuildFromXML(a.xml, a.name or "build")
 	if not build.spec then error("PoB could not load this build", 0) end
 	buildName = a.name or "build"
-	return M.summary()
+	local summary = M.summary()
+	summary.checks = summary.checks or {}
+	local ok, with = pcall(Skill.savedNumbers, a.xml, summary)
+	return ok and with or summary
 end
 
 function M.new_build(a)

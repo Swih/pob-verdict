@@ -160,6 +160,8 @@ const gemChange = strict({
   level: z.number().int().min(1).max(40).optional(),
   quality: z.number().int().min(0).max(30).optional(),
   enabled: z.boolean().optional().describe("With gem: that gem; alone: the group"),
+  part: z.string().optional(),
+  stages: z.number().int().optional(),
 });
 const switchAttributes = z.record(z.string(), z.enum(["str", "dex", "int"])).describe("Allocated attribute nodes to switch, free: {\"46554\": \"str\"}");
 const enemy = z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional();
@@ -171,7 +173,7 @@ const constraints = strict({
   requirements: z.boolean().optional(),
   min: z.record(z.string(), z.number()).optional().describe("PoB outputs, e.g. {\"Life\": 3000}"),
 }).optional().describe("Default: elemental resistances capped, Spirit and requirements met");
-const weaponSet = z.number().int().min(1).max(2).optional().describe("Weapon set for these passives");
+const weaponSet = z.number().int().min(1).max(3).optional().describe("Weapon set for these passives");
 const scenario = strict({
   label: z.string().optional(),
   allocate: z.array(z.number().int()).optional().describe("Node ids to add, with their paths (passive_points: the total cost)"),
@@ -188,14 +190,19 @@ const scenario = strict({
 const buildSource = {
   saved: z.string().max(200).optional().describe("Build in PoB's Builds folder by name, or \"latest\"; reread when saved in PoB"),
   code: z.string().optional().describe("Path of Building export code"),
-  url: z.string().optional().describe("https link to pobb.in, pastebin.com or rentry.co"),
+  url: z.string().optional().describe("https link: pobb.in, maxroll, pob.codes, poe2db, pastebin, rentry"),
   file: z.string().optional().describe("Path to a .xml build or a text file holding a code"),
   xml: z.string().optional().describe("Raw PoB XML"),
   clipboard: z.boolean().optional().describe("The code the player copied"),
 };
+function playerBuilds() {
+  let root;
+  try { root = locatePob(savedSetting("pob_folder")).root; } catch {} // no PoB installed: Documents
+  return buildsDir(root);
+}
 // Builds saved in PoB's Builds folder (and its subfolders), most recent first
 function savedBuilds() {
-  const root = buildsDir(), out = [];
+  const root = playerBuilds(), out = [];
   const walk = (dir, depth) => {
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -212,7 +219,7 @@ function savedBuilds() {
 }
 function findSaved(name) {
   const all = savedBuilds();
-  if (!all.length) throw new Error(`No saved build in ${buildsDir()} (set POB_MCP_BUILDS_DIR if PoB saves elsewhere)`);
+  if (!all.length) throw new Error(`No saved build in ${playerBuilds()} (set POB_MCP_BUILDS_DIR if PoB saves elsewhere)`);
   if (name.toLowerCase() === "latest") return all[0];
   const n = name.toLowerCase().replace(/\\/g, "/").replace(/\.xml$/, "");
   const hit = all.find((b) => b.name.toLowerCase() === n) ?? all.find((b) => path.basename(b.name).toLowerCase() === n);
@@ -335,7 +342,7 @@ function pobAdvice(out) {
 
 tool("pob_load_build", {
   title: "Load a build",
-  description: "Loads a PoE2 build (clipboard, PoB code, pobb.in / pastebin / rentry link, file or XML) in place of the current one. Returns its summary.",
+  description: "Loads a PoE2 build (clipboard, PoB code, link, file or XML) in place of the current one. Returns its summary.",
   inputSchema: { ...buildSource, name: z.string().optional().describe("Name for this build in the conversation") },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 }, async (a) => {
@@ -441,6 +448,7 @@ tool("pob_apply", {
     gems: z.array(gemChange).max(20).optional(),
     config: configMap.optional().describe("Config to set (pob_config vars)"),
     tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree"),
+    convert_tree: z.literal(true).optional().describe("Take an old passive tree to the game's current one"),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async (a) => engine.call("apply", a));
@@ -560,7 +568,7 @@ tool("pob_meta", {
   description: "What top players of this class and skill run that this build lacks (supports, notables, uniques, gear affixes), each gain measured in PoB, and what only this build has. Without builds: the poe.ninja link to open. Fetches nothing from it.",
   inputSchema: {
     clipboard: z.boolean().optional().describe("First call: the link, and collects the PoB codes the player copies (tell them). Next call: compares"),
-    builds: z.array(z.string().max(200_000)).max(20).optional().describe("Or PoB codes or pobb.in/pastebin/rentry links the player gave"),
+    builds: z.array(z.string().max(200_000)).max(20).optional().describe("Or PoB codes or links the player gave"),
     snapshot: z.string().max(100_000).optional().describe("Or the page's statistics, copied as text"),
     league: z.string().max(60).optional().describe("Ask, never guess"),
     filters: z.string().max(120).optional().describe("Snapshot: set on the page, e.g. 'Gemling Legionnaire, Twister'"),
@@ -889,7 +897,7 @@ tool("pob_export", {
   }
   if (save_as) {
     const name = save_as.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/\.xml$/i, "").slice(0, 100);
-    const dir = buildsDir();
+    const dir = playerBuilds();
     if (!fs.existsSync(dir)) throw new Error(`PoB Builds folder not found: ${dir} (set POB_MCP_BUILDS_DIR)`);
     const file = path.join(dir, name + ".xml");
     if (fs.existsSync(file) && !overwrite) throw new Error(`${file} already exists; ask the user before overwriting.`);

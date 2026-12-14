@@ -173,7 +173,7 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 
 | Tool | What it does |
 |---|---|
-| `pob_load_build` | Load the PoB code you copied (`clipboard`), a PoB code, a pobb.in / pastebin / rentry link, a `.xml` file, raw XML, or a build saved in your PoB Builds folder (by name, or the last one saved). A saved build is read again when you save it in PoB; if you changed it here too, you are warned instead |
+| `pob_load_build` | Load the PoB code you copied (`clipboard`), a PoB code, a link (pobb.in, Maxroll, pob.codes, poe2db, pastebin, rentry), a `.xml` file, raw XML, or a build saved in your PoB Builds folder (by name, or the last one saved). A saved build is read again when you save it in PoB; if you changed it here too, you are warned instead |
 | `pob_new_build` | Start from a class, ascendancy and level |
 | `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, the enemy the numbers are computed against, the config options you changed, whether the skill can be cast nonstop on your mana, passive points used and available, the skills Full DPS adds up, and the assumptions to question (an enemy state no skill in the build causes, custom modifiers and what they are worth, an ailment effect typed in by hand against PoB's own value, the enemy distance left at PoB's default with the damage at 4 to 10 m, gems this PoB has no data for, jewels in sockets that are not allocated, item lines PoB cannot read) |
 | `pob_get_skills` / `pob_get_items` | Skill groups and gems (with their level after +level modifiers), equipped items |
@@ -212,7 +212,7 @@ Comparison tools never change your build. Changes happen only through `pob_apply
 ## Privacy and network
 
 PoB Verdict runs entirely on your PC. It makes only three kinds of network request:
-- it downloads the build links **you** give it (pobb.in, pastebin.com, rentry.co);
+- it downloads the build links **you** give it (pobb.in, maxroll.gg, pob.codes, poe2db.tw, pastebin.com, rentry.co);
 - it asks GitHub, at most once an hour, for the newest version of Path of Building and of PoB Verdict. It downloads PoB's files only for PoB's development version, or when your PoB is too new for PoB Verdict (each one checked against its git hash, kept in `%LOCALAPPDATA%\pob-verdict`). Your own PoB downloads its updates itself;
 - it downloads Node.js once from nodejs.org, checked against its published hash, when your PC has none that fits. It stays in `%USERPROFILE%\.pob-verdict`.
 

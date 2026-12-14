@@ -48,7 +48,7 @@
     }
   },
   "tools": [
-    { "name": "pob_load_build", "description": "Load a build from a PoB code, a pobb.in / pastebin / rentry link, a file or raw XML" },
+    { "name": "pob_load_build", "description": "Load a build from a PoB code, a link (pobb.in, Maxroll, pob.codes…), a file or raw XML" },
     { "name": "pob_new_build", "description": "Start an empty build from a class, ascendancy and level" },
     { "name": "pob_summary", "description": "Main skill, key stats, PoB's warnings, the config the numbers assume, item lines PoB cannot read, and assumptions to question" },
     { "name": "pob_get_skills", "description": "Skill groups and gems, with gem levels after +level modifiers" },
