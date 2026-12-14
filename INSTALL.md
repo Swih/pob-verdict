@@ -21,8 +21,9 @@ It takes about 15 seconds, up to 2 minutes on a slow line. It needs the network 
 | Line | What you do |
 |---|---|
 | `[OK]` | Nothing |
-| `[TO DO]` PoB is not on this PC | Give the player the link, in their language: PoB Verdict drives their own PoB and computes nothing without it. They install it themselves: started by you, its setup can end up in a folder only your app sees. Nothing to run again afterwards |
-| `[TO DO]` Update Path of Building | Tell the player theirs is old and numbers can be off, and offer to update it for them: it opens, updates and restarts by itself. Once they agree, run `$env:POB_VERDICT_UPDATE_POB = "yes"; irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 \| iex` |
+| `[TO DO]` Install Path of Building | Give the player the link, in their language: PoB Verdict drives their own PoB and computes nothing without it. They install it themselves: started by you, its setup can end up in a folder only your app sees. Nothing to run again afterwards |
+| `[TO DO]` Update Path of Building | Tell the player theirs is old and numbers can be off, and offer to update it for them: it opens, updates and restarts by itself. Once they agree, run `$env:POB_VERDICT_YES = "update"; irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 \| iex` |
+| `[TO DO]` An older PoB Verdict | Offer to remove it. Once they agree, run the command on that line |
 | `[TO DO]` anything else | Tell the player what the line says |
 | `[PROBLEM]` | Do what the line says, or have the player do what you cannot, then run the command again yourself: it repairs what is there. Still the same after that: write the report for the player (the whole output) and give them <https://github.com/Swih/pob-verdict/issues/new> to paste it |
 
@@ -38,7 +39,7 @@ They get the code in PoB with **Import/Export Build > Generate > Copy**, or from
 
 ## Update
 
-The same command updates PoB Verdict. It offers to update PoB when a newer one is out, and so do the tools in any conversation: the player can also ask "update my PoB" at any time.
+The same command updates PoB Verdict. The tools say when a newer PoB Verdict or a newer PoB is out: the player only has to agree, or to ask "update my PoB" at any time.
 
 ## Another MCP client
 

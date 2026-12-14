@@ -68,7 +68,7 @@ The assistant can then equip the winning combination and save it as a new build.
 
 - Windows 10 or 11
 - An MCP client: [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex), [Claude Desktop](https://claude.ai/download), or any other
-- [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest), installed (`PathOfBuildingCommunity-PoE2-Setup.exe`)
+- [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest): the installer below gets it for you when it is missing
 
 Nothing else: no Node.js, no Git, no administrator rights.
 
@@ -83,7 +83,7 @@ irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex
 It takes about 15 seconds. It adds PoB Verdict to Claude Code and to Codex, whichever you have, then starts it once to check that it works with your Path of Building:
 
 ```
-[OK] PoB Verdict 0.38.0 is in C:\Users\you\.pob-verdict\app-0.38.0
+[OK] PoB Verdict 0.39.0 is in C:\Users\you\.pob-verdict\app-0.39.0
 [OK] It runs, with Path of Building 0.26.0
 [OK] Added to Claude Code (the app's Code tab and the terminal)
 [OK] Added to Codex
@@ -92,11 +92,11 @@ Next: open a NEW conversation in Claude Code (Claude app: the Code tab) or Codex
   Here is my Path of Exile 2 build: <your PoB code or pobb.in link>. What should I upgrade first?
 ```
 
-When your Path of Building is out of date, it offers to update it: press Y. A line that starts with `[TO DO]` or `[PROBLEM]` says what you have to do, with the link. Then run the same command again.
+No Path of Building on this PC, or an old one? It offers to install or update it: press Y. A line that starts with `[TO DO]` or `[PROBLEM]` says what you have to do, with the link. Then run the same command again.
 
 ### Update or repair
 
-The same command. `pob_status` says when a newer PoB Verdict is out, and Path of Building is followed on its own. Open a **new** conversation afterwards.
+The same command. The AI tells you when a newer PoB Verdict or Path of Building is out, and offers to update it. Open a **new** conversation afterwards.
 
 ### Claude Desktop, for its chat
 

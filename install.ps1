@@ -3,7 +3,8 @@
 # Needs no Git, no Node.js and no administrator rights. It puts the newest release in %USERPROFILE%\.pob-verdict,
 # adds it to Claude Code and Codex when they are there (Claude Desktop shows its own install window), then starts it
 # the way those apps do. Every line says [OK], [TO DO] (for you) or [PROBLEM], with what to do.
-# POB_VERDICT_UPDATE_POB=yes: updates an old Path of Building without asking (for an AI whose player said yes).
+# It offers to install or update Path of Building, and to remove an older PoB Verdict added by hand. An AI, which cannot
+# press Y, passes what its player agreed to: POB_VERDICT_YES = "update", "older" or "update,older" ("install" for tests).
 # For tests: POB_VERDICT_BUNDLE (a .mcpb to install instead of the newest release), POB_VERDICT_HOME.
 function Install-PobVerdict {
   $ErrorActionPreference = "Stop"
@@ -53,8 +54,8 @@ function Install-PobVerdict {
   }
 
   # A player at the keyboard presses Y or N. An AI running this, or no answer in a minute: no
-  function Ask-Yes($question) {
-    if ($env:POB_VERDICT_UPDATE_POB) { return $env:POB_VERDICT_UPDATE_POB -match "^(1|y|yes)$" }
+  function Ask-Yes($what, $question) {
+    if ($env:POB_VERDICT_YES) { return ($env:POB_VERDICT_YES -split "[,\s]+") -contains $what }
     $yes = $false
     try {
       if ([Console]::IsInputRedirected) { return $false }
@@ -69,6 +70,30 @@ function Install-PobVerdict {
       Write-Host $(if ($yes) { "Y" } else { "N" })
     } catch {}
     return $yes
+  }
+
+  # Path of Building's own setup, from its releases on GitHub, checked against the hash GitHub gives. No administrator rights
+  function Install-Pob {
+    $setup = Join-Path $root "pob-setup.exe"
+    try {
+      $release = Invoke-RestMethod "https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest" -UseBasicParsing
+      $asset = $release.assets | Where-Object { $_.name -like "*-Setup.exe" } | Select-Object -First 1
+      Write-Host "     Downloading Path of Building $($release.tag_name.TrimStart('v')) ($([int]($asset.size / 1MB)) MB): a few minutes, leave this window open..."
+      (New-Object Net.WebClient).DownloadFile($asset.browser_download_url, $setup)
+      if ("sha256:$((Get-FileHash $setup -Algorithm SHA256).Hash)" -ne $asset.digest) { throw "the download is damaged" }
+      Write-Host "     Installing it..."
+      Start-Process $setup -ArgumentList "/S" -Wait
+      return $true
+    } catch { Write-Host "     That did not work: $($_.Exception.Message.Trim())"; return $false }
+    finally { Remove-Item $setup -Force -ErrorAction SilentlyContinue }
+  }
+
+  # A PoB Verdict added by hand, before this installer: two would run
+  function Remove-Older($name, $exe, $entry, [string[]]$arguments) {
+    if ($entry -notmatch "pob-verdict|pob-mcp|src[\\/]+(server|start)\.mjs") { return }
+    $older = "An older PoB Verdict, added by hand, is still in $name and would run twice."
+    if ((Ask-Yes "older" "$older Remove that one?") -and (Run $exe $arguments).ok) { Say "OK" "The older PoB Verdict is removed from $name" }
+    else { Say "TO DO" "$older To remove it: & `"$exe`" $($arguments -join ' ')" }
   }
 
   # Removes a folder whole, or leaves it whole: Windows refuses to rename one whose files are in use
@@ -125,8 +150,18 @@ function Install-PobVerdict {
     Start-Sleep 5
     $answer = Ask-Server
   }
+  $pobMissing = $answer -match "is not installed on this PC"
+  if ($pobMissing) {
+    Say "OK" "It runs"
+    Write-Host "     Path of Building (PoE2) is not on this PC, and PoB Verdict computes nothing without it."
+    Write-Host "     (A portable one somewhere else? Press N, then tell the AI its folder.)"
+    if ((Ask-Yes "install" "Download and install it now, from its official GitHub page?") -and (Install-Pob)) {
+      $answer = Ask-Server
+      $pobMissing = $answer -match "is not installed on this PC"
+    }
+    if ($pobMissing) { Say "TO DO" "Install Path of Building (PoE2): download it, run it, click Next until the end: $pobSetup" }
+  }
   $status = $null; try { $status = $answer | ConvertFrom-Json } catch {}
-  $pobMissing = $false
   $newest = if ($answer -match "is too old for PoB Verdict \(PoB (\S+) is out\)") { $Matches[1] } else { $status.pob_newest }
   if ($status.pob_version -or $newest) {
     Say "OK" "It runs$(if ($status.pob_version) { ", with Path of Building $($status.pob_version)" })"
@@ -134,7 +169,7 @@ function Install-PobVerdict {
     if ($newest) {
       $update = $null
       Write-Host "     Path of Building $newest is out: yours lacks the newest items, skills and corrections."
-      if (Ask-Yes "Update it now? Path of Building opens, updates and restarts by itself.") {
+      if (Ask-Yes "update" "Update it now? Path of Building opens, updates and restarts by itself.") {
         Write-Host "     Updating Path of Building..."
         try { $update = (Ask-Server "pob_update" | ConvertFrom-Json).player_pob } catch {}
       }
@@ -143,11 +178,7 @@ function Install-PobVerdict {
       elseif ($update.tell_player) { Say "TO DO" $update.tell_player }
       else { Say "TO DO" "Update Path of Building to ${newest}: say `"update my Path of Building`" in the new conversation, or open Path of Building and click Update Ready at the bottom left of its window." }
     }
-  } elseif ($answer -match "is not installed on this PC") {
-    $pobMissing = $true
-    Say "OK" "It runs"
-    Say "TO DO" "Path of Building (PoE2) is not on this PC, and PoB Verdict computes nothing without it. Download it, run it, click Next until the end: $pobSetup"
-  } else {
+  } elseif (-not $pobMissing) {
     Say "PROBLEM" "PoB Verdict does not run: $(if ($answer) { $answer } else { $script:why })"
     Write-Host "     To try again: $again"
     Write-Host "     Still the same? Copy all these lines into $site/issues/new"
@@ -167,7 +198,7 @@ function Install-PobVerdict {
     else { $failed = $true; Say "PROBLEM" "Claude Code refused the plugin: $(Last $r) In Claude Code, type: /plugin marketplace add $app   then: /plugin install pob-verdict@swih" }
     $settings = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { $env:USERPROFILE }
     $own = $null; try { $own = (Get-Content "$settings\.claude.json" -Raw -Encoding UTF8 | ConvertFrom-Json).mcpServers.pob } catch {}
-    if ($own) { Say "TO DO" "Claude Code also has a server named pob that was added by hand. So that it does not run twice: claude mcp remove pob --scope user" }
+    if ($r.ok) { Remove-Older "Claude Code" $claude "$($own.command) $($own.args)" @("mcp", "remove", "pob", "--scope", "user") }
   }
   if ($codex) {
     [void](Run $codex @("plugin", "marketplace", "remove", "swih")) # Codex keeps the first source of a name
@@ -175,6 +206,9 @@ function Install-PobVerdict {
     if ($r.ok) { $r = Run $codex @("plugin", "add", "pob-verdict@swih") }
     if ($r.ok) { $added += "Codex"; Say "OK" "Added to Codex" }
     else { $failed = $true; Say "PROBLEM" "Codex refused the plugin: $(Last $r) Update Codex, then run this again: $again" }
+    $settings = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { "$env:USERPROFILE\.codex" }
+    $own = ""; try { $own = [regex]::Match([IO.File]::ReadAllText("$settings\config.toml"), "(?ms)^\[mcp_servers\.pob\].*?(?=^\[|\z)").Value } catch {}
+    if ($r.ok) { Remove-Older "Codex" $codex $own @("mcp", "remove", "pob") }
   }
   if (-not $claude -and -not $codex) {
     $desktop = (Test-Path "$env:LOCALAPPDATA\AnthropicClaude") -or (Get-AppxPackage -Name "Claude" -ErrorAction SilentlyContinue)

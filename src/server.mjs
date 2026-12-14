@@ -18,7 +18,7 @@ import { Collector, clipboardBuild } from "./clipboard.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 import { CURRENT_LEAGUE, withTradeLinks } from "./trade.mjs";
 
-const VERSION = "0.38.0";
+const VERSION = "0.39.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -132,7 +132,7 @@ const tool = (name, config, fn) => server.registerTool(name, { ...config, inputS
     // Each build in the undo history keeps the file it was synced with: pob_undo goes back to that file
     engine.tag = { ...sync };
     const plain = out && typeof out === "object" && !Array.isArray(out);
-    return reply(shortenNote(name, plain ? { ...note, ...oldPobOnce(name, out), ...out } : out));
+    return reply(shortenNote(name, plain ? { ...note, ...oldPobOnce(name, out), ...newerServerOnce(out), ...out } : out));
   } catch (e) { return fail(e); }
 });
 const RO = { readOnlyHint: true, openWorldHint: false };
@@ -259,7 +259,15 @@ function oldPobOnce(name, out) {
 // A newer PoB Verdict, when there is one (looked up at most once an hour, never waited for long)
 async function newerServer() {
   const found = await latest("server").catch(() => null);
-  return found && compareVersions(found.version, VERSION) > 0 ? { pob_verdict_update: `PoB Verdict ${found.version} is out (this is ${VERSION}). How to update: https://github.com/Swih/pob-verdict#update` } : {};
+  return found && compareVersions(found.version, VERSION) > 0 ? { pob_verdict_update: `PoB Verdict ${found.version} is out (this is ${VERSION}). Tell the player and offer to update it for them: once they agree, run in PowerShell: irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex, then they open a new conversation. When you cannot run commands, they do: https://github.com/Swih/pob-verdict#update` } : {};
+}
+// Said once too, with the first result after it is known: no tool waits for GitHub
+let serverNews = null, newsAt = 0;
+function newerServerOnce(out) {
+  if (Date.now() - newsAt > 3600_000) { newsAt = Date.now(); newerServer().then((n) => { if (serverNews !== "told") serverNews = n; }); }
+  if (!serverNews?.pob_verdict_update) return {};
+  const n = serverNews; serverNews = "told";
+  return out.pob_verdict_update ? {} : n;
 }
 async function status() {
   const info = await engine.start();
@@ -971,4 +979,5 @@ process.on("SIGINT", leave);
 process.stdin.on("close", leave);
 await server.connect(new StdioServerTransport());
 engine.prepare();
+newerServerOnce({});
 log(`v${VERSION} ready on stdio`);
