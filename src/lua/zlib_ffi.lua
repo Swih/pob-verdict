@@ -1,12 +1,13 @@
 -- Real Inflate/Deflate for headless mode (the stubs in _SimpleGraphic.def.lua return "").
--- Uses LuaJIT FFI on the zlib1.dll that ships in PoB's runtime/ folder.
+-- Uses LuaJIT FFI on the zlib PoB ships: zlib1.dll, or z.dll alone in what PoB 0.25's setup installs.
 local ffi = require("ffi")
 ffi.cdef [[
 int compress2(uint8_t *dest, unsigned long *destLen, const uint8_t *source, unsigned long sourceLen, int level);
 unsigned long compressBound(unsigned long sourceLen);
 int uncompress(uint8_t *dest, unsigned long *destLen, const uint8_t *source, unsigned long sourceLen);
 ]]
-local z = ffi.load("zlib1")
+local found, z = pcall(ffi.load, "zlib1")
+if not found then z = ffi.load("z") end
 
 function Deflate(data)
 	local n = ffi.new("unsigned long[1]", z.compressBound(#data))

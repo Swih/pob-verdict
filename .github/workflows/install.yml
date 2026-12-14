@@ -66,6 +66,7 @@ jobs:
           Start-Process (Get-ChildItem "$env:RUNNER_TEMP\old\*.exe").FullName -ArgumentList "/S" -Wait
           # The player has not said yes: told, and nothing is opened
           Install
+          Expect $said "\[OK\] It runs, with Path of Building $($old.TrimStart('v'))"
           Expect $said "\[TO DO\] Update Path of Building to $($new.TrimStart('v'))"
           if (Get-Process "Path of Building*") { throw "Path of Building was opened without a yes" }
           $env:POB_VERDICT_UPDATE_POB = "yes"
@@ -74,7 +75,10 @@ jobs:
           $manifest = "$env:APPDATA\Path of Building Community (PoE2)\manifest.xml"
           for ($i = 0; $i -lt 60 -and (Get-Content $manifest -Raw) -notmatch "<Version[^>]*number=`"$($new.TrimStart('v'))`""; $i++) { Start-Sleep 5 }
           if ($i -eq 60) { throw "Path of Building did not update itself" }
+          # The next step starts from nothing, as a player who installs the newest one
           Stop-Process -Name "Path of Building*" -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
+          Remove-Item (Split-Path $manifest) -Recurse -Force
       - name: With Path of Building
         run: |
           . "$env:RUNNER_TEMP\player.ps1"
@@ -83,7 +87,7 @@ jobs:
           Start-Process $setup -ArgumentList "/S" -Wait
           Install
           Expect $said "\[OK\] It runs, with Path of Building \d"
-          if ($said -match "\[PROBLEM\]|\[TO DO\]") { throw "something is left to do" }
+          if ($said -match "\[PROBLEM\]|\[TO DO\]|does not work with") { throw "something is left to do" }
       - name: The apps see it
         run: |
           . "$env:RUNNER_TEMP\player.ps1"
