@@ -1,4 +1,4 @@
--- Bridge part 3 of 4. Gear: comparisons under constraints, gear score and trade links, uniques, affixes, anoints, runes, crafting.
+-- Bridge part 3 of 5. Gear: comparisons under constraints, gear score and trade links, uniques, affixes, anoints, runes, crafting.
 -- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
 -- Decide between gear options under the player's constraints, all evaluated with one combat config.
 -- Several items can be worn at once by pointing slots at temporary items, then restoring everything.
@@ -214,7 +214,7 @@ function M.compare_gear(a)
 			for _, e in ipairs(list or {}) do
 				local item = itemFrom(e)
 				local slot = itemSlot(item, e.slot)
-				out[#out + 1] = { label = e.label or item.name, item = item, slot = slot }
+				out[#out + 1] = { label = e.label or item.name, item = item, slot = slot, unread = unsupportedLines(item) }
 				-- An owned item with no slot given is tried in every gear slot it fits (a ring in Ring 1 and Ring 2)
 				if everySlot and not e.slot then
 					for _, s in ipairs(GEAR_SLOTS) do
@@ -232,6 +232,7 @@ function M.compare_gear(a)
 		for _, cand in ipairs(cands) do
 			local r = evaluate({ cand })
 			r.label, r.slot = cand.label, cand.slot
+			r.lines_not_counted = #cand.unread > 0 and cand.unread or nil
 			if not r.ok and #owned > 0 then
 				local best, tried = nil, {}
 				for _, o in ipairs(owned) do
@@ -294,6 +295,9 @@ function M.compare_gear(a)
 			if p.loses_passives then costs[#costs + 1] = "the old item's " .. table.concat(p.loses_passives, ", ") .. " (granted passive) is lost" end
 			if p.loses_skills then costs[#costs + 1] = "the old item's skill " .. table.concat(p.loses_skills, ", ") .. " is lost" end
 			if #costs > 0 then lines[#lines + 1] = "Costs: " .. table.concat(costs, "; ") .. "." end
+		end
+		for _, r in ipairs(rows) do
+			if r.lines_not_counted then lines[#lines + 1] = string.format("Not a full verdict for %s: PoB cannot read '%s', which counts for nothing here.", r.label, table.concat(r.lines_not_counted, "', '")) end
 		end
 		return {
 			objective = objective, base_value = num(b0), enemy = enemy, config = hasKeys(a.config) and a.config or nil, constraints = {
@@ -950,7 +954,7 @@ function M.gear_score(a)
 			end
 		end
 		return { objective = obj, enemy = enemyInfo(), verdict = table.concat(lines, " "), crit_only_warning = Crit.warning(ctx.critWhy), results = rows, skipped = #skipped > 0 and skipped or nil,
-			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build: the % of " .. obj .. " lost without it, as pob_worth measures; ehp_worth_pct the same for EHP. Affixes are measured one at a time: two that give the same resistance are not independent (dropping both can uncap it), so test a set of changes together in pob_what_if. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (a realistic target): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). trade_search: a link for the player to open: same base, a weighted sum of the affixes this build values (weight per point = % of " .. obj .. (obj ~= "TotalEHP" and " plus % of EHP" or "") .. " the affix gives) at least this item's, keeping the affixes requirements need, utility affixes (not_measured) and the resistances the build would lose under its caps (runes left out: the player sockets new ones). unrecognised lines are not in it. Give it as a link; never fetch it. pob_trade_search makes the search for any base, weighted line by line. Nothing was changed." }
+			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build: the % of " .. obj .. " lost without it, as pob_worth measures; ehp_worth_pct the same for EHP. Affixes are measured one at a time: two that give the same resistance are not independent (dropping both can uncap it), so test a set of changes together in pob_what_if. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (still every affix at its best tier: a rare and expensive item, not what a normal purchase gives): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). trade_search: a link for the player to open: same base, a weighted sum of the affixes this build values (weight per point = % of " .. obj .. (obj ~= "TotalEHP" and " plus % of EHP" or "") .. " the affix gives) at least this item's, keeping the affixes requirements need, utility affixes (not_measured) and the resistances the build would lose under its caps (runes left out: the player sockets new ones). unrecognised lines are not in it. Give it as a link; never fetch it. pob_trade_search makes the search for any base, weighted line by line. Nothing was changed." }
 	end)
 end
 
@@ -1327,8 +1331,9 @@ function M.rank_mods(a)
 	end)
 end
 
--- What one orb does to an item: every modifier it can add (or, for a Chaos Orb, remove and add), its chance from
--- PoB's mod weights (game data, one weight per tier), and what each result is worth to the build, computed in PoB.
+-- What one orb does to an item: every modifier it can add (or, for a Chaos Orb, remove and add), and what each result
+-- is worth to the build, computed in PoB. PoB's data says if a modifier can roll on a base (its weight is 1 or 0), not
+-- how often: the results are counted, no chance is given.
 local ORB_RARITY = { exalted = "RARE", chaos = "RARE", regal = "MAGIC", augment = "MAGIC", transmute = "NORMAL" }
 local function withRarity(raw, rarity, baseName)
 	local lines = {}
@@ -1367,25 +1372,21 @@ function M.orb_value(a)
 	local fracturedSig = {}
 	for _, e in ipairs(cur.explicitModLines or {}) do if e.fractured then fracturedSig[modSig(e.line)] = true end end
 	local function addable(used, keys)
-		local groups, total, order = {}, 0, {}
+		local groups, order = {}, {}
 		for id, mod in pairs(blank.affixes or {}) do
 			if (mod.type == "Prefix" or mod.type == "Suffix") and (not a.only_add or mod.type:lower() == a.only_add) and used[mod.type] < limit
 				and (mod.level or 0) <= ilvl and (mod.level or 0) >= minLevel and not keys[mod.type .. ":" .. tostring(mod.group)] then
-				local w = blank:GetModSpawnWeight(mod)
-				if w > 0 then
+				if blank:GetModSpawnWeight(mod) > 0 then
 					local k = mod.type .. ":" .. tostring(mod.group)
 					local g = groups[k]
-					if not g then g = { key = k, type = mod.type, tiers = {}, w = 0 }; groups[k] = g; order[#order + 1] = g end
-					g.tiers[#g.tiers + 1] = { id = id, mod = mod, w = w }
-					g.w = g.w + w
-					total = total + w
+					if not g then g = { key = k, type = mod.type, tiers = {} }; groups[k] = g; order[#order + 1] = g end
+					g.tiers[#g.tiers + 1] = { id = id, mod = mod }
 				end
 			end
 		end
 		for _, g in ipairs(order) do table.sort(g.tiers, function(x, y) return (x.mod.level or 0) > (y.mod.level or 0) end) end
-		-- Most likely first, so a time budget covers the most chance
-		table.sort(order, function(x, y) if x.w ~= y.w then return x.w > y.w end return x.key < y.key end)
-		return order, total
+		table.sort(order, function(x, y) return x.key < y.key end)
+		return order
 	end
 	local roll = a.roll or 0.5
 	return withTemp(gearConfig(a), nil, function()
@@ -1410,12 +1411,10 @@ function M.orb_value(a)
 		local unmeasured, evaluated = 0, 0
 		-- Every tier of every group that can be added to raw; the top and bottom tiers are computed, the tiers between
 		-- are placed by their value (most stats count in proportion to their number)
-		local function adds(raw, used, keys, pFrom)
-			local order, total = addable(used, keys)
+		local function adds(raw, used, keys)
 			local rows = {}
-			for _, g in ipairs(order) do
-				local pg = pFrom * g.w / total
-				if os.clock() - t0 > budget then unmeasured = unmeasured + pg
+			for _, g in ipairs(addable(used, keys)) do
+				if os.clock() - t0 > budget then unmeasured = unmeasured + #g.tiers
 				else
 					local top, bot = g.tiers[1], g.tiers[#g.tiers]
 					local function eval(t)
@@ -1427,26 +1426,24 @@ function M.orb_value(a)
 					end
 					local et = eval(top)
 					local eb = #g.tiers > 1 and eval(bot) or et
-					if not et or not eb then unmeasured = unmeasured + pg
+					if not et or not eb then unmeasured = unmeasured + #g.tiers
 					else
-						local sumGain, sumEhp, usefulP, lossP, breakP = 0, 0, 0, 0, 0
+						local usefulN, lossN, breakN = 0, 0, 0
 						for _, t in ipairs(g.tiers) do
 							local m = lineNums(modLines(t.mod, roll)[1] or "")[1] or 0
 							local f = (et.mag ~= eb.mag) and (m - eb.mag) / (et.mag - eb.mag) or 1
 							local gain = eb.gain + (et.gain - eb.gain) * f
 							local eg = eb.ehp + (et.ehp - eb.ehp) * f
-							local p = pFrom * t.w / total
-							sumGain, sumEhp = sumGain + p * gain, sumEhp + p * eg
-							if gain >= useful or eg >= useful then usefulP = usefulP + p end
-							if gain < -0.01 or eg < -0.01 then lossP = lossP + p end
-							if (t == top and et.breaks) or (t == bot and eb.breaks) or (t ~= top and t ~= bot and et.breaks and eb.breaks) then breakP = breakP + p end
+							if gain >= useful or eg >= useful then usefulN = usefulN + 1 end
+							if gain < -0.01 or eg < -0.01 then lossN = lossN + 1 end
+							if (t == top and et.breaks) or (t == bot and eb.breaks) or (t ~= top and t ~= bot and et.breaks and eb.breaks) then breakN = breakN + 1 end
 						end
-						rows[#rows + 1] = { key = g.key, type = g.type, best_tier = et.text, tiers = #g.tiers, p = pg, gainSum = sumGain, ehpSum = sumEhp, best_ehp = et.ehp,
-							best_gain = et.gain, worst_gain = eb.gain, usefulP = usefulP, lossP = lossP, breakP = breakP, breaks = et.breaks or eb.breaks, changes = deltas(baseOut, et.out), crit_only = et.crit }
+						rows[#rows + 1] = { key = g.key, type = g.type, best_tier = et.text, tiers = #g.tiers, best_ehp = et.ehp, worst_ehp = eb.ehp,
+							best_gain = et.gain, worst_gain = eb.gain, usefulN = usefulN, lossN = lossN, breakN = breakN, breaks = et.breaks or eb.breaks, changes = deltas(baseOut, et.out), crit_only = et.crit }
 					end
 				end
 			end
-			return rows, total
+			return rows
 		end
 		local all, removals = {}, nil
 		local function keysOf(affs, without)
@@ -1478,59 +1475,50 @@ function M.orb_value(a)
 				used[x.kind] = used[x.kind] - 1
 				local rawR = withoutAffix(raw0, dec, x)
 				local okR, outR = pcall(calc, rawR)
-				local rows = adds(rawR, used, keysOf(dec.affixes, x), 1 / #cands)
-				local exp, expE = 0, 0
-				for _, r in ipairs(rows) do exp, expE = exp + r.gainSum, expE + r.ehpSum; all[#all + 1] = r; r.removes = x.text end
-				removals[#removals + 1] = { removes = x.text, chance_pct = num(100 / #cands), removal_alone_pct = okR and num(pct(outR)) or nil,
-					removal_alone_ehp_pct = okR and num(ehp(outR)) or nil, removal_breaks = okR and breaks(outR) or nil,
-					expected_gain_pct = num(exp * #cands), expected_ehp_gain_pct = num(expE * #cands) }
+				local n, good = 0, 0
+				for _, r in ipairs(adds(rawR, used, keysOf(dec.affixes, x))) do n, good = n + r.tiers, good + r.usefulN; all[#all + 1] = r; r.removes = x.text end
+				removals[#removals + 1] = { removes = x.text, removal_alone_pct = okR and num(pct(outR)) or nil,
+					removal_alone_ehp_pct = okR and num(ehp(outR)) or nil, removal_breaks = okR and breaks(outR) or nil, results = n, useful_results = good }
 			end
-			table.sort(removals, function(x, y) return (x.expected_gain_pct or 0) > (y.expected_gain_pct or 0) end)
+			table.sort(removals, function(x, y) return (x.removal_alone_pct or 0) > (y.removal_alone_pct or 0) end)
 		else
 			local why = #unknownAffs > 0 and (" (counting " .. #unknownAffs .. " line" .. (#unknownAffs > 1 and "s" or "") .. " outside this base's pool: " .. table.concat(dec.unknown, "; ") .. ")") or ""
 			if slotsUsed.Prefix >= limit and slotsUsed.Suffix >= limit then error("The item has no free prefix or suffix" .. why .. ": an orb cannot add a modifier (a Chaos Orb swaps one)", 0) end
 			if a.only_add and slotsUsed[a.only_add == "prefix" and "Prefix" or "Suffix"] >= limit then error("The item has no free " .. a.only_add .. why, 0) end
-			all = adds(rawAfter, slotsUsed, keysOf(dec.affixes), 1)
+			all = adds(rawAfter, slotsUsed, keysOf(dec.affixes))
 		end
-		local expected, expectedE, usefulP, lossP, breakP = 0, 0, 0, 0, 0
-		for _, r in ipairs(all) do expected, expectedE = expected + r.gainSum, expectedE + r.ehpSum; usefulP = usefulP + r.usefulP; lossP = lossP + r.lossP; breakP = breakP + r.breakP end
-		local measured = 1 - unmeasured
+		local nAll, nUseful, nLoss, nBreak = 0, 0, 0, 0
+		for _, r in ipairs(all) do nAll, nUseful, nLoss, nBreak = nAll + r.tiers, nUseful + r.usefulN, nLoss + r.lossN, nBreak + r.breakN end
 		if #all == 0 then
 			local nAff = 0
 			for _ in pairs(blank.affixes or {}) do nAff = nAff + 1 end
 			error(string.format("No modifier PoB knows can be added to this item at item level %d%s (it has %d prefixes and %d suffixes of %d; %d modifiers in this base's pool)",
 				ilvl, minLevel > 0 and (" and modifier level " .. minLevel .. "+") or "", slotsUsed.Prefix, slotsUsed.Suffix, limit, nAff), 0)
 		end
-		-- Outcomes: by group (and removal, for a Chaos Orb), the best first; then the most likely
+		-- Outcomes: by group (and removal, for a Chaos Orb), the best first
 		local function row(r)
-			return { mod = r.best_tier, type = r.type, tiers = r.tiers, removes = r.removes, chance_pct = num(r.p * 100),
-				best_tier_gain_pct = num(r.best_gain), lowest_tier_gain_pct = r.tiers > 1 and num(r.worst_gain) or nil, best_tier_ehp_pct = num(r.best_ehp),
+			return { mod = r.best_tier, type = r.type, tiers = r.tiers, removes = r.removes, best_tier_gain_pct = num(r.best_gain), lowest_tier_gain_pct = r.tiers > 1 and num(r.worst_gain) or nil,
+				best_tier_ehp_pct = num(r.best_ehp), lowest_tier_ehp_pct = r.tiers > 1 and num(r.worst_ehp) or nil,
 				breaks = r.breaks, changes = r.changes, crit_only = r.crit_only }
 		end
 		-- The objective first, then EHP (a defensive result under a damage objective)
 		table.sort(all, function(x, y)
 			if math.abs(x.best_gain - y.best_gain) > 1e-9 then return x.best_gain > y.best_gain end
 			if math.abs(x.best_ehp - y.best_ehp) > 1e-9 then return x.best_ehp > y.best_ehp end
-			return x.p > y.p
+			return x.key < y.key
 		end)
 		local best = {}
 		for i = 1, math.min(a.limit or 10, #all) do best[i] = row(all[i]) end
-		local likely = {}
-		local byP = {}
-		for i, r in ipairs(all) do byP[i] = r end
-		table.sort(byP, function(x, y) return x.p > y.p end)
-		for i = 1, math.min(5, #byP) do likely[i] = { mod = byP[i].best_tier, removes = byP[i].removes, chance_pct = num(byP[i].p * 100), best_tier_gain_pct = num(byP[i].best_gain), best_tier_ehp_pct = num(byP[i].best_ehp) } end
 		return {
 			slot = a.slot, item = tostring(cur.title or cur.name), orb = orb, rarity_after = after, item_level = ilvl, min_mod_level = minLevel > 0 and minLevel or nil,
 			only_add = a.only_add, only_remove = a.only_remove, objective = ctx.objective, roll = roll,
-			expected_gain_pct = num(expected / math.max(1e-9, measured)), expected_ehp_gain_pct = num(expectedE / math.max(1e-9, measured)), chance_useful_pct = num(usefulP / math.max(1e-9, measured) * 100), useful_pct = useful,
-			chance_loss_pct = lossP > 0 and num(lossP / measured * 100) or nil, chance_breaks_constraint_pct = breakP > 0 and num(breakP / measured * 100) or nil,
-			best_outcomes = best, most_likely = likely, removals = removals, crit_only_warning = Crit.warning(ctx.critWhy),
-			unmeasured_chance_pct = unmeasured > 0 and num(unmeasured * 100) or nil, results_computed = evaluated,
+			results = { possible = nAll, useful = nUseful, losing = nLoss, breaking_a_constraint = nBreak }, useful_pct = useful,
+			best_outcomes = best, removals = removals, crit_only_warning = Crit.warning(ctx.critWhy),
+			unmeasured_results = unmeasured > 0 and unmeasured or nil, results_computed = evaluated,
 			unrecognised_lines = #(dec.unknown or {}) > 0 and dec.unknown or nil,
-			note = "Chances come from PoB's modifier weights for this base (game data): each tier has its own weight, and a modifier group already on the item cannot roll again" ..
+			note = "What can come out, not how often: PoB's data says which modifiers roll on this base, not their chances, and in the game the high tiers are the rare ones. Never turn 'results' into a chance. One result is one tier of one modifier; a modifier group already on the item cannot roll again" ..
 				(minLevel > 0 and "; tiers below min_mod_level are left out" or "") .. ". Gains are for the objective, at the roll given (default average): the best and lowest tiers of each group are computed in PoB, the tiers between are placed by their value. " ..
-				"expected_gain_pct averages every result by its chance (a Chaos Orb can lose: chance_loss_pct, and removals lists what each removal costs). chance_useful_pct: results worth at least useful_pct in the objective or in EHP (*_ehp_pct). " ..
+				"useful: worth at least useful_pct in the objective or in EHP (*_ehp_pct). losing: worse than the item as it is (a Chaos Orb removes a modifier first: removals says what each one costs). Judge the orb on the lowest tiers and on what it can lose, not on the best outcome. " ..
 				"Not modelled: essences, omens other than prefix/suffix only (only_add, only_remove), desecrated and fractured crafting. unrecognised_lines may take affix slots the counts here do not see. No prices.",
 		}
 	end)

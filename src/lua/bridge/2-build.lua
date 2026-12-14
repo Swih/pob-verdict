@@ -1,16 +1,5 @@
--- Bridge part 2 of 4. The build: summary, skills, items, tree search, what-if, apply, node suggestions.
+-- Bridge part 2 of 5. The build: summary, skills, items, tree search, what-if, apply, node suggestions.
 -- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
--- Item lines PoB cannot read (red in PoB's item tooltip): no number counts them
-local MOD_LINE_LISTS = { "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines" }
-local function unsupportedLines(item)
-	local out = {}
-	for _, k in ipairs(MOD_LINE_LISTS) do
-		for _, ml in ipairs(item[k] or {}) do
-			if ml.extra and (not ml.variantList or not item.variant or ml.variantList[item.variant]) then out[#out + 1] = strip(ml.line) end
-		end
-	end
-	return out
-end
 -- Equipped items with their slot name (gear slots, then jewels in allocated sockets)
 local function equippedItems()
 	local out, seen = {}, {}
@@ -36,6 +25,8 @@ function M.summary()
 	for _, w in pairs(build.controls.warnings.lines or {}) do warnings[#warnings + 1] = strip(w) end
 	local config, enemy = changedConfig(), enemyInfo()
 	local checks = assumptionChecks(o, enemy) or {}
+	local old = oldTree()
+	if old then table.insert(checks, 1, old) end
 	-- New skills whose flags PoB does not have yet, filled in by this bridge (1-core)
 	local filled = filledInBuild()
 	if #filled > 0 then
@@ -844,7 +835,7 @@ suggestNodes = function(a)
 					string.format("%d ascendancy points are free (Labyrinth / Trials: the player must have earned them).", pb.ascendancy_available - pb.ascendancy_used)) }
 	end
 	return {
-		metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out, ascendancy = ascInfo,
+		old_tree = oldTree(), metric = metric, base = num(b0), enemy = enemyInfo(), gems = a.gems, candidates = #cands, evaluated = evaluated, results = out, ascendancy = ascInfo,
 		crit_only_warning = Crit.shown(critCtx, out, ascOut),
 		note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
 			(a.include_ascendancy and "Ascendancy nodes use their own points: they are ranked apart in 'ascendancy'. " or "") ..

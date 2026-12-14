@@ -1,46 +1,34 @@
 # Install PoB Verdict (steps for an AI agent)
 
-You are installing PoB Verdict for a Path of Exile 2 player: an MCP server that runs Path of Building (PoB) on their PC, and the `min-max` skill that says how to use it. Run the commands yourself, then report in one or two sentences. Nothing here needs an account, a cookie or a game file.
+You are installing PoB Verdict for a Path of Exile 2 player: an MCP server that runs Path of Building (PoB) on their PC, and the `min-max` skill that says how to use it. One command does it all. Nothing here needs an account, a cookie, a game file or administrator rights.
 
-## 1. Check
+## 1. Run the installer
 
-- Windows 10 or 11. PoB's engine does not run elsewhere: on another system, say so and stop.
-- `node --version` prints v20 or later, and `git --version` works. If one is missing, ask the player before you install it: `winget install OpenJS.NodeJS.LTS`, `winget install Git.Git`. A new terminal is needed afterwards.
-- **Path of Building (PoE2) is installed.** PoB Verdict drives the player's own PoB and computes nothing without it. The version is in `%APPDATA%\Path of Building Community (PoE2)\manifest.xml` (`<Version number="…">`).
-  - Missing: tell the player to download `PathOfBuildingCommunity-PoE2-Setup.exe` from <https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest> and install it. You can go on with step 2 meanwhile.
-  - Older than that release: say so. Many players have an old one without knowing it, and then new items and skills are missing. `pob_update` updates it once PoB Verdict runs, or the player opens PoB and clicks **Update Ready** at the bottom left.
-
-## 2. Install
-
-**Claude Code**
+Windows 10 or 11 only (PoB's engine does not run elsewhere: on another system, say so and stop). In PowerShell:
 
 ```powershell
-claude plugin marketplace add Swih/pob-verdict
-claude plugin install pob-verdict@swih
+irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex
 ```
 
-**Codex**
+It takes about 15 seconds, up to 2 minutes on a slow line. It needs the network and writes to the player's home folder: if your sandbox blocks that, ask for the approval. You can [read it](https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1) first. It:
 
-```powershell
-codex plugin marketplace add Swih/pob-verdict
-codex plugin add pob-verdict@swih
-```
+- puts the newest release in `%USERPROFILE%\.pob-verdict`, and Node.js with it when the PC has none that fits (from nodejs.org, only in that folder). No Git needed;
+- starts the server once, the way the player's app will, and looks for their PoB;
+- adds the plugin to Claude Code and to Codex, whichever are there. With only Claude Desktop, it opens its install window.
 
-**Any other MCP client**: clone the repository into a folder the player keeps, then register a stdio server named `pob` that runs `node <folder>\src\start.mjs`, with a start timeout of 120 seconds if the client has one. If the client reads skills, copy `skills/min-max` to its skills folder.
+## 2. Act on what it prints
 
-```powershell
-git clone https://github.com/Swih/pob-verdict
-```
+| Line | What you do |
+|---|---|
+| `[OK]` | Nothing |
+| `[TO DO]` | Tell the player, in their language, with the link it gives. The usual one is PoB itself, missing or old: PoB Verdict drives the player's own PoB and computes nothing without it. Leave PoB's setup to the player: started by you, it can end up in a folder only your app sees |
+| `[PROBLEM]` | Do what the line says, then run the command again: it repairs what is there. Still the same after that: give the player the whole output and <https://github.com/Swih/pob-verdict/issues/new> |
 
-If a server named `pob` was added by hand before, remove that entry so it does not run twice: `claude mcp remove pob --scope user` or `codex mcp remove pob`.
+Do not replace the installer with your own steps when it fails: its message says what is wrong.
 
-## 3. Check that it runs
+## 3. Hand over
 
-`claude mcp list` or `codex mcp list` shows `pob`. The first start installs the npm packages and takes about 10 seconds: if the first check says it failed, run it again.
-
-## 4. Hand over
-
-The tools appear in a **new conversation** (in Claude Code's terminal, `/reload-plugins` is enough). When PoB is missing or old, say that first. Then tell the player to open a new conversation and say, for example:
+The tools appear in a **new conversation**, not in this one. Tell the player to open one and to say, for example:
 
 > Here is my build: `<PoB code or pobb.in link>`. What should I upgrade first? Then compare me with the best players of my class.
 
@@ -48,12 +36,8 @@ They get the code in PoB with **Import/Export Build > Generate > Copy**, or from
 
 ## Update
 
-PoB updates itself, and PoB Verdict follows it: ask "is my PoB up to date?" at any time. For a new version of PoB Verdict:
+The same command updates PoB Verdict. PoB updates itself: the player can ask "is my PoB up to date?" at any time.
 
-| | |
-|---|---|
-| Claude Code | `claude plugin marketplace update swih`, then `claude plugin update pob-verdict@swih` |
-| Codex | `codex plugin marketplace upgrade swih`, then `codex plugin add pob-verdict@swih` |
-| Clone | `git pull`, then `npm install` |
+## Another MCP client
 
-Then open a new conversation.
+Run the same command, then add a stdio server named `pob` to the client: command `cmd`, arguments `/d`, `/c`, `call`, `%USERPROFILE%\.pob-verdict\launch.cmd` (write the player's real path), with a start timeout of 60 seconds if the client has one. If it reads skills, copy `skills\min-max` from the `app-…` folder in `%USERPROFILE%\.pob-verdict`.

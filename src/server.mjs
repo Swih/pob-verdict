@@ -18,7 +18,7 @@ import { Collector, clipboardBuild } from "./clipboard.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 import { CURRENT_LEAGUE, withTradeLinks } from "./trade.mjs";
 
-const VERSION = "0.37.0";
+const VERSION = "0.38.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
@@ -121,7 +121,10 @@ async function syncBefore(name) {
   sync.mtimeMs = st.mtimeMs;
   return { synced: `Read ${path.basename(sync.file)} again: it was saved in Path of Building at ${when}. The results below use that version.` };
 }
-const tool = (name, config, fn) => server.registerTool(name, config, async (args) => {
+// A misspelled argument dropped in silence would give a confident answer to another question ("no effect"): refuse it
+const strict = (shape) => z.strictObject(shape, { error: (e) => e.code === "unrecognized_keys"
+  ? `unknown ${e.keys.map((k) => `'${k}'`).join(", ")}, so nothing was computed. It takes: ${Object.keys(shape).join(", ") || "nothing"}` : undefined });
+const tool = (name, config, fn) => server.registerTool(name, { ...config, inputSchema: strict(config.inputSchema ?? {}) }, async (args) => {
   try {
     const note = await syncBefore(name);
     const out = await fn(args ?? {});
@@ -133,19 +136,20 @@ const tool = (name, config, fn) => server.registerTool(name, config, async (args
 });
 const RO = { readOnlyHint: true, openWorldHint: false };
 
-const equipItem = z.object({
+const itemFields = {
   item_text: z.string().max(10_000).optional().describe("Ctrl+C text"),
   unique: z.string().max(100).optional().describe("Or a unique's name"),
   slot: z.string().optional().describe("Default: its own"),
-});
+};
+const equipItem = strict(itemFields);
 // A list of items; a single item is accepted too (one schema instead of two in the definitions)
 const equipList = z.preprocess((v) => (v && typeof v === "object" && !Array.isArray(v) ? [v] : v), z.array(equipItem).max(10));
-const gearOption = equipItem.extend({ label: z.string().optional() });
+const gearOption = strict({ ...itemFields, label: z.string().optional() });
 const configMap = z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))
   .describe("PoB config by var (pob_config), e.g. {\"enemyIsBoss\": \"Pinnacle\"}; \"default\" resets one");
 // Elsewhere than pob_config set: a short pointer
 const configOpt = configMap.optional().describe("As in pob_config");
-const gemChange = z.object({
+const gemChange = strict({
   group: z.number().int().min(1).describe("Skill group"),
   replace: z.string().optional().describe("Gem to swap for 'with'"),
   with: z.string().optional(),
@@ -159,7 +163,7 @@ const gemChange = z.object({
 const switchAttributes = z.record(z.string(), z.enum(["str", "dex", "int"])).describe("Allocated attribute nodes to switch, free: {\"46554\": \"str\"}");
 const enemy = z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional();
 const objective = z.string().optional().describe("PoB output to raise (default: DPS)");
-const constraints = z.object({
+const constraints = strict({
   res_cap: z.boolean().optional(),
   chaos_cap: z.boolean().optional(),
   keep_spirit: z.boolean().optional(),
@@ -167,7 +171,7 @@ const constraints = z.object({
   min: z.record(z.string(), z.number()).optional().describe("PoB outputs, e.g. {\"Life\": 3000}"),
 }).optional().describe("Default: elemental resistances capped, Spirit and requirements met");
 const weaponSet = z.number().int().min(1).max(2).optional().describe("Weapon set for these passives");
-const scenario = z.object({
+const scenario = strict({
   label: z.string().optional(),
   allocate: z.array(z.number().int()).optional().describe("Node ids to add, with their paths (passive_points: the total cost)"),
   weapon_set: weaponSet,
@@ -252,7 +256,7 @@ async function status() {
   const info = await engine.start();
   const st = await engine.call("status");
   return {
-    server: VERSION, pob_version: info.version, pob_source: pobSource(info), channel: getChannel(), pob_dir: info.root, layout: info.layout, engine_start_ms: info.startMs,
+    server: VERSION, pob_version: info.version, ...(info.newer_release ? { pob_newest: info.newer_release } : {}), pob_source: pobSource(info), channel: getChannel(), pob_dir: info.root, layout: info.layout, engine_start_ms: info.startMs,
     headless_files: info.shim, compatibility: info.compat, ...st, ...(info.note ? { pob_note: info.note } : {}), ...(oldPob(info) ? { pob_advice: oldPob(info) } : {}), ...await newerServer(),
     ...(info.compat?.compatible === false ? { warning: info.newer_release ? "This Path of Building is too old for PoB Verdict: results may fail. Update it (pob_update)." : "This Path of Building version changed internals this server relies on: results may fail. Update pob-verdict." } : {}),
   };
@@ -657,7 +661,7 @@ tool("pob_rank_mods", {
 
 tool("pob_orb_value", {
   title: "What an orb does to an item",
-  description: "Every modifier an Exalted, Chaos, Regal, Augmentation or Transmutation orb can give the item, its chance from PoB's mod weights and its value in PoB: expected gain, chance of a useful result or a loss. No prices.",
+  description: "Every modifier an Exalted, Chaos, Regal, Augmentation or Transmutation orb can give the item, with its value in PoB, and how many of the possible results help or hurt the build. No chances (PoB does not know them) and no prices.",
   inputSchema: {
     slot: z.string(),
     orb: z.enum(["exalted", "chaos", "regal", "augment", "transmute"]),
@@ -710,11 +714,11 @@ tool("pob_trade_search", {
     base: z.string().optional(),
     league: z.string().max(60).optional().describe("As on the trade site; remembered"),
     min_sum: z.number().min(0).max(1000).optional(),
-    require: z.array(z.object({ line: z.string().max(120), min: z.number().optional() })).max(6).optional().describe("e.g. {line: 'maximum life', min: 100}"),
+    require: z.array(strict({ line: z.string().max(120), min: z.number().optional() })).max(6).optional().describe("e.g. {line: 'maximum life', min: 100}"),
     ignore: z.array(z.string().min(3).max(80)).max(6).optional().describe("Lines of no use to the player, e.g. 'attack speed' when they fire one shot and wait"),
     keep: z.boolean().optional().describe("Require the resistances, attributes, Spirit and movement speed the current item brings (default true)"),
     ehp_weight: z.number().min(0).max(5).optional().describe("What 1% EHP counts against 1% of the objective (default 0)"),
-    budget: z.object({ max: z.number().positive(), currency: z.enum(["exalted", "divine", "chaos"]) }).optional(),
+    budget: strict({ max: z.number().positive(), currency: z.enum(["exalted", "divine", "chaos"]) }).optional(),
     in_person: z.boolean().optional().describe("Also listings without instant buyout"),
     item_level: z.number().int().min(1).max(100).optional(),
     limit: z.number().int().min(1).max(30).optional(),
@@ -769,10 +773,28 @@ tool("pob_optimize_tree", {
   }
   // A repair with no points given would search nothing
   if (a.repair && a.remove_points == null && a.extra_points == null && !a.allocate?.length) a = { ...a, remove_points: 10 };
-  if (a.method !== "exact" && !a.repair) return engine.call("optimize_tree", a, { timeoutMs: Math.max(120, (a.time_budget_s ?? 60) + 60) * 1000 });
+  if (a.method !== "exact" && !a.repair) return withSafePlan(a, await engine.call("optimize_tree", a, { timeoutMs: Math.max(120, (a.time_budget_s ?? 60) + 60) * 1000 }));
   if (a.include_ascendancy) throw new Error("method exact plans the main tree only: drop include_ascendancy, or use method greedy");
-  return exactTree(engine, a, { timeoutMs: 240_000 });
+  const plan = await exactTree(engine, a, { timeoutMs: 240_000 });
+  return a.repair ? plan : withSafePlan(a, plan);
 });
+// A plan whose gain is mostly gone once the enemy is not Shocked, Ignited… as the config says: search again without
+// those states, and give the plan that pays either way next to it
+async function withSafePlan({ method, ...a }, plan) {
+  const off = plan.without_enemy_conditions;
+  if (!(plan.gain_pct > 1) || !(off?.gain_pct < plan.gain_pct / 2)) return plan;
+  const states = off.conditions.join(", ");
+  const safe = await engine.call("optimize_tree", { ...a, config: { ...a.config, ...Object.fromEntries(off.conditions.map((c) => ["conditionEnemy" + c, false])) }, time_budget_s: Math.max(10, (a.time_budget_s ?? 60) / 2) }, { timeoutMs: 180_000 });
+  if (!(safe.gain_pct > Math.max(0, off.gain_pct) + 0.5) || safe.no_new_violations === false) return plan;
+  // What it gives under the config as it is
+  const test = await engine.call("what_if", { scenarios: [{ tree_plan: safe.plan_id, equip: a.equip, gems: a.gems }], config: a.config, full_dps: plan.objective === "FullDPS" ? true : undefined }, { timeoutMs: 60_000 });
+  const asIs = test.results?.[0]?.changes?.[plan.objective]?.pct;
+  return {
+    advice: `This plan (${plan.plan_id}) is worth ${plan.gain_pct}% only while the enemy is ${states}, and ${off.gain_pct}% otherwise. safe_plan (${safe.plan_id}) gives ${safe.gain_pct}% without that${asIs != null ? ` and ${asIs}% with it` : ""}: propose it first, unless the player is sure they keep the enemy ${states} in every fight.`,
+    safe_plan: { plan_id: safe.plan_id, gain_pct_without_enemy_conditions: safe.gain_pct, gain_pct_with_this_config: asIs, net_removed: safe.net_removed, net_added: safe.net_added, remove: safe.remove, add: safe.add, changes_without_enemy_conditions: safe.changes, depends_on_config: safe.depends_on_config },
+    ...plan,
+  };
+}
 
 tool("pob_undo", {
   title: "Undo the last change",

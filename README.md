@@ -29,7 +29,7 @@ The best weapon on paper broke a resistance cap, and a ring already in the stash
 
 **What to buy, and the link to find it.** *"What should I buy next? Give me the trade links."*
 
-<p align="center"><img src="docs/trade.svg" width="100%" alt="What a good rare adds to the test build, slot by slot: wand 203% more DPS, amulet 92%, focus 58%, ring 19%, jewel 6%. The search gives a ring with +1 to Level of all Spell Skills, 35% increased Spell Damage and 28% increased Fire Damage a weighted sum of 22.1. Path of Building measures 23.0% more DPS."></p>
+<p align="center"><img src="docs/trade.svg" width="100%" alt="What a good rare adds to the test build, slot by slot: wand 124% more DPS, focus 55%, amulet 50%, ring 17%, jewel 6%. The search gives a ring with +1 to Level of all Spell Skills, 35% increased Spell Damage and 28% increased Fire Damage a weighted sum of 22.1. Path of Building measures 23.0% more DPS."></p>
 
 For any slot (rings, bows, armour, jewels, Time-Lost jewels…), you get a link to the trade site with a weighted search made for your build. Each line counts for what one point of it gives you in Path of Building, so the **Sum** shown on a listing is about its gain in %. The answer says what your current item counts for, so you know the sum to beat, and the search already asks for the resistances and attributes you would lose. On a weapon, whose lines multiply each other, the sum only sorts the listings: paste the item you like and Path of Building gives the exact gain. You open the link: PoB Verdict never contacts the trade site.
 
@@ -68,74 +68,61 @@ The assistant can then equip the winning combination and save it as a new build.
 
 - Windows 10 or 11
 - An MCP client: [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex), [Claude Desktop](https://claude.ai/download), or any other
-- [Node.js](https://nodejs.org) 20 or later, except for the Claude Desktop extension, which uses the Node.js built into Claude Desktop
 - [Path of Building Community (PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest), installed (`PathOfBuildingCommunity-PoE2-Setup.exe`)
+
+Nothing else: no Node.js, no Git, no administrator rights.
 
 ## Install
 
-The prompt at the top does it all. By hand:
-
-### Claude Code: plugin with the `min-max` skill
+The prompt at the top does it all. Or do it yourself: open PowerShell (Start menu, type `powershell`), paste this line and press Enter.
 
 ```powershell
-claude plugin marketplace add Swih/pob-verdict
-claude plugin install pob-verdict@swih
+irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex
 ```
 
-### Codex: plugin with the `min-max` skill
+It takes about 15 seconds. It adds PoB Verdict to Claude Code and to Codex, whichever you have, then starts it once to check that it works with your Path of Building:
 
-```powershell
-codex plugin marketplace add Swih/pob-verdict
-codex plugin add pob-verdict@swih
+```
+[OK] PoB Verdict 0.38.0 is in C:\Users\you\.pob-verdict\app-0.38.0
+[OK] It runs, with Path of Building 0.26.0
+[OK] Added to Claude Code (the app's Code tab and the terminal)
+[OK] Added to Codex
+
+Next: open a NEW conversation in Claude Code or Codex and say:
+  Here is my Path of Exile 2 build: <your PoB code or pobb.in link>. What should I upgrade first?
 ```
 
-Both install the MCP server and the skill; the first start fetches the npm packages (about 10 seconds). If you added the server by hand before, remove that entry (`claude mcp remove pob --scope user`, `codex mcp remove pob`) so it does not run twice.
+A line that starts with `[TO DO]` or `[PROBLEM]` says what you have to do, with the link. Then run the same command again.
 
-### Claude Desktop: one-click extension
+### Update or repair
 
-1. Download **`pob-verdict-<version>.mcpb`** from the [latest release](https://github.com/Swih/pob-verdict/releases/latest).
+The same command. `pob_status` says when a newer PoB Verdict is out, and Path of Building is followed on its own. Open a **new** conversation afterwards.
+
+### Claude Desktop, for its chat
+
+The command above covers the **Code** tab. For the chat:
+
+1. Download **`pob-verdict.mcpb`** from the [latest release](https://github.com/Swih/pob-verdict/releases/latest).
 2. Double-click it, or drag it onto Claude Desktop's **Settings > Extensions** page, then select **Install**.
-3. Open a new conversation and paste a PoB code or a pobb.in link.
+3. Open a new conversation and paste a PoB code or a pobb.in link. The first answer can take a minute: the engine's Node.js is downloaded, only once.
 
-Nothing else to install: no Node.js, no git. To update, install the newer `.mcpb` the same way.
+### Another MCP client
 
-### Other MCP clients, or from a clone
-
-In PowerShell, in the folder where you want to keep it:
-
-```powershell
-git clone https://github.com/Swih/pob-verdict
-cd pob-verdict
-npm install
-```
-
-(No git? Download the ZIP from the green **Code** button, extract it, and run `npm install` inside.)
-
-Then point your client to `node <folder>\src\start.mjs` (stdio). For example, Claude Code without the plugin (you get the tools, not the skill):
-
-```powershell
-claude mcp add --scope user pob -- node "$PWD\src\start.mjs"
-```
-
-or Claude Desktop without the extension, in `%APPDATA%\Claude\claude_desktop_config.json`, then restart it:
+Run the command above, then add a stdio server to your client. Here for a client with a JSON config, with your own user name:
 
 ```json
 {
   "mcpServers": {
-    "pob": { "command": "node", "args": ["C:\\path\\to\\pob-verdict\\src\\start.mjs"] }
+    "pob": { "command": "cmd", "args": ["/d", "/c", "call", "C:\\Users\\you\\.pob-verdict\\launch.cmd"] }
   }
 }
 ```
 
-Open a **new** conversation after installing. The first call starts the engine in about 2 seconds. Path of Building itself is followed on its own.
+With Git, the usual plugin commands work too: `claude plugin marketplace add Swih/pob-verdict` then `claude plugin install pob-verdict@swih`, or `codex plugin marketplace add Swih/pob-verdict` then `codex plugin add pob-verdict@swih`. To run a clone, see [Development](#development).
 
-### Update
+### Uninstall
 
-- Claude Code: `claude plugin marketplace update swih`, then `claude plugin update pob-verdict@swih`
-- Codex: `codex plugin marketplace upgrade swih`, then `codex plugin add pob-verdict@swih`
-- Clone: `git pull`, then `npm install`
-
-Then open a new conversation. `pob_status` says when a newer PoB Verdict is out.
+`claude plugin uninstall pob-verdict@swih`, `codex plugin remove pob-verdict@swih`, then delete the folder `%USERPROFILE%\.pob-verdict`.
 
 PoB Verdict is also listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) (`io.github.Swih/pob-verdict`) and on [Glama](https://glama.ai/mcp/servers/Swih/pob-verdict).
 
@@ -166,11 +153,11 @@ PoB Verdict is also listed in the official [MCP Registry](https://registry.model
 - *"Here is what poe.ninja shows for my class in this league (pasted): what do I lack, and is any of it worth it for my build?"*
 - *"Respec 12 points, exact search this time."* The exact method solves the tree as an integer program and checks the result in PoB against the step-by-step search.
 - *"My cold resistance is uncapped: what is the cheapest respec that fixes it?"* `repair: true` meets every broken constraint at the least cost; what the passives within reach cannot give is left to gear, and the rest is still repaired.
-- *"Is an Exalted Orb on these gloves worth it? And a Chaos Orb on my boots?"* Every outcome with its chance from PoB's mod weights and its value for the build.
+- *"Is an Exalted Orb on these gloves worth it? And a Chaos Orb on my boots?"* Every modifier that can come out, what it gives your build, and what you can lose.
 - *"Here are three builds of players I like (pobb.in links): what do they run that I don't?"*
 - *"I'm starting this build from level 1: in what order do I take the passives, and when do the gems and uniques come in?"*
 - *"Load my build 'Deadeye boss' from PoB."* Edit it in Path of Building, save, and the next answer uses the saved version.
-- *"How long does freeze last on bosses in PoE2? What is the armour formula?"* Answered from PoB's game data, not from PoE1 memory.
+- *"How long does freeze last in PoE2? What is the armour formula?"* Answered from PoB's game data, not from PoE1 memory.
 - *"Equip the winner and save the build as 'boss variant'."* It then shows up in Path of Building's build list.
 
 </details>
@@ -197,17 +184,17 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 | `pob_suggest_gems` | Rank every support gem that fits a skill, added or in place of one, each one computed in PoB, what each support already there is worth, and the best pair when one of them is worth nothing |
 | `pob_explain` | Why a number is what it is: PoB's own formula for any output (DPS, average hit, crit, life, resistances, EHP…) or modifier (penetration…), every modifier behind it with its source (passive, item, gem, config), and for DPS the enemy side (resistance, penetration, shock); under your current config or a corrected one |
 | `pob_suggest_nodes` | Best passive points per point for any stat, each one computed in PoB: what the node adds by itself, and what is left of the gain without the enemy states of your config. Ascendancy nodes are ranked apart, with the points left |
-| `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP; a defensive respec keeps as much damage (Full DPS when the build uses it) as it can, or within a limit you set; keystones stay unless you allow it. Returns a plan to test with `pob_what_if` or apply with `pob_apply tree_plan`, with the gold the refund costs. `allocate` fits nodes you want (a jewel socket) by freeing what they cost. `method: "exact"` also solves the tree as an integer program (HiGHS) on the values PoB measures, checks it in PoB, keeps the better of the two plans and says what that proves (`guarantee`: solver finished or stopped at its time limit). `repair: true` fixes what is broken now (an uncapped resistance, an attribute requirement, Spirit, a minimum) at the least cost; the stats the passives within reach cannot give are named and left as they are, and the others are still repaired. New attribute nodes take the attribute the requirements lack most |
+| `pob_optimize_tree` | Respec: frees the points worth least and spends them (plus new points) where they are worth most, step by step on the real tree, keeping your constraints and, by default, your life, energy shield and EHP; a defensive respec keeps as much damage (Full DPS when the build uses it) as it can, or within a limit you set; keystones stay unless you allow it. Returns a plan to test with `pob_what_if` or apply with `pob_apply tree_plan`, with the gold the refund costs. When most of the gain needs an enemy state of your config (Shocked…), a second plan that pays without it comes with it. `allocate` fits nodes you want (a jewel socket) by freeing what they cost. `method: "exact"` also solves the tree as an integer program (HiGHS) on the values PoB measures, checks it in PoB, keeps the better of the two plans and says what that proves (`guarantee`: solver finished or stopped at its time limit). `repair: true` fixes what is broken now (an uncapped resistance, an attribute requirement, Spirit, a minimum) at the least cost; the stats the passives within reach cannot give are named and left as they are, and the others are still repaired. New attribute nodes take the attribute the requirements lack most |
 | `pob_find_items` | Search PoB's uniques and base types by name, mod text, slot or level; base types by kind (Evasion/Energy Shield…), highest level first |
 | `pob_rank_uniques` | Try every unique that fits a slot and rank them for your build, under your constraints. A weapon slot keeps your weapon type |
 | `pob_gear_score` | Rate each equipped rare out of 100 (every affix against the best tier of its group), say what each affix is worth to your build, and measure a better copy of the item: the surest upgrades, since nothing else in the build changes. Each slot comes with a trade search link for that better copy, weighted by what each affix is worth to you and keeping your resistance caps; you open it yourself |
-| `pob_trade_search` | A trade site link for any slot, jewels and Time-Lost jewels included: a weighted search where the sum is the item's gain in % for your build, with the sum to beat, the best sum possible, the ideal item, what the new item must bring (resistances, attributes, Spirit, movement speed), your budget, your own minimums and the lines you have no use for. Without a slot, every slot is ranked by what a good rare would give. Test items check the sum against PoB. You open the link yourself |
+| `pob_trade_search` | A trade site link for any slot, jewels and Time-Lost jewels included: a weighted search where the sum is the item's gain in % for your build, with the sum to beat, the best sum possible, the ideal item, what the new item must bring (resistances, attributes, Spirit, movement speed), your budget, your own minimums and the lines you have no use for. Without a slot, every slot is ranked by what a good rare would give (four right affixes of common tiers, not a perfect item). Test items check the sum against PoB. You open the link yourself |
 | `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it. Also every notable an amulet can be anointed with, and every rune or soul core for a socket |
 | `pob_jewel_sockets` | Try a jewel (pasted, or one you already have in a socket) in every socket of the tree: the allocated ones first, the others with the points they cost. Radius jewels are computed with the passives in their radius |
 | `pob_worth` | What each piece of the build is worth: every item, jewel, skill group, support, notable, keystone and config option you changed, taken out alone and measured in DPS and EHP. Also the pieces the objective is better without, and those PoB counts nothing for |
 | `pob_weapon_sets` | PoE2 weapon set passives: each set computed apart (stats, the skills it enables, what each of its passives is worth), and a plan for the free points of each set. `pob_apply` and `pob_what_if` take a `weapon_set` to allocate on one set |
 | `pob_meta` | Compare your build with the best players of your class and skill: it gives the poe.ninja link to open, collects the PoB codes you copy there, and returns one line per player, what they share that you lack (supports on your main skill, notables, keystones, uniques, anoints, gear affixes), each one measured in PoB for your build, and what only you have. Also takes builds you give (codes or links), or the page's statistics copied as text. PoB Verdict never fetches poe.ninja |
-| `pob_orb_value` | What an Exalted, Chaos, Regal, Augmentation or Transmutation orb does to an item: every modifier it can add (or remove), its chance from PoB's mod weights, and what it is worth to your build in damage and EHP; the expected gain, the chance of a useful result and of a loss. Omens that pick prefix, suffix or the lowest modifier, and Greater/Perfect orbs' minimum level. No prices |
+| `pob_orb_value` | What an Exalted, Chaos, Regal, Augmentation or Transmutation orb does to an item: every modifier it can add (or remove), what it is worth to your build in damage and EHP, and how many of the results help or hurt. No chances: PoB knows what can roll on a base, not how often. Omens that pick prefix, suffix or the lowest modifier, and Greater/Perfect orbs' minimum level. No prices |
 | `pob_leveling` | Leveling plan: the order to take the build's passives in from the class start, always connected, best value per point first, with the character level each point comes at (quest points included); the ascendancy by trial; gems and uniques by required level; the quest rewards |
 | `pob_mechanics` | PoE2 rules as this PoB computes them, from its game data: resistance, block, evasion and deflection caps, the armour formula, energy shield recharge, crit bonus, ailment damage and durations, stun, enemy values, the resistance penalty by act, quest rewards, respec gold; `query` keeps only the facts and constants that name its words |
 | `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade, with a trade search link for a copy at least as good; a lower tier by its id gives the minimum of a trade search |
@@ -224,9 +211,10 @@ Comparison tools never change your build. Changes happen only through `pob_apply
 
 ## Privacy and network
 
-PoB Verdict runs entirely on your PC. It makes only two kinds of network request:
+PoB Verdict runs entirely on your PC. It makes only three kinds of network request:
 - it downloads the build links **you** give it (pobb.in, pastebin.com, rentry.co);
-- it asks GitHub, at most every 6 hours, for the newest version of Path of Building and of PoB Verdict. It downloads PoB's files only for PoB's development version, or when your PoB is too new for PoB Verdict (each one checked against its git hash, kept in `%LOCALAPPDATA%\pob-verdict`). Your own PoB downloads its updates itself.
+- it asks GitHub, at most every 6 hours, for the newest version of Path of Building and of PoB Verdict. It downloads PoB's files only for PoB's development version, or when your PoB is too new for PoB Verdict (each one checked against its git hash, kept in `%LOCALAPPDATA%\pob-verdict`). Your own PoB downloads its updates itself;
+- it downloads Node.js once from nodejs.org, checked against its published hash, when your PC has none that fits. It stays in `%USERPROFILE%\.pob-verdict`.
 
 The clipboard is read only when you ask for it: once for `pob_load_build clipboard`, or for 15 minutes at most while `pob_meta clipboard` collects the builds you copy. Only texts that decode as a PoE2 PoB code are kept, in memory; anything else is ignored at once.
 
@@ -280,12 +268,12 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 - `pob_leveling` ranks passives with the final gear, gems and level: it gives an order, not the damage you will have while leveling. Weapon set passives are left out.
 - `pob_suggest_gems` assumes a free support socket when adding, and does not know which gems you own.
 - Uniques are tested with average rolls of their current version. `pob_rank_mods` adds one affix at a time to the item; `pob_craft_item` respects tiers, item level and the 3+3 limit, but not every special crafting rule.
-- No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs. The trade links default to the Standard league; give your league's name for another one.
+- No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs. The trade links are for the current challenge league until you name yours; it is then remembered.
 - Anoints are ranked from PoB's tree data: the 1.0 tree in PoB 0.25.0 has no anoint data yet, so `pob_rank_mods kind: "anoints"` says so until PoB adds it.
 - Charms: PoB counts an active charm as always on; in game it lasts a few seconds after its trigger. `pob_summary` says what each one adds. Bloodlines are not in PoB's data yet, so nothing can compute them.
 - Sites that export builds can lose skills, supports or weapons their PoB does not know yet. `pob_summary` and `pob_meta` say when a main skill is missing: add it back before reading the DPS.
 - With a snapshot, `pob_meta` reads percentages per element, not combinations, and poe.ninja's "All skills" counts gems anywhere on the character, not in the main skill's group.
-- `pob_orb_value` models the plain orbs and the omens named above, from PoB's mod weights: not essences, desecration, fractured crafting or other omens. Middle tiers are interpolated between the lowest and the best one measured.
+- `pob_orb_value` models the plain orbs and the omens named above: not essences, desecration, fractured crafting or other omens. Middle tiers are interpolated between the lowest and the best one measured.
 - An item text is tested exactly as written. Unlike a paste in PoB, it does not take the anoint or runes of the item it replaces.
 - DPS depends on PoB's config (enemy, charges, buffs, custom modifiers). `pob_config changed_only` shows what the build assumes; every comparison tool accepts a `config` to test under the same conditions.
 
@@ -298,18 +286,19 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 - **Compatibility warning in `pob_status`**: a new PoB version changed something PoB Verdict uses. [Update PoB Verdict](#update).
 - **An unknown gem, or a skill with far too little damage after a game patch**: ask for `pob_update` with channel `dev`.
 - **Numbers differ from my PoB window**: `pob_status` says which PoB was used. Open your PoB and let it update.
-- **Tools don't appear**: open a new conversation, and check that `claude mcp list` or `codex mcp list` shows `pob`.
+- **Anything wrong with the install**: run [the install command](#install) again. It repairs what is there, starts PoB Verdict, and says what is missing.
+- **Tools don't appear**: open a new conversation. Still nothing: run the install command again, and read its lines.
 
 ## How it works
 
 <details>
 <summary><b>Under the hood</b></summary>
 
-PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude Code, Codex, Claude Desktop, or any other MCP client, Path of Building (PoE2): 31 tools to read a build, explain any number, say what each piece is worth, rate your gear, compare items, rank uniques, affixes, anoints, runes, jewel sockets and support gems, value an orb on an item, plan weapon set passives, respec or repair the tree, plan the leveling, compare with the best players of your class, and quote PoE2's rules from PoB's game data. A build saved in Path of Building is read again each time you save it. In Claude Code and Codex it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
+PoB Verdict is a local [MCP](https://modelcontextprotocol.io) server. It gives Claude Code, Codex, Claude Desktop, or any other MCP client, Path of Building (PoE2): 32 tools to read a build, explain any number, say what each piece is worth, rate your gear, compare items, rank uniques, affixes, anoints, runes, jewel sockets and support gems, value an orb on an item, plan weapon set passives, respec or repair the tree, plan the leveling, compare with the best players of your class, and quote PoE2's rules from PoB's game data. A build saved in Path of Building is read again each time you save it. In Claude Code and Codex it also brings a `min-max` skill: read the build and its assumptions first, agree on the goal and constraints, try the cheapest levers first, verify the final combination in one simulation.
 
 - `src/server.mjs` is the MCP server (stdio). It starts `src/engine-worker.mjs` in a separate process.
-- `src/start.mjs`, the plugins' entry point, installs the npm packages on the first start. `src/pob-source.mjs` chooses the PoB to run and keeps the copies.
-- The worker loads PoB's own `lua51.dll` (LuaJIT) through [koffi](https://koffi.dev), runs PoB's `HeadlessWrapper.lua`, then the bridge (`src/lua/bridge/`, four files run as one chunk).
+- `install.ps1` installs the release and checks it. `src/launch.cmd`, the plugins' entry point, finds a Node.js or gets one (`src/launch.ps1`, which also answers the client with the reason when nothing can start), then runs `src/start.mjs`, which installs the npm packages when they are missing (a plugin taken from git). `src/pob-source.mjs` chooses the PoB to run and keeps the copies.
+- The worker loads PoB's own `lua51.dll` (LuaJIT) through [koffi](https://koffi.dev), runs PoB's `HeadlessWrapper.lua`, then the bridge (`src/lua/bridge/`, five files run as one chunk).
 - PoB's console output never reaches the MCP channel. A crash or a hang only restarts the worker, which reloads the current build.
 - Comparisons use PoB's own calculator, the one behind its item and passive tooltips. `pob_explain` reads the breakdowns of PoB's Calcs tab.
 - The exact respec measures each passive's value in PoB, solves the tree as a connected-tree integer program with [HiGHS](https://highs.dev) (WebAssembly, `src/tree-ilp.mjs`), then checks the plan in PoB, which drops any passive it cannot connect.

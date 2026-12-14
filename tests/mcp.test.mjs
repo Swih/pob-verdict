@@ -51,10 +51,10 @@ test("lists the curated tools and the audit prompt", async () => {
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_trade_search", "pob_undo", "pob_update", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
-  // Definitions go with every request: keep them lean
+  // Definitions go with every request: keep them lean (1,400 characters of them are the additionalProperties: false that stop a misspelled argument)
   const defs = JSON.stringify(tools);
   assert.ok(!defs.includes("9007199254740991") && !defs.includes("$schema"), "no SDK filler in the tool definitions");
-  assert.ok(defs.length < 35_500, `tool definitions grew to ${defs.length} characters`);
+  assert.ok(defs.length < 37_000, `tool definitions grew to ${defs.length} characters`);
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(), ["audit_build", "decide_gear"]);
 });
@@ -985,20 +985,22 @@ test("repair: a minimum missed at the start is met by the plan, checked in PoB",
   assert.deepEqual((await call("pob_summary")).key_stats, before, "planning leaves the build as it was");
 });
 
-test("orb value: chances from PoB's mod weights, each result measured, the build untouched", async () => {
+test("orb value: each possible result measured, no chance invented, the build untouched", async () => {
   await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "orbs" });
   const before = (await call("pob_summary")).key_stats;
   const ring = "Rarity: RARE\nTest Loop\nIron Ring\nItem Level: 80\n+60 to maximum Life\n+30% to Fire Resistance";
   const ex = await call("pob_orb_value", { slot: "Ring 1", orb: "exalted", item: ring, limit: 40 });
-  assert.ok(ex.results_computed > 5 && !ex.unmeasured_chance_pct, JSON.stringify(ex).slice(0, 300));
-  const total = ex.best_outcomes.reduce((t, o) => t + o.chance_pct, 0);
-  assert.ok(total > 0 && total <= 100.01, String(total));
+  assert.ok(ex.results_computed > 5 && !ex.unmeasured_results, JSON.stringify(ex).slice(0, 300));
+  // PoB only says what can roll (weight 1 or 0): results are counted, and nothing reads like a chance
+  assert.ok(ex.results.possible >= ex.best_outcomes.reduce((t, o) => t + o.tiers, 0) && ex.best_outcomes.length > 10, JSON.stringify(ex.results));
+  assert.ok(ex.results.useful > 0 && ex.results.useful < ex.results.possible && ex.results.losing === 0, JSON.stringify(ex.results));
+  assert.doesNotMatch(JSON.stringify(ex), /chance_|expected_/);
   assert.ok(ex.best_outcomes.every((o, i, l) => i === 0 || o.best_tier_gain_pct <= l[i - 1].best_tier_gain_pct + 1e-9));
   assert.ok(ex.best_outcomes.every((o) => !/maximum Life|Fire Resistance/.test(o.mod) || o.type), "a group already on the item does not roll again");
-  assert.ok(ex.chance_useful_pct >= 0 && ex.chance_useful_pct <= 100);
   const ch = await call("pob_orb_value", { slot: "Ring 1", orb: "chaos", item: ring });
   assert.equal(ch.removals.length, 2);
-  assert.ok(ch.removals.every((r) => Math.abs(r.chance_pct - 50) < 0.01));
+  assert.equal(ch.removals.reduce((t, r) => t + r.results, 0), ch.results.possible);
+  assert.ok(ch.results.losing > 0, "a Chaos Orb can make the item worse");
   assert.ok(ch.removals.some((r) => r.removal_alone_ehp_pct < 0), "losing the life affix costs EHP");
   assert.match((await call("pob_orb_value", { slot: "Ring 1", orb: "transmute", item: ring })).error ?? "", /needs a normal item/);
   // A line outside the base's pool (a newer or desecrated affix) still takes a slot: 5 known + 1 such line is full
@@ -1130,6 +1132,46 @@ test("item lines PoB cannot read are reported", async () => {
   const back = await call("pob_undo");
   assert.equal(back.undone, "new_build");
   assert.notEqual(back.summary.name, "unread", "undoing new_build brings the previous build back");
+});
+
+test("a comparison says which item lines PoB cannot read", async () => {
+  const odd = "Rarity: RARE\nOdd Ring\nRuby Ring\n+30 to maximum Life\nYour Fireballs explode twice", plain = "Rarity: RARE\nPlain Ring\nRuby Ring\n+30 to maximum Life";
+  const c = await call("pob_compare_gear", { candidates: [{ label: "odd", item_text: odd }, { label: "plain", item_text: plain }] });
+  assert.match(c.verdict, /Not a full verdict for odd: PoB cannot read 'Your Fireballs explode twice'/);
+  assert.deepEqual(c.results.map((r) => r.lines_not_counted), [["Your Fireballs explode twice"], undefined]);
+  const w = await call("pob_what_if", { scenarios: [{ equip: { item_text: odd, slot: "Ring 1" } }] });
+  assert.match(w.unread_lines.lines[0], /Odd Ring.*'Your Fireballs explode twice'/);
+  assert.equal((await call("pob_what_if", { scenarios: [{ equip: { item_text: plain, slot: "Ring 1" } }] })).unread_lines, undefined, "the next call starts clean");
+});
+
+test("an argument that does not exist is refused, not dropped", async () => {
+  assert.match((await call("pob_what_if", { scenarios: [{ gear: { item_text: "x" } }] })).error, /unknown 'gear', so nothing was computed\. It takes: label, .*equip/);
+  assert.match((await call("pob_what_if", { scenarios: [{ equip: { text: "x" } }] })).error, /unknown 'text'/);
+  assert.match((await call("pob_compare_gear", { candidates: [{ unique: "Dream Fragments" }], enemi: "Boss" })).error, /unknown 'enemi'/);
+  assert.match((await call("pob_summary", { full: true })).error, /unknown 'full'/);
+});
+
+test("a build on an older passive tree: said first, and in a tree plan", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "old tree" });
+  const s = await call("pob_summary");
+  assert.match(s.checks[0], /passive tree of game version 0\.5; the game is on \d+\.\d+.*Convert to/);
+  assert.match((await call("pob_suggest_nodes", { limit: 1 })).old_tree, /game version 0\.5/);
+  await call("pob_new_build", { class: "Sorceress", level: 90 });
+  assert.ok(!(await call("pob_summary")).checks?.some((c) => /passive tree of game version/.test(c)), "a new build is on the newest tree");
+  await call("pob_undo");
+});
+
+test("a tree plan that only pays while the enemy is Shocked comes with one that pays anyway", async () => {
+  // The fixture's config says Shocked; nothing in the build shocks
+  const r = await call("pob_optimize_tree", { extra_points: 5 });
+  assert.ok(r.without_enemy_conditions.gain_pct < r.gain_pct / 2, JSON.stringify(r.without_enemy_conditions));
+  assert.match(r.advice, /only while the enemy is Shocked/);
+  assert.ok(r.safe_plan.gain_pct_without_enemy_conditions > r.without_enemy_conditions.gain_pct + 0.5);
+  // Both figures are PoB's, for the plan as it can be applied
+  const w = await call("pob_what_if", { scenarios: [{ tree_plan: r.safe_plan.plan_id }], config: { conditionEnemyShocked: false } });
+  assert.ok(Math.abs(w.results[0].changes.CombinedDPS.pct - r.safe_plan.gain_pct_without_enemy_conditions) < 0.02, JSON.stringify(w.results[0].changes.CombinedDPS));
+  const sure = await call("pob_optimize_tree", { extra_points: 5, config: { conditionEnemyShocked: false } });
+  assert.ok(sure.safe_plan === undefined && sure.advice === undefined);
 });
 
 test("bad inputs are refused cleanly", async () => {

@@ -92,6 +92,15 @@ do
 		return newItem(table.concat(lines, "\n"), "RARE"):BuildRaw()
 	end
 
+	-- The tier of an affix on a rare one can find and pay: the best one an item of three quarters of the level can have
+	-- (61 for 82). The tiers above need the highest item levels, and four of them on one item is a near-perfect item.
+	local function commonTier(item, mod, ilvl)
+		local best
+		for _, m in pairs(item.affixes or {}) do
+			if m.type == mod.type and m.group == mod.group and (m.level or 0) <= ilvl * 0.75 and (not best or (m.level or 0) > (best.level or 0)) and item:GetModSpawnWeight(m) > 0 then best = m end
+		end
+		return best
+	end
 	-- The affixes of the base (best tier of each group) and the trade stats they carry. Two affixes can carry the same
 	-- stat (a hybrid and a pure one): the site adds them up, so a stat has one weight, measured on its highest line.
 	-- Wands, staves and sceptres of one kind do not share the same affixes (a Withered Wand has no fire spell line): the
@@ -101,16 +110,16 @@ do
 		local groups = affixTiers(blank, ilvl)
 		if not oneBase and not martial(blank) and categoryOf(blank):find("^weapon") then
 			local byGroup, merged = {}, {}
-			local function add(list) for _, g in ipairs(list) do
+			local function add(list, item) for _, g in ipairs(list) do
 				local k = g.mod.type .. ":" .. tostring(g.mod.group)
-				if not byGroup[k] or (g.mod.level or 0) > (byGroup[k].mod.level or 0) then byGroup[k] = g end
+				if not byGroup[k] or (g.mod.level or 0) > (byGroup[k].mod.level or 0) then g.item = item; byGroup[k] = g end
 			end end
-			add(groups)
+			add(groups, blank)
 			for key, b in pairs(data.itemBases) do
 				local name = b.name or key
 				if b.type == blank.type and b.subType == blank.base.subType and not b.hidden and not NOT_IN_GAME[name] then
 					local ok, item = pcall(baseItem, name)
-					if ok then add(affixTiers(item, ilvl)) end
+					if ok then add(affixTiers(item, ilvl), item) end
 				end
 			end
 			for _, g in pairs(byGroup) do merged[#merged + 1] = g end
@@ -119,7 +128,7 @@ do
 		end
 		for _, g in ipairs(groups) do if leftOut(table.concat(g.mod, " ")) then out[#out + 1] = shown(table.concat(g.mod, " / "))
 		elseif ignored(table.concat(g.mod, " "), ignore) then unwanted[#unwanted + 1] = shown(table.concat(g.mod, " / ")) else
-			local aff = { id = g.id, kind = g.mod.type, mod = g.mod, stats = {} }
+			local aff = { id = g.id, kind = g.mod.type, mod = g.mod, common = commonTier(g.item or blank, g.mod, ilvl), stats = {} }
 			for hash, texts in pairs(type(g.mod.tradeHashes) == "table" and g.mod.tradeHashes or {}) do
 				local line = type(texts) == "table" and texts[1]
 				local id = "explicit.stat_" .. tostring(hash)
@@ -518,10 +527,28 @@ do
 			end end
 			return w.worth(w.calc(newItem(raw))) - w.w0 - target
 		end
-		-- A good rare a player can find: two thirds of its affixes are the right ones, at average rolls
-		local typicalGain, perfectGain = measured(0.5, math.floor((w.room.Prefix + w.room.Suffix) * 2 / 3 + 0.5)), measured(1, 99)
-		-- Default minimum: a clear step above the current item, within what exists
-		local min = a.min_sum or math.max(beat + 0.5, perfect * (w.blank.type == "Jewel" and 0.6 or 0.5))
+		-- A good rare a player can find: two thirds of its affixes are the right ones, of common tiers, at average rolls
+		local function goodRare()
+			local raw, sum, left = w.raw0, 0, math.floor((w.room.Prefix + w.room.Suffix) * 2 / 3 + 0.5)
+			for i, list in ipairs({ w.taken.list, ideal }) do for _, x in ipairs(list) do
+				-- What must be kept is kept, whatever its tier
+				local mod = x.common or (i == 1 and x.mod)
+				if mod and left > 0 then
+					left = left - 1
+					local lines = modLines(mod, 0.5)
+					raw = withExtraLines(raw, lines, mod.modTags):BuildRaw()
+					for hash, texts in pairs(type(mod.tradeHashes) == "table" and mod.tradeHashes or {}) do
+						local row = w.byId["explicit.stat_" .. tostring(hash)]
+						if row and type(texts) == "table" and texts[1] then sum = sum + row.weight * (siteValue(itemLib.applyRange(texts[1], 0.5)) or 0) end
+					end
+				end
+			end end
+			return w.worth(w.calc(newItem(raw))) - w.w0 - target, sum
+		end
+		local typicalGain, typicalSum = goodRare()
+		local perfectGain = measured(1, 99)
+		-- Default minimum: halfway between the current item and a good rare, so that the search finds listings to choose from
+		local min = a.min_sum or math.max(beat + 0.5, (beat + typicalSum) / 2)
 		if not a.min_sum and min > perfect * 0.9 then min = math.max(perfect * 0.9, beat) end
 		min = math.max(0.1, math.floor(min * 10 + 0.5) / 10)
 		local curName = w.cur and tostring(w.cur.name)
@@ -540,7 +567,7 @@ do
 		elseif w.cur and perfectGain <= 0 then
 			out.verdict = string.format("Keep %s: no rare beats it here (it counts for %.1f, the best possible sum is %.1f).", curName, beat, perfect)
 		elseif w.cur and typicalGain <= 0 then
-			out.verdict = string.format("%s already counts for %.1f: only a rare close to perfect (%.1f) beats it.", curName, beat, perfect)
+			out.verdict = string.format("%s already counts for %.1f: a good rare does not beat it, only one with high tiers does (the best possible sum is %.1f).", curName, beat, perfect)
 		end
 		-- What PoB does not count, or counts under a condition, on the current item: its worth can be wrong
 		local doubts = {}
@@ -600,7 +627,7 @@ do
 
 	local NOTE = "Each weight is the % this build gains per point of the line (PoB, this objective, enemy and config, measured on poor to good items with the current runes). So on the page, the Sum of a listing minus sum_to_beat is about its gain in % over the current item. " ..
 		"best_sum_by_affix_count: the highest sum possible with 1, 2, 3… affixes, so a minimum above one of them asks for one more; perfect_sum: every affix at its top roll, nothing is above. min_sum is already in the link; the player can raise it on the page and keep it open as a live search. Listings come cheapest first. " ..
-		"base: the link covers this base only, because a weapon's lines multiply its base damage; call again with one of other_bases for another. base_defences_at_least: the sum does not count the base's own defences, the link asks for this much. check: test items, gain over the current item read from the sum against PoB; largest_gap is the error to expect, in %: wide on weapons, whose lines multiply each other, so there the sum sorts the listings and pob_compare_gear decides. typical_gain_pct and perfect_gain_pct: PoB's own result for a good rare (4 right affixes, 3 on a jewel) and for ideal_item. must_have: what the build would lose with the current item. cannot_keep: what must come from another piece. fades: worth less on a good item than alone (a cap, penetration). only: the condition of the line, counted as the config has it: check with the player that it holds. current_unsure: lines that make the current item's worth doubtful: settle them before advising to replace it. " ..
+		"base: the link covers this base only, because a weapon's lines multiply its base damage; call again with one of other_bases for another. base_defences_at_least: the sum does not count the base's own defences, the link asks for this much. check: test items, gain over the current item read from the sum against PoB; largest_gap is the error to expect, in %: wide on weapons, whose lines multiply each other, so there the sum sorts the listings and pob_compare_gear decides. typical_gain_pct: PoB's own result for a good rare a player can find (4 right affixes, 3 on a jewel, of the tiers an item of level 61 can have, at average rolls); perfect_gain_pct: for ideal_item, every affix at its best, which hardly exists: never present it as what the player will get. must_have: what the build would lose with the current item. cannot_keep: what must come from another piece. fades: worth less on a good item than alone (a cap, penetration). only: the condition of the line, counted as the config has it: check with the player that it holds. current_unsure: lines that make the current item's worth doubtful: settle them before advising to replace it. " ..
 		"The sum reads explicit lines only: a fractured, crafted or desecrated line may be missing from it. Give trade_search to the player as a link, never fetch it. Before they buy, pob_compare_gear with the item's Ctrl+C text confirms the gain."
 
 	-- The base a rare would have. A weapon that hits: the best of its kind for this build at its level, among those with
@@ -746,7 +773,7 @@ do
 			table.sort(defence, function(x, y) return (x.typical_gain_pct or 0) > (y.typical_gain_pct or 0) end)
 			head.defence_results = #defence > 0 and defence or nil
 			head.results, head.skipped = rows, #skipped > 0 and skipped or nil
-			head.note = "Slots by what a good rare that keeps must_have (its 4 best useful affixes, 3 on a jewel, at average rolls) gives over the current item in PoB (typical_gain_pct). Offer the player the links of the first ones; call again with one slot for the weights, the ideal item and the check against PoB. Gains of several slots do not add up. defence_results: slots with no line for the objective, weighted by TotalEHP instead (% of EHP). " .. NOTE
+			head.note = "Slots by what a good rare that keeps must_have (4 right affixes, 3 on a jewel, of common tiers at average rolls) gives over the current item in PoB (typical_gain_pct). Offer the player the links of the first ones; call again with one slot for the weights, the ideal item and the check against PoB. Gains of several slots do not add up. defence_results: slots with no line for the objective, weighted by TotalEHP instead (% of EHP). " .. NOTE
 			return finish()
 		end)
 	end

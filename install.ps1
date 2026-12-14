@@ -1,0 +1,169 @@
+# Installs, updates or repairs PoB Verdict on Windows, then checks that it runs. In PowerShell:
+#   irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex
+# Needs no Git, no Node.js and no administrator rights. It puts the newest release in %USERPROFILE%\.pob-verdict,
+# adds it to Claude Code and Codex when they are there (Claude Desktop shows its own install window), then starts it
+# the way those apps do. Every line says [OK], [TO DO] (for you) or [PROBLEM], with what to do.
+# For tests: POB_VERDICT_BUNDLE (a .mcpb to install instead of the newest release), POB_VERDICT_HOME.
+function Install-PobVerdict {
+  $ErrorActionPreference = "Stop"
+  $ProgressPreference = "SilentlyContinue"
+  $site = "https://github.com/Swih/pob-verdict"
+  $again = "irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex"
+  $pobSetup = "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest/download/PathOfBuildingCommunity-PoE2-Setup.exe"
+  $root = if ($env:POB_VERDICT_HOME) { $env:POB_VERDICT_HOME } else { Join-Path $env:USERPROFILE ".pob-verdict" }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  function Say($tag, $text) { Write-Host ("[{0}] {1}" -f $tag, $text) }
+
+  # Runs a program; its output and exit code, never an exception (a program that writes to stderr is one in PowerShell 5)
+  function Run($exe, [string[]]$arguments) {
+    $ErrorActionPreference = "Continue"
+    $global:LASTEXITCODE = 1
+    $text = (& $exe @arguments 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    return @{ ok = ($LASTEXITCODE -eq 0); text = $text.Trim() }
+  }
+  # The end of a program's answer, for a message
+  function Last($run) { return (($run.text -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 2) -join " ").Trim() }
+
+  # Starts the server as an app would and asks it for pob_status: its text, or $null with the reason in $script:why
+  function Ask-Server {
+    $info = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\cmd.exe", "/d /c call `"$app\src\launch.cmd `""
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.WorkingDirectory = $root
+    $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = $utf8
+    $p = [Diagnostics.Process]::Start($info)
+    $errors = $p.StandardError.ReadToEndAsync()
+    try {
+      $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"pob-verdict-installer","version":"1"}}}')
+      $p.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+      $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pob_status","arguments":{}}}')
+      $p.StandardInput.Flush()
+      $end = (Get-Date).AddSeconds(180)
+      while ((Get-Date) -lt $end) {
+        $read = $p.StandardOutput.ReadLineAsync()
+        while (-not $read.Wait(500)) { if ((Get-Date) -ge $end) { $script:why = "it did not answer in 3 minutes"; return $null } }
+        if ($null -eq $read.Result) { $script:why = "it stopped: " + (($errors.Result -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 2) -join " "); return $null }
+        $m = $null; try { $m = $read.Result | ConvertFrom-Json } catch {}
+        if ($m.id -eq 2) { return $m.result.content[0].text }
+      }
+    } finally {
+      try { $p.StandardInput.Close() } catch {}
+      if (-not $p.WaitForExit(5000)) { & "$env:SystemRoot\System32\taskkill.exe" /PID $p.Id /T /F 2>$null | Out-Null }
+    }
+  }
+
+  # Removes a folder whole, or leaves it whole: Windows refuses to rename one whose files are in use
+  function Clear-Folder($path) {
+    if (-not (Test-Path $path)) { return $true }
+    $old = "$path.old"
+    try { if (Test-Path $old) { Remove-Item $old -Recurse -Force }; Rename-Item $path $old } catch { return $false }
+    Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
+    return $true
+  }
+  function First([string[]]$paths) { foreach ($x in $paths) { if ($x -and (Test-Path $x -PathType Leaf)) { return $x } } }
+  function Newest([string]$pattern) { (Get-ChildItem $pattern -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName }
+  function On-Path($name) { (Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -match "\.(exe|cmd)$" } | Select-Object -First 1).Source }
+
+  Write-Host "PoB Verdict: install and check"
+  if ([Environment]::OSVersion.Platform -ne "Win32NT" -or -not [Environment]::Is64BitOperatingSystem) {
+    Say "PROBLEM" "PoB Verdict needs 64-bit Windows 10 or 11, as Path of Building does."; return 1
+  }
+
+  # 1. The files. One folder per version: the one before may be running in an open conversation
+  $new = Join-Path $root "app.new"
+  try {
+    New-Item -ItemType Directory -Force $root | Out-Null
+    $file = Join-Path $root "pob-verdict.mcpb"
+    if ($env:POB_VERDICT_BUNDLE) { Copy-Item $env:POB_VERDICT_BUNDLE $file -Force }
+    else {
+      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+      (New-Object Net.WebClient).DownloadFile("$site/releases/latest/download/pob-verdict.mcpb", $file)
+    }
+  } catch {
+    $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+    Say "PROBLEM" "Could not download PoB Verdict from github.com: $($e.Message.Trim()) Check the internet connection (a VPN, proxy or antivirus can block it), then run this again: $again"; return 1
+  }
+  try {
+    if (Test-Path $new) { Remove-Item $new -Recurse -Force }
+    New-Item -ItemType Directory $new | Out-Null
+    $tar = Run "$env:SystemRoot\System32\tar.exe" @("-xf", $file, "-C", $new)
+    if (-not $tar.ok -or -not (Test-Path "$new\src\launch.cmd")) { throw "the download is damaged. $(Last $tar)" }
+    $version = (Get-Content "$new\package.json" -Raw | ConvertFrom-Json).version
+    $app = Join-Path $root "app-$version"
+    for ($i = 2; -not (Clear-Folder $app); $i++) { $app = Join-Path $root "app-$version-$i" }
+    Move-Item $new $app
+    # For an app set up by hand: the same path whatever the version
+    [IO.File]::WriteAllText((Join-Path $root "launch.cmd"), "@call `"%~dp0$(Split-Path $app -Leaf)\src\launch.cmd`" %*`r`n", $utf8)
+  } catch {
+    Say "PROBLEM" "Could not write PoB Verdict to ${root}: $($_.Exception.Message.Trim()) Check that the disk is not full and that the antivirus does not block it, then run this again: $again"; return 1
+  }
+  Say "OK" "PoB Verdict $version is in $app"
+
+  # 2. Does it run, with which Path of Building? The first start downloads Node.js when the PC has none
+  $answer = Ask-Server
+  for ($i = 0; $i -lt 60 -and $answer -match "is getting ready|is ready now"; $i++) {
+    if ($i -eq 0) { Write-Host "     Downloading Node.js (38 MB, only once)..." }
+    Start-Sleep 5
+    $answer = Ask-Server
+  }
+  $status = $null; try { $status = $answer | ConvertFrom-Json } catch {}
+  $pobMissing = $false
+  if ($status.pob_version) {
+    Say "OK" "It runs, with Path of Building $($status.pob_version)"
+    if ($status.pob_newest) { Say "TO DO" "Path of Building $($status.pob_newest) is out: yours lacks the newest items and skills. Ask your AI app `"update my Path of Building`", or open Path of Building and click Update Ready at the bottom left." }
+  } elseif ($answer -match "is not installed on this PC") {
+    $pobMissing = $true
+    Say "OK" "It runs"
+    Say "TO DO" "Path of Building (PoE2) is not on this PC, and PoB Verdict computes nothing without it. Download it, run it, click Next until the end: $pobSetup"
+  } else {
+    Say "PROBLEM" "PoB Verdict does not run: $(if ($answer) { $answer } else { $script:why })"
+    Write-Host "     If this stays after a second try, copy all these lines into $site/issues/new"
+    return 1
+  }
+
+  # 3. The AI apps
+  $claude = First @((On-Path "claude"), $env:CLAUDE_CODE_EXECPATH, "$env:USERPROFILE\.local\bin\claude.exe",
+    (Newest "$env:LOCALAPPDATA\Claude-Data\claude_*\claude-code\*\*\claude.exe"), (Newest "$env:LOCALAPPDATA\Packages\Claude_*\LocalCache\Roaming\Claude\claude-code\*\claude.exe"), (Newest "$env:APPDATA\Claude\claude-code\*\claude.exe"))
+  $codex = First @((On-Path "codex"), $env:CODEX_CLI_PATH, "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin\codex.exe")
+  $added = @(); $failed = $false
+  if ($claude) {
+    $r = Run $claude @("plugin", "marketplace", "add", $app)
+    if ($r.ok) { $r = Run $claude @("plugin", "install", "pob-verdict@swih") }
+    if ($r.ok) { $r = Run $claude @("plugin", "update", "pob-verdict@swih") } # when an older version was there
+    if ($r.ok) { $added += "Claude Code"; Say "OK" "Added to Claude Code (the app's Code tab and the terminal)" }
+    else { $failed = $true; Say "PROBLEM" "Claude Code refused the plugin: $(Last $r) In Claude Code, type: /plugin marketplace add $app   then: /plugin install pob-verdict@swih" }
+    $settings = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { $env:USERPROFILE }
+    $own = $null; try { $own = (Get-Content "$settings\.claude.json" -Raw -Encoding UTF8 | ConvertFrom-Json).mcpServers.pob } catch {}
+    if ($own) { Say "TO DO" "Claude Code also has a server named pob that was added by hand. So that it does not run twice: claude mcp remove pob --scope user" }
+  }
+  if ($codex) {
+    [void](Run $codex @("plugin", "marketplace", "remove", "swih")) # Codex keeps the first source of a name
+    $r = Run $codex @("plugin", "marketplace", "add", $app)
+    if ($r.ok) { $r = Run $codex @("plugin", "add", "pob-verdict@swih") }
+    if ($r.ok) { $added += "Codex"; Say "OK" "Added to Codex" }
+    else { $failed = $true; Say "PROBLEM" "Codex refused the plugin: $(Last $r) Update Codex, then run this again: $again" }
+  }
+  if (-not $claude -and -not $codex) {
+    $desktop = (Test-Path "$env:LOCALAPPDATA\AnthropicClaude") -or (Get-AppxPackage -Name "Claude" -ErrorAction SilentlyContinue)
+    if ($desktop) {
+      Start-Process explorer.exe "`"$file`""
+      $added += "Claude Desktop"
+      Say "TO DO" "Claude Desktop opens an install window for PoB Verdict: click Install there. (No window? Drag $file onto Claude's Settings > Extensions page.)"
+    } else {
+      Say "TO DO" "No AI app found on this PC. Install Claude (https://claude.ai/download) or Codex (https://developers.openai.com/codex), open it once, then run this again: $again"
+      Write-Host "     Another app? Add an MCP server (stdio) to it, command: cmd   arguments: /d /c call `"$root\launch.cmd `""
+      return 1
+    }
+  }
+  if ($failed) { return 1 }
+  # The version before this one stays, for the conversations still open on it
+  Get-ChildItem $root -Directory -Filter "app-*.old" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  Get-ChildItem $root -Directory -Filter "app-*" | Where-Object { $_.FullName -ne $app -and $_.Name -notlike "*.old" } | Sort-Object LastWriteTime -Descending | Select-Object -Skip 1 | ForEach-Object { [void](Clear-Folder $_.FullName) }
+
+  Write-Host ""
+  Write-Host "Next: $(if ($pobMissing) { 'install Path of Building (above), then ' })open a NEW conversation in $($added -join ' or ') and say:"
+  Write-Host "  Here is my Path of Exile 2 build: <your PoB code or pobb.in link>. What should I upgrade first?"
+  Write-Host "To update PoB Verdict later, or to repair it: run this same command again."
+  return 0
+}
+$code = Install-PobVerdict | Select-Object -Last 1
+if ($PSCommandPath) { exit $code } # run as a file; with iex, exit would close the player's window

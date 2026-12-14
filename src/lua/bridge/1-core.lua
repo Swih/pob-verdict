@@ -1,4 +1,4 @@
--- Bridge part 1 of 4. Core: PoB access helpers, config, items, the self-check, loading and new builds.
+-- Bridge part 1 of 5. Core: PoB access helpers, config, items, the self-check, loading and new builds.
 -- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
 -- Bridge between the MCP server and Path of Building's own build object.
 -- Every entry point takes a decoded JSON table and returns a table; PobMcp.call does the JSON and error handling.
@@ -173,6 +173,19 @@ local function nodeBrief(node)
 	}
 end
 
+-- Item lines PoB cannot read (red in PoB's item tooltip): no number counts them
+local MOD_LINE_LISTS = { "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines" }
+local function unsupportedLines(item)
+	local out = {}
+	for _, k in ipairs(MOD_LINE_LISTS) do
+		for _, ml in ipairs(item[k] or {}) do
+			if ml.extra and (not ml.variantList or not item.variant or ml.variantList[item.variant]) then out[#out + 1] = strip(ml.line) end
+		end
+	end
+	return out
+end
+-- Those of the item texts given to the current call: PobMcp_call says them with the result
+local unreadGiven = {}
 local function parseItem(text)
 	-- PoB's paste copies the equipped item's anoint and runes onto the new one (a UI convenience): a pasted item
 	-- here is exactly its text, and the tools say which granted passives a swap loses
@@ -189,6 +202,10 @@ local function parseItem(text)
 		local any = false
 		for _, r in ipairs(item.runes) do if r ~= "None" and data.itemMods and data.itemMods.Runes and data.itemMods.Runes[r] then any = true end end
 		if any then item:UpdateRunes(); item:BuildModList() end
+	end
+	for _, line in ipairs(unsupportedLines(item)) do
+		local said = tostring(item.name) .. ": '" .. line .. "'"
+		if not unreadGiven[said] then unreadGiven[said] = true; unreadGiven[#unreadGiven + 1] = said end
 	end
 	return item
 end
@@ -1372,6 +1389,7 @@ function M.selfcheck()
 		for _, ge in pairs(type(data) == "table" and data.skills or {}) do if type(ge.statSets) == "table" and ge.statSets[1] and type(ge.statSets[1].baseFlags) == "table" and ge.statSets[1].baseFlags.melee and ge.skillTypes[SkillType.Melee] then cleave = true; break end end
 		need(cleave and SkillType.Attack and SkillType.Spell and SkillType.Damage and SkillType.Buff and SkillType.Triggered and SkillType.InbuiltTrigger and SkillType.CrossbowAmmoSkill, "data.skills statSets.baseFlags / SkillType (flags of new skills)")
 		need(type(treeVersions) == "table" and next(treeVersions) ~= nil, "treeVersions")
+		need(type(latestTreeVersion) == "string" and type(treeVersions) == "table" and treeVersions[latestTreeVersion] ~= nil, "latestTreeVersion")
 	end
 	if build then
 		need(build.calcsTab and type(build.calcsTab.GetMiscCalculator) == "function", "calcsTab:GetMiscCalculator")
@@ -1511,6 +1529,15 @@ function M.status()
 		pob_version = launch and launch.versionNumber, tree_version = build and build.spec and build.spec.treeVersion,
 		build_loaded = buildName,
 	}
+end
+
+-- The build's passive tree is of an older game version than PoB's newest: PoB still computes it, the game does not have it
+local function oldTree()
+	local v = build.spec and build.spec.treeVersion
+	if not v or type(latestTreeVersion) ~= "string" or v:match("^%d+_%d+") == latestTreeVersion:match("^%d+_%d+") then return nil end
+	local now = latestTreeVersion:gsub("_", ".")
+	return string.format("This build uses the passive tree of game version %s; the game is on %s. Passives have moved or changed since, so the numbers are those of the old tree, and a plan made on it may not exist in the game. Tell the player first: open the build in PoB, Tree tab, click \"Convert to %s\" at the bottom, check the passives it dropped, save, and load the build again.",
+		(v:gsub("_", ".")), now, latestTreeVersion)
 end
 
 function M.load_xml(a)

@@ -1,4 +1,4 @@
--- Bridge part 4 of 4. Plans: tree respec, explain, config, support gems, build comparison, export, the JSON entry point.
+-- Bridge part 4 of 5. Plans: tree respec, explain, config, support gems, build comparison, export, the JSON entry point.
 -- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
 -- Passive tree respec: free the points that are worth least, then spend them (and any extra points) where they are
 -- worth most, step by step on the real tree, each step computed in PoB. Greedy with lazy re-evaluation, so it is
@@ -482,7 +482,7 @@ function M.optimize_tree(a)
 				tostring(n.name), n.id, table.concat(states, ", "), "conditionEnemy" .. states[1] .. " true") end
 		end
 		return {
-			depends_on_config = #dependsOn > 0 and dependsOn or nil,
+			old_tree = oldTree(), depends_on_config = #dependsOn > 0 and dependsOn or nil,
 			objective = objective, before = num(ctx.b0), after = num(out[objective]), gain = num(gain),
 			gain_pct = ctx.b0 ~= 0 and objective ~= "ManaNetPerSecond" and num(gain / math.abs(ctx.b0) * 100) or nil,
 			points_freed = freed, points_spent = used + allocCost,
@@ -2085,11 +2085,15 @@ function PobMcp_call(name, argsJson)
 	local fn = M[name]
 	if not fn then return dkjson.encode({ ok = false, error = "unknown bridge function " .. tostring(name) }) end
 	local args = (argsJson and argsJson ~= "") and dkjson.decode(argsJson) or {}
+	unreadGiven = {}
 	local ok, res = xpcall(function() return fn(args) end, debug.traceback)
 	if not ok then
 		local msg = tostring(res)
 		local first = msg:match("^[^\n]*") or msg
 		return dkjson.encode({ ok = false, error = first, traceback = msg })
+	end
+	if #unreadGiven > 0 and type(res) == "table" then
+		res.unread_lines = { lines = { unpack(unreadGiven, 1, 12) }, warning = "PoB cannot read these lines of the item texts given, so no number here counts them: the items that carry them can be worth more (or less) than shown. Say it with the result, and check the spelling of a line typed by hand." }
 	end
 	return dkjson.encode({ ok = true, result = res }, { exception = function() return "null" end })
 end

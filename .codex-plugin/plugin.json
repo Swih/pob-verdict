@@ -1,6 +1,6 @@
 {
   "name": "pob-verdict",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "description": "Min-max Path of Exile 2 builds with Path of Building: real PoB numbers, gear and respec decisions under your constraints, and what the best players do differently.",
   "author": { "name": "Swih", "url": "https://github.com/Swih" },
   "homepage": "https://github.com/Swih/pob-verdict#readme",

@@ -14,7 +14,8 @@ const API = `https://api.github.com/repos/${REPO}`;
 const RAW = `https://raw.githubusercontent.com/${REPO}`;
 const SELF = "https://raw.githubusercontent.com/Swih/pob-verdict/main/package.json";
 export const CHANNELS = ["installed", "dev"];
-export const LAST_TESTED = "0.25.0"; // the newest PoB release this version of PoB Verdict was tested with
+export const LAST_TESTED = "0.26.0"; // the newest PoB release this version of PoB Verdict was tested with
+const OLDEST_TESTED = "0.23.1"; // an installed PoB older than this one that does not start is too old; a newer one has another problem
 const CHECK_EVERY_MS = 6 * 3600_000;
 const KEEP_UNUSED_MS = 7 * 86400_000;
 const PARALLEL = 24;
@@ -257,6 +258,6 @@ export async function choosePob({ force = false, log = () => {}, avoid = new Set
 
   if (!installed) throw missing;
   if (works) return installed;
-  if (installed.newer_release) throw new Error(`The installed Path of Building ${installed.version} is too old for PoB Verdict (PoB ${installed.newer_release} is out). Tell the player, and once they agree call pob_update: it has PoB update itself.`);
+  if (installed.newer_release && compareVersions(installed.version ?? "0", OLDEST_TESTED) < 0) throw new Error(`The installed Path of Building ${installed.version} is too old for PoB Verdict (PoB ${installed.newer_release} is out). Tell the player, and once they agree call pob_update: it has PoB update itself.`);
   return withInstall(await copyOf("release", { ref: `v${LAST_TESTED}`, version: LAST_TESTED }, { installed, avoid, log }));
 }

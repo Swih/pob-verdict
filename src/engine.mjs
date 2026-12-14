@@ -3,6 +3,7 @@
 import { fork } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { engineNode } from "./engine-node.mjs";
 import { readVersion } from "./locate.mjs";
 import { engineDlls } from "./pob-app.mjs";
 import { choosePob, pobKey } from "./pob-source.mjs";
@@ -34,10 +35,16 @@ export class Engine {
 
   // Picks the PoB (and fetches it if need be) before the first call needs it
   prepare() {
+    this.#node().catch((e) => this.log(e.message));
     this.preparing ??= this.#choose().then((pob) => { if (!this.info) this.nextPob ??= pob; }).catch((e) => this.log(e.message));
   }
 
+  // Asked again after a failure: the player may have fixed it
+  #node() { return this.node ??= engineNode({ log: this.log }).catch((e) => { this.node = null; throw e; }); }
+
   async #boot() {
+    const node = await this.#node(); // without one, no PoB would start: not PoB's fault
+    if (node !== process.execPath) this.log(`The engine runs on ${node}`);
     await this.preparing;
     const pob = this.nextPob ?? await this.#choose();
     this.nextPob = null;
@@ -51,7 +58,7 @@ export class Engine {
     this.avoid.add(pobKey(pob));
     let other, none;
     try { other = await this.#choose(); } catch (e) { none = e.message; }
-    if (!other || this.avoid.has(pobKey(other))) { if (info) return info; throw new Error(none ?? problem); }
+    if (!other || this.avoid.has(pobKey(other))) { if (info) return info; throw new Error(none ? `${none} (What failed: ${problem})` : problem); }
     const what = pob.channel === "dev" ? `development version of ${pob.date}` : pob.version;
     this.log(`PoB ${what} does not work with this version of PoB Verdict: ${problem}`);
     try { this.child?.kill(); } catch {}
@@ -60,13 +67,14 @@ export class Engine {
   }
 
   async #launch(pob) {
+    const node = await this.#node();
     const shim = await resolveShim(pob);
     pob.shim = shim.dir;
     pob.dlls = pob.layout === "installed" ? await engineDlls(pob) : pob.runtime;
     this.diskVersion = pob.version; this.lastVersionCheck = this.lastNewerCheck = Date.now();
     const info = await new Promise((resolve, reject) => {
       const child = fork(path.join(here, "engine-worker.mjs"), [JSON.stringify(pob)], {
-        stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
+        execPath: node, execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
       });
       this.child = child;
       const debug = process.env.POB_MCP_DEBUG === "1";

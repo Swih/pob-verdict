@@ -1,0 +1,74 @@
+# Installs PoB Verdict as a new player would, on a Windows PC without Node.js, Git or Path of Building, into the real
+# Claude Code and Codex; then again once Path of Building is there. After a release, and every week, it does so with
+# the public command of the README.
+name: Install on a new PC
+on:
+  push:
+    paths: [install.ps1, "src/launch.*", src/start.mjs, src/engine*.mjs, scripts/build-mcpb.mjs, package-lock.json, ".claude-plugin/**", ".codex-plugin/**", ".agents/**", .github/workflows/install.yml]
+  release: { types: [published] }
+  schedule: [{ cron: "41 5 * * 1" }]
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  new-pc:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults: { run: { shell: powershell } }
+    env:
+      PUBLIC: ${{ github.event_name == 'release' || github.event_name == 'schedule' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build the bundle
+        if: env.PUBLIC != 'true'
+        run: node scripts/build-mcpb.mjs
+      - name: Get Claude Code and Codex, as their own sites give them
+        run: |
+          irm https://claude.ai/install.ps1 | iex
+          gh release download --repo openai/codex --pattern "codex-x86_64-pc-windows-msvc.exe.zip" --dir $env:RUNNER_TEMP
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin" | Out-Null
+          Expand-Archive "$env:RUNNER_TEMP\codex-x86_64-pc-windows-msvc.exe.zip" "$env:RUNNER_TEMP\codex"
+          Move-Item "$env:RUNNER_TEMP\codex\codex*.exe" "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin\codex.exe"
+      - name: Write the player's PowerShell
+        run: |
+          Rename-Item "$env:ProgramFiles\nodejs" "nodejs-off" -ErrorAction SilentlyContinue
+          @'
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          foreach ($n in "node", "npm", "git", "claude", "codex") { if (Get-Command $n -ErrorAction SilentlyContinue) { throw "$n is on PATH: this is not a new PC" } }
+          $claude = "$env:USERPROFILE\.local\bin\claude.exe"; $codex = "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin\codex.exe"
+          function Install {
+            if ($env:PUBLIC -eq "true") { $text = irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 }
+            else { $env:POB_VERDICT_BUNDLE = "$env:GITHUB_WORKSPACE\dist\pob-verdict.mcpb"; $text = Get-Content "$env:GITHUB_WORKSPACE\install.ps1" -Raw }
+            $script:said = (Invoke-Expression $text 6>&1 | Out-String -Width 400); Write-Host $script:said
+          }
+          function Expect($text, $pattern) { if ($text -notmatch $pattern) { throw "Expected: $pattern" } }
+          '@ | Set-Content "$env:RUNNER_TEMP\player.ps1"
+      - name: Without Path of Building
+        run: |
+          . "$env:RUNNER_TEMP\player.ps1"
+          Install
+          Expect $said "\[OK\] It runs"
+          Expect $said "\[TO DO\] Path of Building \(PoE2\) is not on this PC"
+          Expect $said "\[OK\] Added to Claude Code"
+          Expect $said "\[OK\] Added to Codex"
+          if ($said -match "\[PROBLEM\]") { throw "a problem was found" }
+      - name: With Path of Building
+        run: |
+          . "$env:RUNNER_TEMP\player.ps1"
+          $setup = "$env:RUNNER_TEMP\pob-setup.exe"
+          (New-Object Net.WebClient).DownloadFile("https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest/download/PathOfBuildingCommunity-PoE2-Setup.exe", $setup)
+          Start-Process $setup -ArgumentList "/S" -Wait
+          Install
+          Expect $said "\[OK\] It runs, with Path of Building \d"
+          if ($said -match "\[PROBLEM\]|\[TO DO\]") { throw "something is left to do" }
+      - name: The apps see it
+        run: |
+          . "$env:RUNNER_TEMP\player.ps1"
+          $ErrorActionPreference = "Continue"
+          $list = (& $claude mcp list 2>&1 | Out-String); Write-Host $list
+          Expect $list "pob-verdict:pob: .*Connected"
+          $list = (& $codex mcp list 2>&1 | Out-String -Width 400); Write-Host $list
+          Expect $list "launch\.cmd"

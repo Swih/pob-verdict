@@ -78,7 +78,7 @@ test("the sum of a ring is its gain in PoB, and the build is left as it was", as
   const spell = result.lines.find((l) => /increased Spell Damage$/.test(l.line)), cast = result.lines.find((l) => /increased Cast Speed$/.test(l.line));
   assert.ok(spell && cast && Object.values(weights).includes(spell.weight));
   const item = (lines) => `Item Class: Rings\nRarity: Rare\nTest Loop\nSapphire Ring\n--------\nItem Level: 82\n--------\n+25% to Cold Resistance (implicit)\n--------\n${lines.join("\n")}`;
-  const g = await call("pob_compare_gear", { slot: "Ring 1", candidates: [{ item_text: item(["+10 to maximum Mana"]), label: "plain" }, { item_text: item(["+10 to maximum Mana", "30% increased Spell Damage", "20% increased Cast Speed"]), label: "found" }], constraints: { res_cap: false, requirements: false } });
+  const g = await call("pob_compare_gear", { candidates: [{ slot: "Ring 1", item_text: item(["+10 to maximum Mana"]), label: "plain" }, { slot: "Ring 1", item_text: item(["+10 to maximum Mana", "30% increased Spell Damage", "20% increased Cast Speed"]), label: "found" }], constraints: { res_cap: false, requirements: false } });
   assert.ok(!g.error, g.error);
   const gain = (label) => [...(g.ranking ?? []), ...(g.results ?? []), ...(g.options ?? [])].find((x) => JSON.stringify(x).includes(label))?.objective_gain_pct;
   const sum = 30 * spell.weight + 20 * cast.weight, real = gain("found") - gain("plain");
@@ -129,6 +129,10 @@ test("without a slot: every slot ranked, a link for each", async () => {
   for (const s of ["Weapon 1", "Weapon 2", "Amulet", "Ring 1", "Ring 2"]) assert.ok(slots.includes(s), `${s} is missing`);
   assert.ok(slots.some((s) => s.startsWith("Jewel ")));
   assert.ok(r.results.every((x, i, a) => i === 0 || (x.typical_gain_pct ?? 0) <= (a[i - 1].typical_gain_pct ?? 0)));
+  // "A good rare" has common tiers: less than the best tiers give, and the link asks for no more than its sum
+  for (const x of r.results) if (x.trade_search) assert.ok(x.typical_gain_pct < x.perfect_gain_pct && x.min_sum < x.perfect_sum * 0.9, JSON.stringify(x));
+  const wand = r.results.find((x) => x.slot === "Weapon 1");
+  assert.ok(wand.typical_gain_pct < wand.perfect_gain_pct * 0.7, "four lucky affixes are not a good rare");
   for (const x of [...r.results, ...(r.defence_results ?? [])]) if (x.trade_search) check(x.trade_search, "Test League"); else assert.ok(x.verdict);
   assert.ok(r.defence_results.some((x) => x.slot === "Body Armour"));
 });

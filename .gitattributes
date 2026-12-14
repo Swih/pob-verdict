@@ -1,2 +1,4 @@
 * text=auto
 *.dll binary
+# cmd.exe needs CRLF, whatever the way the files arrive (clone, zip)
+src/launch.cmd -text
