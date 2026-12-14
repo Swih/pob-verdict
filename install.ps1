@@ -130,6 +130,7 @@ function Install-PobVerdict {
   $newest = if ($answer -match "is too old for PoB Verdict \(PoB (\S+) is out\)") { $Matches[1] } else { $status.pob_newest }
   if ($status.pob_version -or $newest) {
     Say "OK" "It runs$(if ($status.pob_version) { ", with Path of Building $($status.pob_version)" })"
+    if ($status.pob_note) { Write-Host "     $($status.pob_note)" } # a copy runs in place of the player's PoB: why
     if ($newest) {
       $update = $null
       Write-Host "     Path of Building $newest is out: yours lacks the newest items, skills and corrections."

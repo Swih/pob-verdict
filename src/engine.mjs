@@ -63,7 +63,7 @@ export class Engine {
     this.log(`PoB ${what} does not work with this version of PoB Verdict: ${problem}`);
     try { this.child?.kill(); } catch {}
     this.child = null;
-    return this.#launch({ ...other, note: `PoB ${what} does not work with this version of PoB Verdict (${problem}), so ${other.version} is used. Update PoB Verdict.` });
+    return this.#launch({ ...other, note: `PoB ${what} does not work with this version of PoB Verdict (${problem}), so a copy of ${other.version} is used. Update ${pob.newer_release ? "Path of Building (pob_update)" : "PoB Verdict"}.` });
   }
 
   async #launch(pob) {
