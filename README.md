@@ -56,7 +56,7 @@ The assistant can then equip the winning combination and save it as a new build.
 - **Everything a min-maxer touches.** Items, passives (up to a full respec), support gems, combat config (charges, buffs, enemy state, boss type), and side-by-side comparison of two builds. Any change can be tried without touching your build first.
 - **PoB's item knowledge, ranked for you.** Every unique that fits a slot, every affix that can roll on a base, each one computed for your build. Then it builds the realistic rare you should look for, and sizes the upgrade.
 - **Your own PoB, kept up to date.** PoB Verdict plugs into the Path of Building installed on your PC:
-  - it tells you when your PoB is out of date, and `pob_update` has PoB update itself, with its own updater (it never closes a PoB you have open);
+  - when a newer PoB is out, it tells you first and offers to update yours: say yes, and `pob_update` has PoB update itself, with its own updater (it never closes a PoB you have open);
   - when PoB updates, the next question runs on the new version, your build still loaded;
   - after a game patch, the new skills and items can take days to reach a PoB release: `pob_update` can use PoB's development data until your PoB has them;
   - new skills whose data PoB has not finished (a 1.0 Cyclone shows a third of its damage) are completed from the skill's own types, and the answer says so;
@@ -92,7 +92,7 @@ Next: open a NEW conversation in Claude Code (Claude app: the Code tab) or Codex
   Here is my Path of Exile 2 build: <your PoB code or pobb.in link>. What should I upgrade first?
 ```
 
-A line that starts with `[TO DO]` or `[PROBLEM]` says what you have to do, with the link. Then run the same command again.
+When your Path of Building is out of date, it offers to update it: press Y. A line that starts with `[TO DO]` or `[PROBLEM]` says what you have to do, with the link. Then run the same command again.
 
 ### Update or repair
 
@@ -213,7 +213,7 @@ Comparison tools never change your build. Changes happen only through `pob_apply
 
 PoB Verdict runs entirely on your PC. It makes only three kinds of network request:
 - it downloads the build links **you** give it (pobb.in, pastebin.com, rentry.co);
-- it asks GitHub, at most every 6 hours, for the newest version of Path of Building and of PoB Verdict. It downloads PoB's files only for PoB's development version, or when your PoB is too new for PoB Verdict (each one checked against its git hash, kept in `%LOCALAPPDATA%\pob-verdict`). Your own PoB downloads its updates itself;
+- it asks GitHub, at most once an hour, for the newest version of Path of Building and of PoB Verdict. It downloads PoB's files only for PoB's development version, or when your PoB is too new for PoB Verdict (each one checked against its git hash, kept in `%LOCALAPPDATA%\pob-verdict`). Your own PoB downloads its updates itself;
 - it downloads Node.js once from nodejs.org, checked against its published hash, when your PC has none that fits. It stays in `%USERPROFILE%\.pob-verdict`.
 
 The clipboard is read only when you ask for it: once for `pob_load_build clipboard`, or for 15 minutes at most while `pob_meta clipboard` collects the builds you copy. Only texts that decode as a PoE2 PoB code are kept, in memory; anything else is ignored at once.

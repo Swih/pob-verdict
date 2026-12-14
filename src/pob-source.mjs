@@ -16,7 +16,7 @@ const SELF = "https://raw.githubusercontent.com/Swih/pob-verdict/main/package.js
 export const CHANNELS = ["installed", "dev"];
 export const LAST_TESTED = "0.26.0"; // the newest PoB release this version of PoB Verdict was tested with
 const OLDEST_TESTED = "0.23.1"; // an installed PoB older than this one that does not start is too old; a newer one has another problem
-const CHECK_EVERY_MS = 6 * 3600_000;
+const CHECK_EVERY_MS = 3600_000;
 const KEEP_UNUSED_MS = 7 * 86400_000;
 const PARALLEL = 24;
 // What the engine loads. Images, fonts and PoB's export scripts are left out.
@@ -63,7 +63,7 @@ async function get(url, { json, timeout = 30_000 } = {}) {
   }
 }
 
-// The newest release (from the manifest PoB's own updater reads) or the tip of dev, looked up at most every 6 hours.
+// The newest release (from the manifest PoB's own updater reads) or the tip of dev, looked up at most once an hour.
 // "server" is PoB Verdict itself.
 export async function latest(kind, { force = false } = {}) {
   const known = readJson(checksFile(), {})[kind];

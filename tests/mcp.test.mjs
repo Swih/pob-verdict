@@ -1304,3 +1304,19 @@ test("real builds from POB_MCP_TEST_CODES load and compute", { skip: !process.en
     if (cg.objective === "FullDPS") assert.ok(Math.abs(cg.base_value - sum.key_stats.FullDPS) / sum.key_stats.FullDPS < 0.001, `${f}: FullDPS ${cg.base_value} vs sidebar ${sum.key_stats.FullDPS}`);
   }
 });
+
+test("an old PoB: the player is told with the first result, whatever the tool, and again with each build", async (t) => {
+  const dir = path.join(buildsDir, "old-pob");
+  fs.mkdirSync(dir, { recursive: true });
+  const at = Date.now();
+  fs.writeFileSync(path.join(dir, "pob-checks.json"), JSON.stringify({ release: { version: "99.0.0", ref: "v99.0.0", at }, server: { version: "0.0.1", at } }));
+  const c = await startServer({ POB_MCP_DATA_DIR: dir, POB_MCP_POB_DIR: "" }); // the PoB installed on this PC
+  try {
+    const first = await call("pob_new_build", { class: "Ranger" }, c);
+    if (/is not installed on this PC/.test(first.error ?? "")) return t.skip("no Path of Building installed");
+    assert.match(first.pob_advice, /^Tell the player first: .* 99\.0\.0 is out.*Offer to update it for them now/);
+    assert.equal((await call("pob_summary", {}, c)).pob_advice, undefined);
+    const file = path.join(root, "evals", "fixtures", "fireball-sorceress.txt");
+    assert.match((await call("pob_load_build", { file }, c)).pob_advice, /99\.0\.0 is out/);
+  } finally { await c.close(); }
+});

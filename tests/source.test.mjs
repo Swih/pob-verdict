@@ -16,6 +16,7 @@ process.env.LOCALAPPDATA = path.join(data, "local");
 const { choosePob, compareVersions, getChannel, setChannel, copiesDir, pobKey, LAST_TESTED } = await import("../src/pob-source.mjs");
 const { windows } = await import("../src/locate.mjs");
 const { updatePlayerPob, engineDlls } = await import("../src/pob-app.mjs");
+const { Engine } = await import("../src/engine.mjs");
 windows.pobFolder = () => null; // not the PoB of the PC that runs the tests
 const { Collector, buildIn } = await import("../src/clipboard.mjs");
 const { buildsPageLink, commonAffixes, readBuild } = await import("../src/group.mjs");
@@ -109,6 +110,18 @@ test("the player's PoB updates itself: opened with first.run, never closed, neve
   assert.equal(opened, null);
   fs.rmSync(flag); install("0.25.0");
   assert.equal((await updatePlayerPob(dir, "0.25.0", { open, waitMs: 0 })).state, "up_to_date");
+});
+
+test("a release that comes out during a conversation is noticed, without a restart", async () => {
+  install("0.25.0"); newest("0.25.0");
+  const e = new Engine(), info = await choosePob();
+  Object.assign(e, { info, diskVersion: info.version, ready: Promise.resolve(info), lastNewerCheck: 0 });
+  const child = e.child = { kill() {}, send: ({ id }) => { const p = e.pending.get(id); clearTimeout(p.timer); e.pending.delete(id); p.resolve({ ok: true, result: {} }); } };
+  assert.equal(info.newer_release, undefined);
+  newest("0.26.0");
+  await e.call("summary");
+  for (let i = 0; i < 50 && !info.newer_release; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(info.newer_release, "0.26.0"); assert.equal(e.child, child); assert.equal(e.nextPob, undefined);
 });
 
 test("the engine's DLLs are loaded from a copy, so that PoB's updater can replace them", async () => {

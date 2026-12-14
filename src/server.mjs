@@ -131,7 +131,8 @@ const tool = (name, config, fn) => server.registerTool(name, { ...config, inputS
     if (CHANGES.has(name) || (name === "pob_config" && args?.set)) sync.dirty = true;
     // Each build in the undo history keeps the file it was synced with: pob_undo goes back to that file
     engine.tag = { ...sync };
-    return reply(shortenNote(name, note && out && typeof out === "object" && !Array.isArray(out) ? { ...note, ...out } : out));
+    const plain = out && typeof out === "object" && !Array.isArray(out);
+    return reply(shortenNote(name, plain ? { ...note, ...oldPobOnce(name, out), ...out } : out));
   } catch (e) { return fail(e); }
 });
 const RO = { readOnlyHint: true, openWorldHint: false };
@@ -245,9 +246,17 @@ function oldPob(info) {
   if (!info || info.channel === "folder") return null;
   if (info.installed_version === null) return `Tell the player first: no Path of Building (PoE2) is installed on this PC, so they cannot open or check a build. They download it from ${DOWNLOAD}.`;
   if (!info.newer_release) return null;
-  return `Tell the player first: their Path of Building is ${info.installed_version} and ${info.newer_release} is out. Items, gems and passives added since are missing from it. Offer to update it now: once they agree, call pob_update, which opens PoB and has it update itself.`;
+  return `Tell the player first: their Path of Building is ${info.installed_version} and ${info.newer_release} is out. Items, gems and passives added since are missing from it, and so are PoB's corrections: numbers can be off. Offer to update it for them now: once they agree, call pob_update, which opens PoB and has it update itself, with nothing to click.`;
 }
-// A newer PoB Verdict, when there is one (looked up at most every 6 hours, never waited for long)
+// Every number depends on it: said with the first result that comes after it is known, whatever the tool
+let toldOld = null;
+function oldPobOnce(name, out) {
+  const old = oldPob(engine.info);
+  if (!old || old === toldOld) return {};
+  toldOld = old;
+  return out.pob_advice || name === "pob_update" ? {} : { pob_advice: old };
+}
+// A newer PoB Verdict, when there is one (looked up at most once an hour, never waited for long)
 async function newerServer() {
   const found = await latest("server").catch(() => null);
   return found && compareVersions(found.version, VERSION) > 0 ? { pob_verdict_update: `PoB Verdict ${found.version} is out (this is ${VERSION}). How to update: https://github.com/Swih/pob-verdict#update` } : {};
@@ -956,8 +965,10 @@ if (listTools) handlers.set("tools/list", async (req, extra) => {
   })) };
 });
 
-process.on("SIGINT", () => { engine.close(); process.exit(0); });
-process.stdin.on("close", () => { engine.close(); process.exit(0); });
+// Not at once: on Windows, Node crashes when it exits while a request is starting
+const leave = () => { engine.close(); setTimeout(() => process.exit(0), 300); };
+process.on("SIGINT", leave);
+process.stdin.on("close", leave);
 await server.connect(new StdioServerTransport());
 engine.prepare();
 log(`v${VERSION} ready on stdio`);

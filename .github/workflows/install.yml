@@ -1,10 +1,11 @@
 # Installs PoB Verdict as a new player would, on a Windows PC without Node.js, Git or Path of Building, into the real
-# Claude Code and Codex; then again once Path of Building is there. After a release, and every week, it does so with
+# Claude Code and Codex; then with the Path of Building before the newest one, which it has update itself; then with the
+# newest. After a release, and every week, it does so with
 # the public command of the README.
 name: Install on a new PC
 on:
   push:
-    paths: [install.ps1, "src/launch.*", src/start.mjs, src/engine*.mjs, scripts/build-mcpb.mjs, package-lock.json, ".claude-plugin/**", ".codex-plugin/**", ".agents/**", .github/workflows/install.yml]
+    paths: [install.ps1, "src/launch.*", src/start.mjs, src/engine*.mjs, src/pob-app.mjs, scripts/build-mcpb.mjs, package-lock.json, ".claude-plugin/**", ".codex-plugin/**", ".agents/**", .github/workflows/install.yml]
   release: { types: [published] }
   schedule: [{ cron: "41 5 * * 1" }]
   workflow_dispatch:
@@ -56,6 +57,24 @@ jobs:
           Expect $said "\[OK\] Added to Claude Code"
           Expect $said "\[OK\] Added to Codex"
           if ($said -match "\[PROBLEM\]") { throw "a problem was found" }
+      - name: With an old Path of Building
+        run: |
+          . "$env:RUNNER_TEMP\player.ps1"
+          $gh = "$env:ProgramFiles\GitHub CLI\gh.exe"; $repo = "PathOfBuildingCommunity/PathOfBuilding-PoE2"
+          $new, $old = (& $gh release list --repo $repo --exclude-pre-releases --limit 2 --json tagName | ConvertFrom-Json).tagName
+          & $gh release download $old --repo $repo --pattern "*-Setup.exe" --dir "$env:RUNNER_TEMP\old"
+          Start-Process (Get-ChildItem "$env:RUNNER_TEMP\old\*.exe").FullName -ArgumentList "/S" -Wait
+          # The player has not said yes: told, and nothing is opened
+          Install
+          Expect $said "\[TO DO\] Update Path of Building to $($new.TrimStart('v'))"
+          if (Get-Process "Path of Building*") { throw "Path of Building was opened without a yes" }
+          $env:POB_VERDICT_UPDATE_POB = "yes"
+          Install
+          Expect $said "\[OK\] Path of Building is updat"
+          $manifest = "$env:APPDATA\Path of Building Community (PoE2)\manifest.xml"
+          for ($i = 0; $i -lt 60 -and (Get-Content $manifest -Raw) -notmatch "<Version[^>]*number=`"$($new.TrimStart('v'))`""; $i++) { Start-Sleep 5 }
+          if ($i -eq 60) { throw "Path of Building did not update itself" }
+          Stop-Process -Name "Path of Building*" -Force -ErrorAction SilentlyContinue
       - name: With Path of Building
         run: |
           . "$env:RUNNER_TEMP\player.ps1"

@@ -3,6 +3,7 @@
 # Needs no Git, no Node.js and no administrator rights. It puts the newest release in %USERPROFILE%\.pob-verdict,
 # adds it to Claude Code and Codex when they are there (Claude Desktop shows its own install window), then starts it
 # the way those apps do. Every line says [OK], [TO DO] (for you) or [PROBLEM], with what to do.
+# POB_VERDICT_UPDATE_POB=yes: updates an old Path of Building without asking (for an AI whose player said yes).
 # For tests: POB_VERDICT_BUNDLE (a .mcpb to install instead of the newest release), POB_VERDICT_HOME.
 function Install-PobVerdict {
   $ErrorActionPreference = "Stop"
@@ -24,8 +25,8 @@ function Install-PobVerdict {
   # The end of a program's answer, for a message
   function Last($run) { return (($run.text -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 2) -join " ").Trim() }
 
-  # Starts the server as an app would and asks it for pob_status: its text, or $null with the reason in $script:why
-  function Ask-Server {
+  # Starts the server as an app would and calls this tool: its text, or $null with the reason in $script:why
+  function Ask-Server($tool = "pob_status") {
     $info = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\cmd.exe", "/d /c call `"$app\src\launch.cmd `""
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.WorkingDirectory = $root
     $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
@@ -35,7 +36,7 @@ function Install-PobVerdict {
     try {
       $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"pob-verdict-installer","version":"1"}}}')
       $p.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
-      $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pob_status","arguments":{}}}')
+      $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"' + $tool + '","arguments":{}}}')
       $p.StandardInput.Flush()
       $end = (Get-Date).AddSeconds(180)
       while ((Get-Date) -lt $end) {
@@ -49,6 +50,25 @@ function Install-PobVerdict {
       try { $p.StandardInput.Close() } catch {}
       if (-not $p.WaitForExit(5000)) { & "$env:SystemRoot\System32\taskkill.exe" /PID $p.Id /T /F 2>$null | Out-Null }
     }
+  }
+
+  # A player at the keyboard presses Y or N. An AI running this, or no answer in a minute: no
+  function Ask-Yes($question) {
+    if ($env:POB_VERDICT_UPDATE_POB) { return $env:POB_VERDICT_UPDATE_POB -match "^(1|y|yes)$" }
+    $yes = $false
+    try {
+      if ([Console]::IsInputRedirected) { return $false }
+      while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
+      Write-Host "     $question (Y/N) " -NoNewline
+      $end = (Get-Date).AddSeconds(60)
+      while ((Get-Date) -lt $end) {
+        if (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 100; continue }
+        $key = "$([Console]::ReadKey($true).KeyChar)"
+        if ($key -match "^[yon]$") { $yes = $key -ne "n"; break } # o: oui
+      }
+      Write-Host $(if ($yes) { "Y" } else { "N" })
+    } catch {}
+    return $yes
   }
 
   # Removes a folder whole, or leaves it whole: Windows refuses to rename one whose files are in use
@@ -107,9 +127,21 @@ function Install-PobVerdict {
   }
   $status = $null; try { $status = $answer | ConvertFrom-Json } catch {}
   $pobMissing = $false
-  if ($status.pob_version) {
-    Say "OK" "It runs, with Path of Building $($status.pob_version)"
-    if ($status.pob_newest) { Say "TO DO" "Path of Building $($status.pob_newest) is out: yours lacks the newest items and skills. Open Path of Building and click Update Ready at the bottom left of its window, or say `"update my Path of Building`" in the new conversation." }
+  $newest = if ($answer -match "is too old for PoB Verdict \(PoB (\S+) is out\)") { $Matches[1] } else { $status.pob_newest }
+  if ($status.pob_version -or $newest) {
+    Say "OK" "It runs$(if ($status.pob_version) { ", with Path of Building $($status.pob_version)" })"
+    if ($newest) {
+      $update = $null
+      Write-Host "     Path of Building $newest is out: yours lacks the newest items, skills and corrections."
+      if (Ask-Yes "Update it now? Path of Building opens, updates and restarts by itself.") {
+        Write-Host "     Updating Path of Building..."
+        try { $update = (Ask-Server "pob_update" | ConvertFrom-Json).player_pob } catch {}
+      }
+      if ($update.state -match "^(updated|up_to_date)$") { Say "OK" "Path of Building is updated to $($update.version)" }
+      elseif ($update.state -eq "updating") { Say "OK" "Path of Building is updating itself. Its window can look frozen for a few minutes: leave it open, it restarts by itself" }
+      elseif ($update.tell_player) { Say "TO DO" $update.tell_player }
+      else { Say "TO DO" "Update Path of Building to ${newest}: say `"update my Path of Building`" in the new conversation, or open Path of Building and click Update Ready at the bottom left of its window." }
+    }
   } elseif ($answer -match "is not installed on this PC") {
     $pobMissing = $true
     Say "OK" "It runs"

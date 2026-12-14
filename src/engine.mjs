@@ -128,8 +128,12 @@ export class Engine {
     }
     if (Date.now() - this.lastNewerCheck > NEWER_POB_CHECK_MS) {
       this.lastNewerCheck = Date.now();
-      const root = this.info.root;
-      this.#choose().then((pob) => { if (!pob.note && pob.root !== root && this.info?.root === root) this.nextPob = pob; }).catch(() => {});
+      const info = this.info;
+      this.#choose().then((pob) => {
+        if (this.info !== info) return;
+        info.newer_release = pob.newer_release; // came out during this conversation: the player is told
+        if (!pob.note && pob.root !== info.root) this.nextPob = pob;
+      }).catch(() => {});
     }
     return false;
   }
