@@ -69,7 +69,10 @@ jobs:
         run: |
           . "$env:RUNNER_TEMP\player.ps1"
           $ErrorActionPreference = "Continue"
+          # Claude Code only starts servers in a folder the player trusted; the installer has already started this one
           $list = (& $claude mcp list 2>&1 | Out-String); Write-Host $list
-          Expect $list "pob-verdict:pob: .*Connected"
+          Expect $list "pob-verdict:pob: .*launch\.cmd"
+          $list = (& $claude plugin list 2>&1 | Out-String); Write-Host $list
+          Expect $list "(?s)pob-verdict@swih.*?Status: \S+ enabled"
           $list = (& $codex mcp list 2>&1 | Out-String -Width 400); Write-Host $list
           Expect $list "launch\.cmd"

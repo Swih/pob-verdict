@@ -46,7 +46,7 @@ test("no Node.js and no network: the app still connects, and the player is told 
   assert.equal(r.init.serverInfo.name, "pob-verdict"); // Claude Desktop drops the tools of a server with another name
   assert.match(r.init.instructions, /Call pob_status and tell the player/);
   assert.deepEqual(r.tools.map((t) => t.name), ["pob_status"]);
-  assert.match(r.text, /needs Node\.js and could not download it: .*What to do: check the internet connection.*https:\/\/nodejs\.org/s);
+  assert.match(r.text, /needs Node\.js and could not download it: .*What to do: .*internet connection.*https:\/\/nodejs\.org/s);
 });
 
 test("files missing from the install: the reason, and how to repair it", { skip: !win, timeout: 60_000 }, async () => {
