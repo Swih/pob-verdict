@@ -38,7 +38,7 @@ function Get-Node {
     Move-Item "$work\$name" (Join-Path $root "node")
   } catch {
     $why = $_.Exception; while ($why.InnerException) { $why = $why.InnerException }
-    [IO.File]::WriteAllText($problem, "PoB Verdict needs Node.js and could not download it: $($why.Message.Trim().TrimEnd('.')). What to do: check the internet connection, then close and reopen this app. If it fails again, install Node.js by hand from https://nodejs.org (the LTS button, then Next until the end), restart the PC and open a new conversation.", $utf8)
+    [IO.File]::WriteAllText($problem, "PoB Verdict needs Node.js and could not download it: $($why.Message.Trim().TrimEnd('.')). What to do: 1. Check the internet connection (a VPN, a proxy or an antivirus can block nodejs.org), then try again: open a new conversation. 2. If it fails again, install Node.js by hand from https://nodejs.org (the LTS button, then Next until the end), restart the PC, then try again.", $utf8)
     throw
   } finally {
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

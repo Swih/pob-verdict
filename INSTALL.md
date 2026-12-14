@@ -4,31 +4,33 @@ You are installing PoB Verdict for a Path of Exile 2 player: an MCP server that 
 
 ## 1. Run the installer
 
-Windows 10 or 11 only (PoB's engine does not run elsewhere: on another system, say so and stop). In PowerShell:
+Windows 10 or 11 only: there is no version for Mac or Linux, where you say so and stop. In PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex
 ```
 
-It takes about 15 seconds, up to 2 minutes on a slow line. It needs the network and writes to the player's home folder: if your sandbox blocks that, ask for the approval. You can [read it](https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1) first. It:
+It takes about 15 seconds, up to 2 minutes on a slow line. It needs the network and writes to the player's home folder: if your sandbox blocks that, ask for the approval and tell the player why (it downloads PoB Verdict from GitHub and sets it up). You can [read it](https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1) first. It:
 
-- puts the newest release in `%USERPROFILE%\.pob-verdict`, and Node.js with it when the PC has none that fits (from nodejs.org, only in that folder). No Git needed;
+- puts the newest release in `%USERPROFILE%\.pob-verdict`, and Node.js with it when the PC has none that fits (from nodejs.org, only in that folder: nothing to ask the player). No Git needed;
 - starts the server once, the way the player's app will, and looks for their PoB;
-- adds the plugin to Claude Code and to Codex, whichever are there. With only Claude Desktop, it opens its install window.
+- adds the plugin to Claude Code and to Codex, whichever are there. With only Claude Desktop, it opens its install window, where the player clicks **Install**.
 
 ## 2. Act on what it prints
 
 | Line | What you do |
 |---|---|
 | `[OK]` | Nothing |
-| `[TO DO]` | Tell the player, in their language, with the link it gives. The usual one is PoB itself, missing or old: PoB Verdict drives the player's own PoB and computes nothing without it. Leave PoB's setup to the player: started by you, it can end up in a folder only your app sees |
-| `[PROBLEM]` | Do what the line says, then run the command again: it repairs what is there. Still the same after that: give the player the whole output and <https://github.com/Swih/pob-verdict/issues/new> |
+| `[TO DO]` PoB is not on this PC | Give the player the link, in their language: PoB Verdict drives their own PoB and computes nothing without it. They install it themselves: started by you, its setup can end up in a folder only your app sees. Nothing to run again afterwards |
+| `[TO DO]` a newer PoB is out | Tell the player. They update it in PoB, or ask for it in the new conversation, where you will have `pob_update`. Not now |
+| `[TO DO]` anything else | Tell the player what the line says |
+| `[PROBLEM]` | Do what the line says, or have the player do what you cannot, then run the command again yourself: it repairs what is there. Still the same after that: write the report for the player (the whole output) and give them <https://github.com/Swih/pob-verdict/issues/new> to paste it |
 
 Do not replace the installer with your own steps when it fails: its message says what is wrong.
 
 ## 3. Hand over
 
-The tools appear in a **new conversation**, not in this one. Tell the player to open one and to say, for example:
+The tools appear in a **new conversation**, not in this one. Tell the player to open one in this same app and to say, in their own language:
 
 > Here is my build: `<PoB code or pobb.in link>`. What should I upgrade first? Then compare me with the best players of my class.
 

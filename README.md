@@ -88,7 +88,7 @@ It takes about 15 seconds. It adds PoB Verdict to Claude Code and to Codex, whic
 [OK] Added to Claude Code (the app's Code tab and the terminal)
 [OK] Added to Codex
 
-Next: open a NEW conversation in Claude Code or Codex and say:
+Next: open a NEW conversation in Claude Code (Claude app: the Code tab) or Codex (not the one you are in) and say:
   Here is my Path of Exile 2 build: <your PoB code or pobb.in link>. What should I upgrade first?
 ```
 

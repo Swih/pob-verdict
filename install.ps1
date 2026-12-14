@@ -109,14 +109,14 @@ function Install-PobVerdict {
   $pobMissing = $false
   if ($status.pob_version) {
     Say "OK" "It runs, with Path of Building $($status.pob_version)"
-    if ($status.pob_newest) { Say "TO DO" "Path of Building $($status.pob_newest) is out: yours lacks the newest items and skills. Ask your AI app `"update my Path of Building`", or open Path of Building and click Update Ready at the bottom left." }
+    if ($status.pob_newest) { Say "TO DO" "Path of Building $($status.pob_newest) is out: yours lacks the newest items and skills. Open Path of Building and click Update Ready at the bottom left of its window, or say `"update my Path of Building`" in the new conversation." }
   } elseif ($answer -match "is not installed on this PC") {
     $pobMissing = $true
     Say "OK" "It runs"
     Say "TO DO" "Path of Building (PoE2) is not on this PC, and PoB Verdict computes nothing without it. Download it, run it, click Next until the end: $pobSetup"
   } else {
     Say "PROBLEM" "PoB Verdict does not run: $(if ($answer) { $answer } else { $script:why })"
-    Write-Host "     Then run this again: $again"
+    Write-Host "     To try again: $again"
     Write-Host "     Still the same? Copy all these lines into $site/issues/new"
     return 1
   }
@@ -130,7 +130,7 @@ function Install-PobVerdict {
     $r = Run $claude @("plugin", "marketplace", "add", $app)
     if ($r.ok) { $r = Run $claude @("plugin", "install", "pob-verdict@swih") }
     if ($r.ok) { $r = Run $claude @("plugin", "update", "pob-verdict@swih") } # when an older version was there
-    if ($r.ok) { $added += "Claude Code"; Say "OK" "Added to Claude Code (the app's Code tab and the terminal)" }
+    if ($r.ok) { $added += "Claude Code (Claude app: the Code tab)"; Say "OK" "Added to Claude Code (the app's Code tab and the terminal)" }
     else { $failed = $true; Say "PROBLEM" "Claude Code refused the plugin: $(Last $r) In Claude Code, type: /plugin marketplace add $app   then: /plugin install pob-verdict@swih" }
     $settings = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { $env:USERPROFILE }
     $own = $null; try { $own = (Get-Content "$settings\.claude.json" -Raw -Encoding UTF8 | ConvertFrom-Json).mcpServers.pob } catch {}
@@ -161,7 +161,7 @@ function Install-PobVerdict {
   Get-ChildItem $root -Directory -Filter "app-*" | Where-Object { $_.FullName -ne $app -and $_.Name -notlike "*.old" } | Sort-Object LastWriteTime -Descending | Select-Object -Skip 1 | ForEach-Object { [void](Clear-Folder $_.FullName) }
 
   Write-Host ""
-  Write-Host "Next: $(if ($pobMissing) { 'install Path of Building (above), then ' })open a NEW conversation in $($added -join ' or ') and say:"
+  Write-Host "Next: $(if ($pobMissing) { 'install Path of Building (above), then ' })open a NEW conversation in $($added -join ' or ') (not the one you are in) and say:"
   Write-Host "  Here is my Path of Exile 2 build: <your PoB code or pobb.in link>. What should I upgrade first?"
   Write-Host "To update PoB Verdict later, or to repair it: run this same command again."
   return 0

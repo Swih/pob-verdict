@@ -46,6 +46,6 @@ if (missing().length) {
       failed = r.status !== 0 || missing().length > 0;
     }
   } finally { if (mine) try { fs.rmdirSync(lock); } catch {} }
-  if (failed) giveUp(`PoB Verdict could not download the packages it needs (npm). What to do: check the internet connection, then close and reopen this app. If it fails again, run the installer, which brings them along: https://github.com/Swih/pob-verdict#install`);
+  if (failed) giveUp(`PoB Verdict could not download the packages it needs (npm). What to do: 1. Check the internet connection, then open a new conversation. 2. If it fails again, run the installer, which brings them along: https://github.com/Swih/pob-verdict#install`);
 }
 try { await import("./server.mjs"); } catch (e) { giveUp(`PoB Verdict could not start: ${String(e?.message ?? e).split("\n")[0]}. What to do: run the installer again, it repairs the install: https://github.com/Swih/pob-verdict#install`); }
