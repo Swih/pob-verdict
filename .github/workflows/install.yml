@@ -30,7 +30,8 @@ jobs:
           gh release download --repo openai/codex --pattern "codex-x86_64-pc-windows-msvc.exe.zip" --dir $env:RUNNER_TEMP
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin" | Out-Null
           Expand-Archive "$env:RUNNER_TEMP\codex-x86_64-pc-windows-msvc.exe.zip" "$env:RUNNER_TEMP\codex"
-          Move-Item "$env:RUNNER_TEMP\codex\codex*.exe" "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin\codex.exe"
+          Rename-Item "$env:RUNNER_TEMP\codex\codex-x86_64-pc-windows-msvc.exe" "codex.exe"
+          Move-Item "$env:RUNNER_TEMP\codex\*" "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin"
       - name: Write the player's PowerShell
         run: |
           Rename-Item "$env:ProgramFiles\nodejs" "nodejs-off" -ErrorAction SilentlyContinue

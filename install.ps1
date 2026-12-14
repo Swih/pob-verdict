@@ -80,7 +80,7 @@ function Install-PobVerdict {
     }
   } catch {
     $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
-    Say "PROBLEM" "Could not download PoB Verdict from github.com: $($e.Message.Trim()) Check the internet connection (a VPN, proxy or antivirus can block it), then run this again: $again"; return 1
+    Say "PROBLEM" "Could not download PoB Verdict from github.com: $($e.Message.Trim().TrimEnd('.')). Check the internet connection (a VPN, proxy or antivirus can block it), then run this again: $again"; return 1
   }
   try {
     if (Test-Path $new) { Remove-Item $new -Recurse -Force }
@@ -94,7 +94,7 @@ function Install-PobVerdict {
     # For an app set up by hand: the same path whatever the version
     [IO.File]::WriteAllText((Join-Path $root "launch.cmd"), "@call `"%~dp0$(Split-Path $app -Leaf)\src\launch.cmd`" %*`r`n", $utf8)
   } catch {
-    Say "PROBLEM" "Could not write PoB Verdict to ${root}: $($_.Exception.Message.Trim()) Check that the disk is not full and that the antivirus does not block it, then run this again: $again"; return 1
+    Say "PROBLEM" "Could not write PoB Verdict to ${root}: $($_.Exception.Message.Trim().TrimEnd('.')). Check that the disk is not full and that the antivirus does not block it, then run this again: $again"; return 1
   }
   Say "OK" "PoB Verdict $version is in $app"
 
@@ -116,7 +116,8 @@ function Install-PobVerdict {
     Say "TO DO" "Path of Building (PoE2) is not on this PC, and PoB Verdict computes nothing without it. Download it, run it, click Next until the end: $pobSetup"
   } else {
     Say "PROBLEM" "PoB Verdict does not run: $(if ($answer) { $answer } else { $script:why })"
-    Write-Host "     If this stays after a second try, copy all these lines into $site/issues/new"
+    Write-Host "     Then run this again: $again"
+    Write-Host "     Still the same? Copy all these lines into $site/issues/new"
     return 1
   }
 
