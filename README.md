@@ -83,7 +83,7 @@ irm https://raw.githubusercontent.com/Swih/pob-verdict/main/install.ps1 | iex
 It takes about 15 seconds. It adds PoB Verdict to Claude Code and to Codex, whichever you have, then starts it once to check that it works with your Path of Building:
 
 ```
-[OK] PoB Verdict 0.39.0 is in C:\Users\you\.pob-verdict\app-0.39.0
+[OK] PoB Verdict 0.40.0 is in C:\Users\you\.pob-verdict\app-0.40.0
 [OK] It runs, with Path of Building 0.26.0
 [OK] Added to Claude Code (the app's Code tab and the terminal)
 [OK] Added to Codex

@@ -18,7 +18,7 @@ import { Collector, clipboardBuild } from "./clipboard.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 import { CURRENT_LEAGUE, withTradeLinks } from "./trade.mjs";
 
-const VERSION = "0.39.0";
+const VERSION = "0.40.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
