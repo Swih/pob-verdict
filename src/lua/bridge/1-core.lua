@@ -1034,7 +1034,14 @@ for id, ge in pairs(type(data) == "table" and data.skills or {}) do
 			-- The Calcs tab keeps its own stat set
 			local function releases(set) return set and set.skillFlags and set.skillFlags.channelRelease end
 			if Skill.on and d and d.channelTimeMultiplier and not d.hitTimeMultiplier and not d.hitTimeOverride and (releases(eff.statSet) or releases(eff.statSetCalcs)) then
-				d.hitTimeMultiplier = d.channelTimeMultiplier
+				local n, cd = d.channelTimeMultiplier, output and tonumber(output.Cooldown)
+				-- PoB multiplies the time between two casts, cooldown included: one release per channel, or per cooldown when that is longer
+				if cd and cd > 0 and not skill.skillModList:Flag(skill.skillCfg, "CooldownDoesNotLimitSkillSpeed") then
+					local attack = ge.skillTypes and ge.skillTypes[SkillType.Attack] -- its time per cast is the weapon's, not known here
+					local cast = not attack and (ge.castTime or 1) / calcLib.mod(skill.skillModList, skill.skillCfg, "Speed") / (output.ActionSpeedMod or 1) or 0
+					n = math.max(cast * n, cd) / math.max(cast, cd)
+				end
+				d.hitTimeMultiplier = n
 				Skill.release[id] = true
 			end
 			return r
@@ -1627,7 +1634,7 @@ function M.selfcheck()
 		need(okVars and type(vars) == "table" and #vars > 0, "Modules.ConfigOptions")
 		need(build.skillsTab and type(build.skillsTab.FindSkillGem) == "function" and type(build.skillsTab.ProcessSocketGroup) == "function"
 			and type(build.skillsTab.ProcessGemLevel) == "function", "skillsTab gem handling")
-		need(type(calcLib) == "table" and type(calcLib.canGrantedEffectSupportActiveSkill) == "function", "calcLib.canGrantedEffectSupportActiveSkill")
+		need(type(calcLib) == "table" and type(calcLib.canGrantedEffectSupportActiveSkill) == "function" and type(calcLib.mod) == "function", "calcLib.canGrantedEffectSupportActiveSkill / mod")
 		need(build.data and build.data.gems, "build.data.gems")
 		do
 			-- Blind chance is the BlindChance modifier (summary checks a config that blinds the enemy against it)

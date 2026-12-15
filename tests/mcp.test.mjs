@@ -1151,7 +1151,14 @@ test("an argument that does not exist is refused, not dropped", async () => {
   assert.match((await call("pob_summary", { full: true })).error, /unknown 'full'/);
 });
 
-test("a build on an older passive tree: said first, and in a tree plan", async () => {
+// The suite also runs on older PoB releases: what they lack is skipped there, never on a recent one
+const pobSince = async (minor) => {
+  const [a, b] = (await call("pob_status")).pob_version.split(".").map(Number);
+  return Number.isNaN(a + b) || a > 0 || b >= minor; // the dev branch can have no number
+};
+
+test("a build on an older passive tree: said first, and in a tree plan", async (t) => {
+  if (!await pobSince(25)) return t.skip("this PoB has no tree newer than the build's");
   await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "old tree" });
   const s = await call("pob_summary");
   assert.match(s.checks[0], /passive tree of game version 0\.5; the game is on \d+\.\d+.*Convert to/);
@@ -1168,7 +1175,9 @@ test("a skill PoB shows as an average hit counts per second: cast speed and igni
   assert.ok(!ap.error, ap.error);
   const s = await call("pob_summary"), k = s.key_stats;
   assert.equal(s.main_skill.skill, "Flameblast");
-  assert.ok(k.TotalDPS < k.AverageHit * k.Speed / 2, `one hit per release, not per cast of the channel: ${k.TotalDPS} per second, ${k.AverageHit} x ${k.Speed}`);
+  // Before PoB 0.26 Flameblast has a cooldown of 10 s, longer than its channel: one release per cooldown
+  const recharges = k.Speed < 0.2, per = k.TotalDPS / (k.AverageHit * k.Speed);
+  assert.ok(recharges ? Math.abs(per - 1) < 0.01 : per < 0.5, `one hit per release, not per cast of the channel: ${k.TotalDPS} per second, ${k.AverageHit} x ${k.Speed}`);
   assert.ok(Math.abs(k.CombinedDPS - k.AverageHit) > 1, "CombinedDPS is not one average hit");
   assert.ok(k.CombinedDPS >= k.TotalDPS && k.CombinedDPS !== fire.CombinedDPS);
   const ex = await call("pob_explain", { stat: "CombinedDPS" });
@@ -1177,7 +1186,7 @@ test("a skill PoB shows as an average hit counts per second: cast speed and igni
   const gems = [{ group: 1, gem: "Flameblast", stages: 10 }];
   const w = await call("pob_what_if", { scenarios: [{ gems }, { gems, config: { customMods: "25% increased Cast Speed" } }] });
   const [slow, fast] = w.results.map((r) => r.changes.CombinedDPS.after);
-  assert.ok(fast > slow * 1.05, `${slow} without, ${fast} with 25% increased Cast Speed`);
+  assert.ok(recharges ? fast >= slow : fast > slow * 1.05, `${slow} without, ${fast} with 25% increased Cast Speed`);
 });
 
 test("stages and parts of a skill: shown, measured, applied, and back with undo", async () => {
@@ -1209,19 +1218,21 @@ test("stages and parts of a skill: shown, measured, applied, and back with undo"
 test("a support that lowers the damage is named, not called 'measured little'", async () => {
   const r = await call("pob_suggest_gems", { group: 1, limit: 1 });
   const low = r.current_supports.filter((g) => g.lowers_metric);
-  assert.ok(low.length > 0, JSON.stringify(r.current_supports).slice(0, 800));
   assert.ok(low.every((g) => g.worth_pct < 0 && !g.measured_little));
+  assert.ok(r.current_supports.every((g) => g.lowers_metric || !(g.worth_pct <= -1)), JSON.stringify(r.current_supports).slice(0, 800));
+  if (await pobSince(26)) assert.ok(low.length > 0, "Fire Penetration lowers this Fireball since PoB 0.26");
 });
 
-test("an old passive tree is converted in one call: what is lost is said, and undo brings it back", async () => {
+test("an old passive tree is converted in one call: what is lost is said, and undo brings it back", async (t) => {
+  if (!await pobSince(25)) return t.skip("this PoB has no tree newer than the build's");
   await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "convert" });
   const s = await call("pob_summary");
-  const r = await call("pob_apply", { convert_tree: true }), t = r.tree_conversion;
-  assert.ok(t, JSON.stringify(r).slice(0, 400));
-  assert.equal(t.kept + t.lost_small + t.lost_notables.length, s.passive_points.used, "every passive is kept or listed as lost");
+  const r = await call("pob_apply", { convert_tree: true }), conv = r.tree_conversion;
+  assert.ok(conv, JSON.stringify(r).slice(0, 400));
+  assert.equal(conv.kept + conv.lost_small + conv.lost_notables.length, s.passive_points.used, "every passive is kept or listed as lost");
   const c = await call("pob_summary");
   assert.ok(!c.checks.some((x) => /passive tree of game version/.test(x)), c.checks[0]);
-  assert.equal(c.passive_points.unspent, t.points_to_spend);
+  assert.equal(c.passive_points.unspent, conv.points_to_spend);
   assert.match((await call("pob_apply", { convert_tree: true })).error, /already/);
   await call("pob_undo");
   const back = await call("pob_summary");
