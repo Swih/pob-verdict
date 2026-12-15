@@ -1676,6 +1676,13 @@ function M.selfcheck()
 				and (type(build.itemsTab.GetWeaponSetCount) ~= "function" or build.itemsTab.activeItemSet.weaponSet == 1), "item set weaponSet (the weapon set in use)")
 			need(build.itemsTab.activeItemSet and build.itemsTab.slots["Weapon 1 Swap"] and build.itemsTab.slots["Weapon 1 Swap"].weaponSet == 2, "item set weapon swap slots")
 			local okR, rr = pcall(function() return newItem("Rarity: RARE\nTest Helm\nRusted Greathelm\nSockets: S") end)
+			-- Damage per second of average-hit and channel-release skills, parts and stages, the conversion of an old tree
+			local calcs = build.calcsTab.calcs
+			need(type(calcs) == "table" and calcs.skillWrapped ~= nil and calcs.skillWrapped == calcs.offence, "calcs.offence reached through LoadModule (damage per second of average-hit skills)")
+			local blast, ball = data.skills.FlameblastPlayer, data.skills.FireballPlayer
+			need(blast and type(blast.preDamageFunc) == "function", "grantedEffect.preDamageFunc (channelled skills that deal their damage at the release)")
+			need(ball and type(ball.statSets) == "table" and #ball.statSets > 1 and type(ball.statSets[1].label) == "string", "grantedEffect.statSets labels (the part of a skill PoB computes)")
+			need(build.treeTab and type(build.treeTab.ConvertToVersion) == "function", "treeTab:ConvertToVersion (an old tree converted)")
 			need(okR and rr and type(rr.runes) == "table" and rr.itemSocketCount == 1 and type(rr.UpdateRunes) == "function", "item.runes, itemSocketCount and item:UpdateRunes")
 			-- gear_score trade_search: trade ids in PoB's mod data, resistances read from an item's mods
 			need(data.itemMods and data.itemMods.Item and data.itemMods.Item.Strength1 and type(data.itemMods.Item.Strength1.tradeHashes) == "table", "item mods' tradeHashes (trade stat ids)")

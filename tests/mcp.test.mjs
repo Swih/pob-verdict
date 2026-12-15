@@ -1161,6 +1161,122 @@ test("a build on an older passive tree: said first, and in a tree plan", async (
   await call("pob_undo");
 });
 
+test("a skill PoB shows as an average hit counts per second: cast speed and ignite are worth something", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "average" });
+  const fire = (await call("pob_summary")).key_stats;
+  const ap = await call("pob_apply", { gems: [{ group: 1, add: "Flameblast", remove: "Fireball" }] });
+  assert.ok(!ap.error, ap.error);
+  const s = await call("pob_summary"), k = s.key_stats;
+  assert.equal(s.main_skill.skill, "Flameblast");
+  assert.ok(k.TotalDPS < k.AverageHit * k.Speed / 2, `one hit per release, not per cast of the channel: ${k.TotalDPS} per second, ${k.AverageHit} x ${k.Speed}`);
+  assert.ok(Math.abs(k.CombinedDPS - k.AverageHit) > 1, "CombinedDPS is not one average hit");
+  assert.ok(k.CombinedDPS >= k.TotalDPS && k.CombinedDPS !== fire.CombinedDPS);
+  const ex = await call("pob_explain", { stat: "CombinedDPS" });
+  assert.ok(ex.formula.length > 0, JSON.stringify(ex).slice(0, 400));
+  // At 10 stages: at 1, the game's minimum channel time (0.49 s) hides the cast speed
+  const gems = [{ group: 1, gem: "Flameblast", stages: 10 }];
+  const w = await call("pob_what_if", { scenarios: [{ gems }, { gems, config: { customMods: "25% increased Cast Speed" } }] });
+  const [slow, fast] = w.results.map((r) => r.changes.CombinedDPS.after);
+  assert.ok(fast > slow * 1.05, `${slow} without, ${fast} with 25% increased Cast Speed`);
+});
+
+test("stages and parts of a skill: shown, measured, applied, and back with undo", async () => {
+  // Flameblast from the test before
+  const s = await call("pob_summary"), m = s.main_skill;
+  assert.ok(m.stages === 1 && m.max_stages > 1, JSON.stringify(m));
+  assert.ok(s.checks.some((c) => /Flameblast.*stage/.test(c)), JSON.stringify(s.checks).slice(0, 800));
+  const full = { gems: [{ group: 1, gem: "Flameblast", stages: m.max_stages }] };
+  const what = (await call("pob_what_if", { scenarios: [full] })).results[0].changes.CombinedDPS;
+  assert.ok(what.pct > 10);
+  assert.deepEqual((await call("pob_summary")).key_stats, s.key_stats, "the what-if leaves the stages as they were");
+  const real = await call("pob_apply", full);
+  assert.ok(Math.abs(real.changes.CombinedDPS.after - what.after) < 0.05, `${what.after} predicted, ${real.changes.CombinedDPS.after} in PoB`);
+  const gem = (await call("pob_get_skills")).groups[0].gems.find((g) => g.name === "Flameblast");
+  assert.deepEqual([gem.stages, gem.max_stages], [m.max_stages, m.max_stages]);
+  await call("pob_undo");
+  assert.deepEqual((await call("pob_summary")).key_stats, s.key_stats);
+  await call("pob_undo"); // back to Fireball
+  const ball = (await call("pob_summary")).main_skill;
+  assert.ok(ball.parts.length > 1 && ball.parts.includes(ball.part), JSON.stringify(ball));
+  const bad = await call("pob_what_if", { scenarios: [{ gems: [{ group: 1, gem: "Fireball", part: "Nope" }] }] });
+  assert.match(JSON.stringify(bad), /no part 'Nope'.*Its parts/);
+  const other = ball.parts.find((p) => p !== ball.part);
+  await call("pob_apply", { gems: [{ group: 1, gem: "Fireball", part: other }] });
+  assert.equal((await call("pob_summary")).main_skill.part, other);
+  await call("pob_undo");
+});
+
+test("a support that lowers the damage is named, not called 'measured little'", async () => {
+  const r = await call("pob_suggest_gems", { group: 1, limit: 1 });
+  const low = r.current_supports.filter((g) => g.lowers_metric);
+  assert.ok(low.length > 0, JSON.stringify(r.current_supports).slice(0, 800));
+  assert.ok(low.every((g) => g.worth_pct < 0 && !g.measured_little));
+});
+
+test("an old passive tree is converted in one call: what is lost is said, and undo brings it back", async () => {
+  await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "convert" });
+  const s = await call("pob_summary");
+  const r = await call("pob_apply", { convert_tree: true }), t = r.tree_conversion;
+  assert.ok(t, JSON.stringify(r).slice(0, 400));
+  assert.equal(t.kept + t.lost_small + t.lost_notables.length, s.passive_points.used, "every passive is kept or listed as lost");
+  const c = await call("pob_summary");
+  assert.ok(!c.checks.some((x) => /passive tree of game version/.test(x)), c.checks[0]);
+  assert.equal(c.passive_points.unspent, t.points_to_spend);
+  assert.match((await call("pob_apply", { convert_tree: true })).error, /already/);
+  await call("pob_undo");
+  const back = await call("pob_summary");
+  assert.deepEqual([back.key_stats, back.passive_points], [s.key_stats, s.passive_points]);
+});
+
+test("loading a build: its saved numbers are compared, and the worn items PoB drops are named", async () => {
+  const code = fs.readFileSync(path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), "utf8").trim();
+  const xml = zlib.inflateSync(Buffer.from(code.replace(/-/g, "+").replace(/_/g, "/"), "base64")).toString("utf8");
+  const first = await call("pob_load_build", { xml });
+  const at = (life) => xml.replace(/<PlayerStat stat="[^"]*"[^>]*\/>/g, "").replace(/(<Build\b[^>]*>)/, `$1<PlayerStat stat="Life" value="${life}"/>`);
+  assert.match((await call("pob_load_build", { xml: at(first.key_stats.Life) })).saved_numbers ?? "", /Life/);
+  const older = await call("pob_load_build", { xml: at(5000) });
+  assert.ok(older.checks.some((c) => /Life 5000, now \d+ \(-\d+%\)/.test(c)), JSON.stringify(older.checks).slice(0, 600));
+  const lost = await call("pob_load_build", { xml: xml.replace("Twig Circlet", "Expert Wicker Tiara") });
+  assert.match(lost.checks[0], /PoB dropped worn items.*Helmet: Hate Crown, Expert Wicker Tiara/);
+  assert.ok(!first.checks.some((c) => /dropped worn items/.test(c)));
+});
+
+test("custom modifiers PoB cannot read are said", async () => {
+  const w = await call("pob_what_if", { scenarios: [{ config: { customMods: "20% increased Cast Speed\nYour Fireballs sing lullabies" } }] });
+  assert.deepEqual(w.unread_lines.lines, ["customMods: 'Your Fireballs sing lullabies'"]);
+});
+
+test("three weapon sets (Master at Arms): each one computed, with its free passives", async (t) => {
+  const b = await call("pob_new_build", { class: "Duelist", ascendancy: "Master at Arms", level: 90 });
+  const node = b.error ? null : (await call("pob_search_tree", { query: "Gain an additional Weapon Set" })).nodes?.[0];
+  if (!node) return t.skip("this PoB has no third weapon set");
+  await call("pob_apply", { allocate: [node.id] });
+  const sword = (n, inc) => `Rarity: RARE\nTest ${n}\nShortsword\nImplicits: 0\n${inc}% increased Physical Damage`;
+  const eq = await call("pob_apply", { equip: [["Weapon 1", 50], ["Weapon 1 Swap", 100], ["Weapon 1 Set 3", 170]].map(([slot, inc]) => ({ slot, item_text: sword(inc, inc) })) });
+  if (/slot/i.test(eq.error ?? "")) return t.skip("this PoB has no third weapon set");
+  const { sets } = await call("pob_weapon_sets", { spend: false });
+  assert.equal(sets.length, 3);
+  assert.ok(sets[0].stats.CombinedDPS < sets[1].stats.CombinedDPS && sets[1].stats.CombinedDPS < sets[2].stats.CombinedDPS, "each set uses its own weapon");
+  const near = (await call("pob_search_tree", { query: "Attack Damage" })).nodes.filter((n) => n.path_cost <= 3)[0];
+  const ap = await call("pob_apply", { allocate: [near.id], weapon_set: 3 });
+  assert.ok(ap.done.some((d) => /weapon set 3/.test(d)), JSON.stringify(ap.done ?? ap.error));
+  const ws = await call("pob_weapon_sets", { spend: false });
+  assert.deepEqual(ws.sets.map((s) => s.passives_used), [0, 0, near.path_cost]);
+  assert.deepEqual(ws.sets.map((s) => s.free_passives), [near.path_cost, near.path_cost, 0], "the sets with fewer passives have the difference for free");
+});
+
+test("a build saved on its second weapon set is read on that set", async () => {
+  const code = fs.readFileSync(path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), "utf8").trim();
+  const xml = zlib.inflateSync(Buffer.from(code.replace(/-/g, "+").replace(/_/g, "/"), "base64")).toString("utf8");
+  await call("pob_load_build", { xml });
+  assert.equal((await call("pob_weapon_sets", { spend: false })).active_set, 1);
+  const on2 = xml.replace(/<(Items|ItemSet)\b([^>]*)>/g, (m, tag, rest) => `<${tag}${rest.replace(/\s(useSecondWeaponSet|weaponSet)="[^"]*"/g, "")} useSecondWeaponSet="true" weaponSet="2">`);
+  await call("pob_load_build", { xml: on2 });
+  const ws = await call("pob_weapon_sets", { spend: false });
+  assert.equal(ws.active_set, 2);
+  assert.ok(ws.sets[0].stats.CombinedDPS > ws.sets[1].stats.CombinedDPS, "the wand is on set 1");
+});
+
 test("a tree plan that only pays while the enemy is Shocked comes with one that pays anyway", async () => {
   // The fixture's config says Shocked; nothing in the build shocks
   const r = await call("pob_optimize_tree", { extra_points: 5 });

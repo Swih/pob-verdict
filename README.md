@@ -173,10 +173,10 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 
 | Tool | What it does |
 |---|---|
-| `pob_load_build` | Load the PoB code you copied (`clipboard`), a PoB code, a link (pobb.in, Maxroll, pob.codes, poe2db, pastebin, rentry), a `.xml` file, raw XML, or a build saved in your PoB Builds folder (by name, or the last one saved). A saved build is read again when you save it in PoB; if you changed it here too, you are warned instead |
+| `pob_load_build` | Load the PoB code you copied (`clipboard`), a PoB code, a link (pobb.in, Maxroll, pob.codes, poe2db, pastebin, rentry), a `.xml` file, raw XML, or a build saved in your PoB Builds folder (by name, or the last one saved). It says when the numbers saved in the build differ from your PoB's today, and which worn items PoB dropped because the game renamed their base. A saved build is read again when you save it in PoB; if you changed it here too, you are warned instead |
 | `pob_new_build` | Start from a class, ascendancy and level |
 | `pob_summary` | Main skill, key stats, PoB's own sidebar and warnings, the enemy the numbers are computed against, the config options you changed, whether the skill can be cast nonstop on your mana, passive points used and available, the skills Full DPS adds up, and the assumptions to question (an enemy state no skill in the build causes, custom modifiers and what they are worth, an ailment effect typed in by hand against PoB's own value, the enemy distance left at PoB's default with the damage at 4 to 10 m, gems this PoB has no data for, jewels in sockets that are not allocated, item lines PoB cannot read) |
-| `pob_get_skills` / `pob_get_items` | Skill groups and gems (with their level after +level modifiers), equipped items |
+| `pob_get_skills` / `pob_get_items` | Skill groups and gems (with their level after +level modifiers, the part of the skill PoB computes and its stages), equipped items |
 | `pob_config` | Read the combat config (what the DPS assumes) and what each option you changed is worth in DPS and EHP, find options, change them |
 | `pob_search_tree` | Find passives by name or stat, with their point cost and the config option behind each condition, or list your allocated tree |
 | `pob_compare_gear` | Choose between items (pasted, or uniques by name) under constraints against a chosen enemy, and find the owned item that restores a broken cap; the verdict states what the choice costs (an off-hand taken out, energy shield, mana, an anoint or a granted skill) |
@@ -192,14 +192,14 @@ In Claude Code and Codex, the `min-max` skill loads by itself when you talk abou
 | `pob_rank_mods` | What each affix that can roll on the base is worth for your build, in that slot; a better tier of a mod the item already has replaces it. Also every notable an amulet can be anointed with, and every rune or soul core for a socket |
 | `pob_jewel_sockets` | Try a jewel (pasted, or one you already have in a socket) in every socket of the tree: the allocated ones first, the others with the points they cost. Radius jewels are computed with the passives in their radius |
 | `pob_worth` | What each piece of the build is worth: every item, jewel, skill group, support, notable, keystone and config option you changed, taken out alone and measured in DPS and EHP. Also the pieces the objective is better without, and those PoB counts nothing for |
-| `pob_weapon_sets` | PoE2 weapon set passives: each set computed apart (stats, the skills it enables, what each of its passives is worth), and a plan for the free points of each set. `pob_apply` and `pob_what_if` take a `weapon_set` to allocate on one set |
+| `pob_weapon_sets` | PoE2 weapon set passives: each set computed apart, the third one of the Master at Arms included (stats, the skills it enables, what each of its passives is worth), and a plan for the free points of each set. `pob_apply` and `pob_what_if` take a `weapon_set` to allocate on one set |
 | `pob_meta` | Compare your build with the best players of your class and skill: it gives the poe.ninja link to open, collects the PoB codes you copy there, and returns one line per player, what they share that you lack (supports on your main skill, notables, keystones, uniques, anoints, gear affixes), each one measured in PoB for your build, and what only you have. Also takes builds you give (codes or links), or the page's statistics copied as text. PoB Verdict never fetches poe.ninja |
 | `pob_orb_value` | What an Exalted, Chaos, Regal, Augmentation or Transmutation orb does to an item: every modifier it can add (or remove), what it is worth to your build in damage and EHP, and how many of the results help or hurt. No chances: PoB knows what can roll on a base, not how often. Omens that pick prefix, suffix or the lowest modifier, and Greater/Perfect orbs' minimum level. No prices |
 | `pob_leveling` | Leveling plan: the order to take the build's passives in from the class start, always connected, best value per point first, with the character level each point comes at (quest points included); the ascendancy by trial; gems and uniques by required level; the quest rewards |
 | `pob_mechanics` | PoE2 rules as this PoB computes them, from its game data: resistance, block, evasion and deflection caps, the armour formula, energy shield recharge, crit bonus, ailment damage and durations, stun, enemy values, the resistance penalty by act, quest rewards, respec gold; `query` keeps only the facts and constants that name its words |
 | `pob_craft_item` | Make a realistic rare (3 prefixes, 3 suffixes, real tiers) to test as an upgrade, with a trade search link for a copy at least as good; a lower tier by its id gives the minimum of a trade search |
 | `pob_compare_builds` | Compare your build with another: stats, gems and their levels, config, each item that differs (line by line), each notable and ascendancy node that differs, and what each is worth in your build, the other whole tree included |
-| `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill (and which skill of a multi-skill gem) or level. All or nothing: if one change fails, the build is left as it was |
+| `pob_apply` | Change config and gems, equip items, allocate or remove passives, apply a respec plan, add skills, set the main skill (and which skill of a multi-skill gem), the part or the stages of a skill, or the level, convert an old passive tree to the newest game version and list what is lost. All or nothing: if one change fails, the build is left as it was |
 | `pob_undo` | Take back the last change (`pob_apply`, `pob_config set`, or loading another build), up to 30 steps |
 | `pob_export` | Get the PoB code, or save the variant into your PoB Builds folder |
 | `pob_status` | Which PoB computes the numbers, its version, the compatibility check, and whether a newer PoB Verdict is out |
@@ -263,14 +263,16 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 <summary><b>What it does not do, and what to keep in mind</b></summary>
 
 - Windows only, like Path of Building. Path of Exile 2 only.
-- Weapon swap: an item in a `Swap` slot only counts for skills on weapon set 2, as in PoB; the comparison tools say so. A two-handed weapon takes the off-hand out, as in PoB.
+- Weapon swap: an item in a `Swap` slot only counts for skills on weapon set 2 (`Set 3`: on set 3), as in PoB; the comparison tools say so. A two-handed weapon takes the off-hand out, as in PoB.
 - `pob_suggest_nodes` skips attribute nodes (Str/Dex/Int choice) as targets. `pob_optimize_tree` is a greedy search computed in PoB by default. `method: "exact"` is optimal for the node values PoB measures, but values interact: on large respecs the step-by-step search often stays ahead, and the tool then returns its plan. Both leave weapon set passives and the ascendancy alone in exact mode (`pob_weapon_sets` plans weapon sets, greedily).
 - `pob_leveling` ranks passives with the final gear, gems and level: it gives an order, not the damage you will have while leveling. Weapon set passives are left out.
 - `pob_suggest_gems` assumes a free support socket when adding, and does not know which gems you own.
 - Uniques are tested with average rolls of their current version. `pob_rank_mods` adds one affix at a time to the item; `pob_craft_item` respects tiers, item level and the 3+3 limit, but not every special crafting rule.
 - No prices: PoB Verdict never queries the trade site, so it says what to look for, not what it costs. The trade links are for the current challenge league until you name yours; it is then remembered.
-- Anoints are ranked from PoB's tree data: the 1.0 tree in PoB 0.25.0 has no anoint data yet, so `pob_rank_mods kind: "anoints"` says so until PoB adds it.
+- Anoints are ranked from PoB's tree data: the 1.0 tree in PoB 0.26.0 has no anoint data yet, so `pob_rank_mods kind: "anoints"` says so until PoB adds it.
 - Charms: PoB counts an active charm as always on; in game it lasts a few seconds after its trigger. `pob_summary` says what each one adds. Bloodlines are not in PoB's data yet, so nothing can compute them.
+- For skills the game shows as average damage (Flameblast…), `CombinedDPS` is per second here, where PoB's window shows one average hit. PoB also counts a channelled release once per cast of the channel: the numbers here count one per release, and the summary says so.
+- PoB computes one part of a skill at a time (the arrow or the explosion of Gas Arrow), at the number of stages set in PoB. `pob_summary` says when another part or more stages change the damage: choose the one you want to compare.
 - Sites that export builds can lose skills, supports or weapons their PoB does not know yet. `pob_summary` and `pob_meta` say when a main skill is missing: add it back before reading the DPS.
 - With a snapshot, `pob_meta` reads percentages per element, not combinations, and poe.ninja's "All skills" counts gems anywhere on the character, not in the main skill's group.
 - `pob_orb_value` models the plain orbs and the omens named above: not essences, desecration, fractured crafting or other omens. Middle tiers are interpolated between the lowest and the best one measured.
@@ -285,7 +287,7 @@ With Claude Code, add `-e NAME=value` to `claude mcp add`. In the Claude Desktop
 - **Your PoB does not know a new item or skill**: ask *"is my PoB up to date?"*. If it is, PoB has not released it yet: tick *Opt-in to weekly beta test builds* in PoB's Options to get it sooner (a new one every Tuesday), or ask for `pob_update` with channel `dev`.
 - **Compatibility warning in `pob_status`**: a new PoB version changed something PoB Verdict uses. [Update PoB Verdict](#update).
 - **An unknown gem, or a skill with far too little damage after a game patch**: ask for `pob_update` with channel `dev`.
-- **Numbers differ from my PoB window**: `pob_status` says which PoB was used. Open your PoB and let it update.
+- **Numbers differ from my PoB window**: `pob_status` says which PoB was used. Open your PoB and let it update. For a channelled or average-damage skill the difference is on purpose: see [Limitations](#limitations).
 - **Anything wrong with the install**: run [the install command](#install) again. It repairs what is there, starts PoB Verdict, and says what is missing.
 - **Tools don't appear**: open a new conversation. Still nothing: run the install command again, and read its lines.
 
