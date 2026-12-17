@@ -2,7 +2,8 @@
 // link is made here without any request: only the player opens it.
 import { gzipSync, gunzipSync } from "node:zlib";
 
-const SITE = "https://pathofexile2.com/trade/search/poe2/";
+// The trade sites a link can open: www.pathofexile.com/trade2 by default, pathofexile2.com/trade on request
+export const SITES = { "pathofexile.com": "https://www.pathofexile.com/trade2/search/poe2/", "pathofexile2.com": "https://pathofexile2.com/trade/search/poe2/" };
 // The challenge league when this version came out, used until the player names theirs
 export const CURRENT_LEAGUE = "Conquerors of Wraeclast";
 
@@ -12,12 +13,12 @@ export function encodeSearch(query) {
   return z.toString("base64url");
 }
 export const decodeSearch = (link) => JSON.parse(gunzipSync(Buffer.from(String(link).split("/").pop(), "base64url")).toString());
-export const tradeLink = (query, league) => `${SITE}${encodeURIComponent(league)}/${encodeSearch(query)}`;
+export const tradeLink = (query, league, site) => `${SITES[site] ?? SITES["pathofexile.com"]}${encodeURIComponent(league)}/${encodeSearch(query)}`;
 
 // The bridge gives queries ("trade_search": {...}): each becomes the link the player opens
-export function withTradeLinks(value, league) {
-  if (Array.isArray(value)) return value.map((v) => withTradeLinks(v, league));
+export function withTradeLinks(value, league, site) {
+  if (Array.isArray(value)) return value.map((v) => withTradeLinks(v, league, site));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([k, v]) =>
-    [k, k === "trade_search" && v && typeof v === "object" ? tradeLink(v, league) : withTradeLinks(v, league)]));
+    [k, k === "trade_search" && v && typeof v === "object" ? tradeLink(v, league, site) : withTradeLinks(v, league, site)]));
 }

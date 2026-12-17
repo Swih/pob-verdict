@@ -320,6 +320,36 @@ local function swapNote(slots)
 	end
 end
 
+-- Runes and soul cores "Limited to: N" (Saqawal's Rune of the Sky) worn on the main skill's weapon set, by name: PoB
+-- does not check the limit
+function Sets.runeCounts()
+	local it, runes = build.itemsTab, data.itemMods and data.itemMods.Runes or {}
+	local main = build.skillsTab.socketGroupList[build.mainSocketGroup]
+	local n, count = main and groupWeaponSet(main) or Sets.active(), {}
+	for _, s in ipairs(it.orderedSlots or {}) do
+		local set, item = Sets.ofSlot(s.slotName), s.selItemId and it.items[s.selItemId]
+		for _, r in ipairs(item and (not set or set == n) and item.runes or {}) do
+			for _, m in pairs(type(runes[r]) == "table" and runes[r] or {}) do
+				if type(m) == "table" and tonumber(m.limit) then
+					count[r] = count[r] or { worn = 0, limit = m.limit }
+					count[r].worn = count[r].worn + 1
+					break
+				end
+			end
+		end
+	end
+	return count
+end
+-- The runes worn more often than their limit allows, and more often than in 'before' (an earlier runeCounts())
+function Sets.overLimit(count, before)
+	local t = {}
+	for name, c in pairs(count) do
+		if c.worn > c.limit and c.worn > (before and before[name] and before[name].worn or 0) then t[#t + 1] = string.format("%s: %d worn, limited to %d", name, c.worn, c.limit) end
+	end
+	table.sort(t)
+	return #t > 0 and t or nil
+end
+
 function M.skills()
 	needBuild()
 	local out = {}
@@ -582,10 +612,10 @@ function M.what_if(a)
 						if a.why then whyMods = modDiff(baseMods, modTotals(o, whyTarget)) end
 						if dmgSrc then dmgOut = calcAsSkill(dmgSrc, calcFunc, o) end
 					end
-					return { out = out, refunded = refunded or 0, over = over, dealloc = deallocNames, lost = eqInfo and eqInfo.loses_passives, lostSkills = eqInfo and eqInfo.loses_skills }
+					return { out = out, refunded = refunded or 0, over = over, dealloc = deallocNames, lost = eqInfo and eqInfo.loses_passives, lostSkills = eqInfo and eqInfo.loses_skills, runes = eqInfo and eqInfo.runes_over_limit }
 				end)
 				freed = freed + out.refunded
-				local overBudget, lostPassives, lostSkills = out.over, out.lost, out.lostSkills
+				local overBudget, lostPassives, lostSkills, runesOver = out.over, out.lost, out.lostSkills, out.runes
 				-- Every node the scenario takes or frees: paths, attribute choices and the nodes that hang on a freed one
 				local removedNames = {}
 				for _, n in ipairs(planRemoved or {}) do removedNames[#removedNames + 1] = n end
@@ -610,7 +640,7 @@ function M.what_if(a)
 					nodes_added = addedNames and #addedNames > 0 and addedNames or nil, nodes_removed = #removedNames > 0 and removedNames or nil,
 					changes = d, crit_only = crit, no_effect = not d or nil, why = whyMods, seconds_of_casting = ms and ms.seconds_of_casting or nil,
 					forced_by_config = sc.gems and forcedStates(sc.gems) or nil, damage_skill_mana = dmgMana(dmgOut),
-					loses_passives = lostPassives, loses_skills = lostSkills,
+					loses_passives = lostPassives, loses_skills = lostSkills, runes_over_limit = runesOver,
 					no_effect_reason = not d and (hasKeys(sc.config) and not (sc.allocate or sc.deallocate or sc.tree_plan or sc.equip or sc.gems)
 						and "The option is applied, but nothing PoB counts changed at this value: either nothing in this build depends on it (charges with no modifier per charge), or it matters only past a threshold (enemyDistance changes hit chance only at longer range): try other values"
 						or not d and "The changes cancel out or touch nothing PoB counts (a node can also need a condition the config turns off)") or nil }
@@ -621,7 +651,7 @@ function M.what_if(a)
 		local bms = mainSkillMana(base)
 		return { base = key(base), config = a.config, enemy = enemy, checks = assumptionChecks(base, enemy), why_skill = whyTarget and whyTarget.label or nil, base_seconds_of_casting = bms and bms.seconds_of_casting or nil, results = results,
 			crit_only_warning = Crit.warning(critCtx.critWhy, "'changes' is what PoB shows, too high here; crit_only.changes counts the line for the part from critical hits only: quote and compare that one."),
-			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved). over_budget: the scenario uses more passive or ascendancy points than the character has (pob_optimize_tree allocate takes the same nodes and frees the points they cost where they are worth least)." ..
+			note = "Nothing was changed in the build. Each scenario is compared with the base computed under this call's config; only key stats that moved are listed (no_effect: none moved). over_budget: the scenario uses more passive or ascendancy points than the character has (pob_optimize_tree allocate takes the same nodes and frees the points they cost where they are worth least). runes_over_limit: a rune or soul core worn more often than its \"Limited to\" allows: the game refuses it, PoB counts each." ..
 				(a.why and " 'why' lists what moved for the main skill (for why_skill when the build uses Full DPS): its level (LEVEL), modifier totals (MORE in % more, INC in % increased, CHANCE as a 0-1 chance, BASE flat, FLAG on/off) and the enemy's ('enemy …'): the causes behind 'changes'." or "") }
 	end)
 end

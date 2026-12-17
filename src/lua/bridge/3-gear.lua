@@ -7,7 +7,7 @@ local OFF_HAND = { ["Weapon 1"] = "Weapon 2", ["Weapon 1 Swap"] = "Weapon 2 Swap
 -- info (optional) receives the items taken out: replaced ones and an off-hand a two-handed weapon removes
 withEquips = function(equips, fn, info)
 	local it = build.itemsTab
-	local saved, set = {}, {}
+	local saved, set, runesBefore = {}, {}, info and Sets.runeCounts()
 	local function label(slotName, id)
 		local item = id and it.items[id]
 		return item and (tostring(item.name):gsub(",.*$", "") .. " (" .. slotName .. ")") or nil
@@ -77,6 +77,7 @@ withEquips = function(equips, fn, info)
 			end
 		end
 	end
+	if info then info.runes_over_limit = Sets.overLimit(Sets.runeCounts(), runesBefore) end
 	local ok, res = pcall(fn)
 	for i = #saved, 1, -1 do saved[i].slot.selItemId = saved[i].sel end
 	for i = 1, #equips do it.items[TMP_ID + i] = nil end
@@ -188,6 +189,7 @@ local function gearContext(a)
 		r.loses_passives = info.loses_passives
 		r.loses_skills = info.loses_skills
 		r.removes = #info.removes > 0 and info.removes or nil
+		r.runes_over_limit = info.runes_over_limit
 		local over = {}
 		for _, e in ipairs({ "Fire", "Cold", "Lightning", "Chaos" }) do
 			local v = num(out[e .. "ResistOverCap"])
@@ -305,7 +307,7 @@ function M.compare_gear(a)
 			verdict = table.concat(lines, " "), results = rows, checks = assumptionChecks(ctx.base, enemyInfo()), crit_only_warning = Crit.warning(ctx.critWhy),
 			weapon_set_warning = (function() local sl = {}; for _, x in ipairs(cands) do sl[#sl + 1] = x.slot end; return swapNote(sl) end)(),
 			note = "All options were computed by Path of Building with the same config. A result with ok=false breaks a constraint on its own: only its best_fix keeps them; a violation marked 'already' was broken before any change and does not count against an option. " ..
-				"An item text is taken exactly as written (unlike a paste in PoB, it does not take the anoint or runes of the item it replaces; loses_passives names an anoint the swap loses), and an item that is not corrupted counts at 20% quality. seconds_of_casting appears when the skill cannot be cast nonstop. 'checks' lists assumptions to question. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
+				"An item text is taken exactly as written (unlike a paste in PoB, it does not take the anoint or runes of the item it replaces; loses_passives names an anoint the swap loses; runes_over_limit, a rune worn more often than its \"Limited to\" allows: the game refuses it, PoB counts each), and an item that is not corrupted counts at 20% quality. seconds_of_casting appears when the skill cannot be cast nonstop. 'checks' lists assumptions to question. Nothing was changed: use pob_apply to equip the chosen items, then pob_export save_as to open the variant in PoB.",
 		}
 	end)
 end
@@ -729,10 +731,50 @@ local GEAR_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "
 -- Trade searches (opened by the player; nothing here contacts the site): the bridge gives the query, src/trade.mjs makes the
 -- link. Stat ids come from PoB's mod data (tradeHashes).
 -- Stats the site also totals over every source (hybrids, all-resistance lines): the copy may roll them differently
-local PSEUDO = { ["+# to maximum life"] = "life", ["+# to maximum mana"] = "mana", ["#% increased movement speed"] = "increased_movement_speed",
+local Trade = { PSEUDO = { ["+# to maximum life"] = "life", ["+# to maximum mana"] = "mana", ["#% increased movement speed"] = "increased_movement_speed",
 	["+# to strength"] = "strength", ["+# to dexterity"] = "dexterity", ["+# to intelligence"] = "intelligence",
 	["+#% to fire resistance"] = "fire_resistance", ["+#% to cold resistance"] = "cold_resistance", ["+#% to lightning resistance"] = "lightning_resistance",
-	["+#% to chaos resistance"] = "chaos_resistance" }
+	["+#% to chaos resistance"] = "chaos_resistance" } }
+-- Item category of the trade site for each PoB base type
+Trade.CATEGORY = { Ring = "accessory.ring", Amulet = "accessory.amulet", Belt = "accessory.belt", ["Body Armour"] = "armour.chest", Helmet = "armour.helmet",
+	Gloves = "armour.gloves", Boots = "armour.boots", Shield = "armour.shield", Buckler = "armour.buckler", Focus = "armour.focus", Quiver = "armour.quiver",
+	Jewel = "jewel", Bow = "weapon.bow", Crossbow = "weapon.crossbow", Talisman = "weapon.talisman", Staff = "weapon.staff", Spear = "weapon.spear",
+	Flail = "weapon.flail", Sceptre = "weapon.sceptre", Wand = "weapon.wand", Claw = "weapon.claw", Dagger = "weapon.dagger",
+	["One Hand Axe"] = "weapon.oneaxe", ["One Hand Mace"] = "weapon.onemace", ["One Hand Sword"] = "weapon.onesword",
+	["Two Hand Axe"] = "weapon.twoaxe", ["Two Hand Mace"] = "weapon.twomace", ["Two Hand Sword"] = "weapon.twosword" }
+function Trade.categoryOf(item)
+	local b = item.base or {}
+	if item.type == "Shield" and b.tags and b.tags.buckler then return Trade.CATEGORY.Buckler end
+	if item.type == "Staff" and b.subType == "Warstaff" then return "weapon.warstaff" end
+	return Trade.CATEGORY[item.type]
+end
+-- The stats the site knows (id: text), from PoB's copy of its list; false when this PoB has none
+function Trade.siteStats()
+	if Trade.stats == nil then
+		Trade.stats = false
+		local ok, groups = pcall(LoadModule, "Data/TradeSiteStats")
+		if ok and type(groups) == "table" then
+			local t = {}
+			for _, g in ipairs(groups) do for _, e in ipairs(g.entries or {}) do t[e.id] = e.text end end
+			if next(t) then Trade.stats = t end
+		end
+	end
+	return Trade.stats
+end
+-- A search never names the base: the site finds nothing then (December 2026). The item's category stands for it, and
+-- the base's own implicit lines tell it apart (a Toxic Quiver by its poison magnitude), asked at any value.
+-- Returns the query's filters and those implicit stat filters.
+function Trade.baseFilters(item)
+	local need, byText = {}, {}
+	-- The site writes "#% to Cold Resistance" for "+(20-30)% to Cold Resistance"
+	for id, text in pairs(Trade.siteStats() or {}) do if id:find("^implicit%.") then byText[(tostring(text):lower():gsub("^%+", ""))] = id end end
+	for line in tostring(item.base and item.base.implicit or ""):gmatch("[^\n]+") do
+		local id = byText[(modSig(line):gsub("^%+", ""))]
+		if id then need[#need + 1] = { id = id } end
+	end
+	local cat = Trade.categoryOf(item)
+	return { type_filters = { filters = { category = cat and { option = cat } or nil, rarity = { option = "nonunique" } } } }, need
+end
 -- Trade stat and value of each line of an affix; the site compares "Adds # to #" by its average
 local function tradeParts(mod, aff)
 	local out = {}
@@ -742,7 +784,7 @@ local function tradeParts(mod, aff)
 		local sig = line and modSig(line)
 		local part = sig and not sig:find("reduced") and not sig:find("less") and aff.parts[sig]
 		if part and (#part == 1 or #part == 2) then
-			local ps = PSEUDO[sig]
+			local ps = Trade.PSEUDO[sig]
 			out[#out + 1] = { id = ps and ("pseudo.pseudo_" .. (ps:find("^increased") and "" or "total_") .. ps) or "explicit.stat_" .. tostring(hash),
 				value = #part == 2 and (part[1] + part[2]) / 2 or part[1] }
 		end
@@ -797,10 +839,12 @@ local function betterCopyQuery(item, affs, out)
 		if need > 0 then kept[id] = math.max(kept[id] or 0, need) end
 	end
 	for id, v in pairs(kept) do keep[#keep + 1] = { id = id, value = { min = math.floor(v * 10 + 1e-6) / 10 } } end
+	local filters, implicit = Trade.baseFilters(item)
+	for _, f in ipairs(implicit) do keep[#keep + 1] = f end
 	table.sort(keep, function(x, y) return x.id < y.id end)
 	local stats = { { type = "weight", value = { min = math.floor(total * 100) / 100 }, filters = weighted } }
 	if #keep > 0 then stats[2] = { type = "and", filters = keep } end
-	return { status = { option = "securable" }, type = item.baseName, stats = stats, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } }
+	return { status = { option = "securable" }, stats = stats, filters = filters }
 end
 
 function M.gear_score(a)
@@ -956,7 +1000,7 @@ function M.gear_score(a)
 			end
 		end
 		return { objective = obj, enemy = enemyInfo(), verdict = table.concat(lines, " "), crit_only_warning = Crit.warning(ctx.critWhy), results = rows, skipped = #skipped > 0 and skipped or nil,
-			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build: the % of " .. obj .. " lost without it, as pob_worth measures; ehp_worth_pct the same for EHP. Affixes are measured one at a time: two that give the same resistance are not independent (dropping both can uncap it), so test a set of changes together in pob_what_if. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (still every affix at its best tier: a rare and expensive item, not what a normal purchase gives): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). trade_search: a link for the player to open: same base, a weighted sum of the affixes this build values (weight per point = % of " .. obj .. (obj ~= "TotalEHP" and " plus % of EHP" or "") .. " the affix gives) at least this item's, keeping the affixes requirements need, utility affixes (not_measured) and the resistances the build would lose under its caps (runes left out: the player sockets new ones). unrecognised lines are not in it. Give it as a link; never fetch it. pob_trade_search makes the search for any base, weighted line by line. Nothing was changed." }
+			note = "score: each affix's roll against the top value of the best tier of its group (any item level), summed over 6 affixes (an open affix counts 0), so 100 is six best-tier affixes at their top roll. It rates the item, not its use to this build: worth_pct is what each affix gives this build: the % of " .. obj .. " lost without it, as pob_worth measures; ehp_worth_pct the same for EHP. Affixes are measured one at a time: two that give the same resistance are not independent (dropping both can uncap it), so test a set of changes together in pob_what_if. perfect: the same item with each affix at its best tier and top roll (runes, implicits and quality kept), best_tiers_average_roll the same at an average roll (still every affix at its best tier: a rare and expensive item, not what a normal purchase gives): the gain from finding a better copy of this item, with nothing else in the build changed. if_best_pct: that affix alone at its best tier's top roll. needed_for: requirements the build would miss without the affix. not_measured: recovery or utility (leech, regeneration, mana, flasks, stun, movement) that neither damage nor EHP shows: worth 0 does not mean useless. A best tier may need a higher item level than this item's (best_tier_level). trade_search: a link for the player to open: the same category (and the base's implicit when it has one: the site finds nothing when a search names a base), a weighted sum of the affixes this build values (weight per point = % of " .. obj .. (obj ~= "TotalEHP" and " plus % of EHP" or "") .. " the affix gives) at least this item's, keeping the affixes requirements need, utility affixes (not_measured) and the resistances the build would lose under its caps (runes left out: the player sockets new ones). unrecognised lines are not in it. Give it as a link; never fetch it. pob_trade_search makes the search for any base, weighted line by line. Nothing was changed." }
 	end)
 end
 
@@ -1087,7 +1131,7 @@ function M.rank_augments(a)
 	a.slot = slot.slotName
 	local cur = slot.selItemId and build.itemsTab.items[slot.selItemId]
 	if not cur then error("No item in " .. a.slot .. ": anoints and runes are ranked on the equipped item", 0) end
-	local raw, cands, current = cur:BuildRaw(), {}, nil
+	local raw, cands, current, limited = cur:BuildRaw(), {}, nil, nil
 	local k = a.socket or 1
 	if a.kind == "anoints" then
 		if not anointable(cur) then error(tostring(cur.name) .. " cannot be anointed: only amulets can (and items that say so)", 0) end
@@ -1107,8 +1151,13 @@ function M.rank_augments(a)
 		if n == 0 then error(tostring(cur.name) .. " has no rune socket", 0) end
 		if k > n then error(string.format("%s has %d rune socket%s: socket must be 1 to %d", tostring(cur.name), n, n > 1 and "s" or "", n), 0) end
 		current = cur.runes[k] ~= "None" and cur.runes[k] or nil
+		-- A rune "Limited to: N" already worn that often cannot go here too
+		local counts = Sets.runeCounts()
+		limited = {}
 		for _, rune in ipairs(build.itemsTab:GetValidRunesForItem(cur)) do
-			if rune.name ~= "None" and rune.name ~= current then
+			local c = counts[rune.name]
+			if c and rune.name ~= current and c.worn >= c.limit then limited[#limited + 1] = string.format("%s (limited to %d, already worn)", rune.name, c.limit)
+			elseif rune.name ~= "None" and rune.name ~= current then
 				cands[#cands + 1] = { name = rune.name, kind = rune.type, effect = strip(table.concat(rune.lines or {}, " / ")), level_requirement = rune.req,
 					make = function() return withRune(raw, k, rune.name) end }
 			end
@@ -1143,6 +1192,7 @@ function M.rank_augments(a)
 			slot = a.slot, item = cur.name, kind = a.kind, socket = a.kind ~= "anoints" and k or nil, sockets = a.kind ~= "anoints" and cur.itemSocketCount or nil,
 			current = current, objective = ctx.objective, base_value = num(ctx.b0), candidates = #cands, evaluated = evaluated,
 			best_that_keep_constraints = valid, stronger_but_break_constraints = breaking, crit_only_warning = Crit.shown(ctx, valid, breaking),
+			not_ranked_limit_reached = limited and #limited > 0 and limited or nil,
 			note = (evaluated < #cands and "Time budget reached: not every candidate was evaluated. " or "") ..
 				(a.kind == "anoints" and "Each notable PoB can anoint (not those the tree already has) replaces the amulet's first anoint. " or
 					"Each rune or soul core PoB allows on this item replaces the one in this socket; the other sockets keep theirs. Gains of several sockets do not add up: test the set in one pob_what_if scenario. ") ..
@@ -1635,18 +1685,20 @@ function M.craft_item(a)
 	end
 	-- A pseudo total also counts the base's implicit (a Sapphire Ring's cold resistance)
 	for _, l in ipairs(implicits) do
-		local ps, v = PSEUDO[modSig(l)], lineNums(l)[1]
+		local ps, v = Trade.PSEUDO[modSig(l)], lineNums(l)[1]
 		local id = ps and ("pseudo.pseudo_" .. (ps:find("^increased") and "" or "total_") .. ps)
 		if id and byId[id] and v then byId[id].value.min = byId[id].value.min + v end
 	end
 	for _, f in ipairs(want) do f.value.min = math.floor(f.value.min * 10 + 1e-6) / 10 end
-	local search = #want > 0 and { status = { option = "securable" }, type = a.base, stats = { { type = "and", filters = want } }, filters = { type_filters = { filters = { rarity = { option = "nonunique" } } } } } or nil
+	local filters, implicit = Trade.baseFilters(blank)
+	local search = #want > 0 and { status = { option = "securable" }, stats = { { type = "and", filters = want } }, filters = filters } or nil
+	for _, f in ipairs(search and implicit or {}) do want[#want + 1] = f end
 	local critWhy = Crit.hasLine(lines) and Crit.forBuild() or nil
 	return {
 		item_text = text, prefixes = prefixes, suffixes = suffixes, roll = roll, item_level = ilvl, trade_search = search,
 		crit_only_warning = Crit.warning(critWhy, "On the loaded build this affix is worth about that part of what PoB shows for it."),
 		note = "Best tier available at this item level (or the tier whose id was given), rolled at 'roll' (0 = lowest, 1 = highest). tier_level is the item level the tier needs. Use item_text with pob_compare_gear, pob_what_if or pob_apply. " ..
-			"trade_search: a link for the player to open: the same base with each affix at least this roll (life, attributes and resistances as totals from any affix); give it as a link, never fetch it. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
+			"trade_search: a link for the player to open: the same category (and the base's implicit when it has one) with each affix at least this roll (life, attributes and resistances as totals from any affix); give it as a link, never fetch it. An item text is taken exactly as written, with 20% quality (PoB's default): unlike a paste in PoB, it does not take the anoint or runes of the item it replaces (add '{enchant}Allocates …' or 'Rune: …' lines to keep them).",
 	}
 end
 

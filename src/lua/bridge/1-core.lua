@@ -24,7 +24,9 @@ local function num(v)
 end
 local function recalc() build.buildFlag = true; runCallback("OnFrame") end
 -- PoB's calculator, plus what this server derives from its outputs (usable as an objective or a constraint):
--- ManaNetPerSecond = mana left per second while the main skill is used nonstop
+-- ManaNetPerSecond = mana left per second while the main skill is used nonstop; AverageHit = an attack's main hand one
+-- (PoB keeps it per weapon); DamagePerUse = the hit damage of one use, both weapons included (TotalDPS / speed), so
+-- attack or cast speed is worth 0 in it: for a build that fires one shot and waits
 -- PoB caches what each radius jewel gives (per socket and jewel text) and, on a miss, refreshes it after reading it:
 -- the first node it reads in that calc gets nothing. A jewel moved by a simulation would lose that node, so each calc
 -- starts with an empty cache, which PoB rebuilds in full before the first node.
@@ -37,9 +39,13 @@ local function miscCalc()
 	return function(o, full, ...)
 		clearRadiusCache()
 		local out = raw(o, full, ...)
-		if type(out) == "table" and out.ManaNetPerSecond == nil and (tonumber(out.ManaPerSecondCost) or 0) > 0 then
+		if type(out) ~= "table" then return out end
+		if out.ManaNetPerSecond == nil and (tonumber(out.ManaPerSecondCost) or 0) > 0 then
 			out.ManaNetPerSecond = (tonumber(out.ManaRegenRecovery) or 0) + (tonumber(out.ManaLeechGainRate) or 0) - out.ManaPerSecondCost
 		end
+		if type(out.MainHand) == "table" and tonumber(out.MainHand.AverageHit) then out.AverageHit = out.MainHand.AverageHit end
+		local speed = tonumber(out.HitSpeed) or tonumber(out.Speed)
+		out.DamagePerUse = speed and speed > 0 and tonumber(out.TotalDPS) and out.TotalDPS / speed or nil
 		return out
 	end
 end
@@ -1725,6 +1731,12 @@ function M.selfcheck()
 		need(build.calcsTab.mainEnv and type(build.calcsTab.mainEnv.itemWarnings) == "table" and build.mainSocketGroup ~= nil, "mainEnv.itemWarnings (gem group count) / build.mainSocketGroup")
 		need(build.spec and type(build.spec.SwitchAttributeNode) == "function" and type(build.spec.BuildAllDependsAndPaths) == "function", "spec:SwitchAttributeNode / BuildAllDependsAndPaths")
 		need(type(data) == "table" and data.itemMods and data.itemMods.Runes, "data.itemMods.Runes (typed rune lines)")
+		-- PoB 0.24+ data marks the soul cores worn once at most (none in 0.23)
+		local atziri = type(data) == "table" and data.itemMods and data.itemMods.Runes and data.itemMods.Runes["Atziri's Soul Core of Vitality"]
+		if atziri then need((function() for _, m in pairs(atziri) do if type(m) == "table" and tonumber(m.limit) then return true end end end)(), "rune mods' limit (Limited to: N)") end
+		need(type(data) == "table" and type(data.itemBases) == "table" and (function()
+			for _, b in pairs(data.itemBases) do if type(b.implicit) == "string" and b.implicit ~= "" then return true end end
+		end)(), "itemBases[...].implicit (a base's implicit lines, for trade links)")
 		need(type(data) == "table" and type(data.uniques) == "table" and type(data.itemBases) == "table", "data.uniques / data.itemBases")
 		need(type(itemLib) == "table" and type(itemLib.applyRange) == "function", "itemLib.applyRange")
 		local anyBase = type(data) == "table" and data.itemBases and next(baseIndex())

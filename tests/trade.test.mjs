@@ -39,7 +39,7 @@ after(async () => {
 
 // What every link must be: the new trade site, a query it accepts, under its complexity limit
 function check(link, league = CURRENT_LEAGUE) {
-  assert.ok(link.startsWith(`https://pathofexile2.com/trade/search/poe2/${encodeURIComponent(league)}/H4sIAAAAAAAAC`), link);
+  assert.ok(link.startsWith(`https://www.pathofexile.com/trade2/search/poe2/${encodeURIComponent(league)}/H4sIAAAAAAAAC`), link);
   const q = decodeSearch(link);
   assert.ok(["securable", "available"].includes(q.status.option));
   const [weight, and] = q.stats;
@@ -183,7 +183,12 @@ test("what is asked for: Time-Lost without a slot, sockets, impossible lines, a 
   assert.ok((await call("pob_trade_search", { jewel: "time_lost" })).other_radius.length === 2);
   assert.equal((await call("pob_trade_search", { radius: "small" })).result.radius, "Small");
   const ruby = (await call("pob_trade_search", { slot: "Jewel", base: "Time-Lost Ruby", radius: "large" })).result;
-  assert.equal(check(ruby.trade_search, "Test League").type, "Time-Lost Ruby");
+  assert.equal(ruby.base, "Time-Lost Ruby");
+  assert.equal(check(ruby.trade_search, "Test League").type, undefined, "the site finds nothing when a search names a base");
+  // A base given for its implicit is asked by it
+  const sapphire = (await call("pob_trade_search", { slot: "Ring 1", base: "Sapphire Ring" })).result;
+  assert.ok(check(sapphire.trade_search, "Test League").stats[1].filters.some((f) => /^implicit\.stat_\d+$/.test(f.id) && !f.value), sapphire.trade_search);
+  assert.ok(sapphire.must_have.includes("Implicit of Sapphire Ring"));
   const free = (await call("pob_jewel_sockets", {})).sockets?.find((x) => x.allocated === false);
   if (free) assert.match((await call("pob_trade_search", { slot: `Jewel ${free.node_id ?? free.id}` })).error, /not allocated/);
   assert.match((await call("pob_trade_search", { slot: "Ring", require: [{ line: "movement speed", min: 10 }] })).error, /cannot roll/);
@@ -193,20 +198,32 @@ test("what is asked for: Time-Lost without a slot, sockets, impossible lines, a 
   assert.ok(armour.filters.equipment_filters.filters.es.min > 0, "the defences of the base are asked for, the sum does not see them");
 });
 
-test("weapons that hit: one base per link, its own damage type; a buckler is not a shield", async () => {
+test("weapons that hit: the category in one link, the other bases as sum offsets, per use; set 2; a buckler is not a shield", async () => {
   assert.ok(!(await call("pob_new_build", { class: "Warrior", level: 90 })).error);
   const mace = rare("Morning Star", ["90% increased Physical Damage", "Adds 10 to 20 Physical Damage"]);
   await apply({ add_skill: "Boneshatter 20/0  1", main_skill: 1, equip: [{ slot: "Weapon 1", item_text: mace }, { slot: "Weapon 2", item_text: mace }, { slot: "Ring 1", item_text: rare("Ruby Ring", ["+150 to Strength"]) }] });
   const { result } = await call("pob_trade_search", { slot: "Weapon 1" });
   const q = check(result.trade_search, "Test League");
-  assert.equal(q.type, result.base);
-  assert.equal(q.filters.type_filters.filters.category, undefined);
-  assert.ok(!/^Rune/.test(result.base) && result.other_bases.length > 0);
+  assert.equal(q.type, undefined, "the site finds nothing when a search names a base");
+  assert.equal(q.filters.type_filters.filters.category.option, "weapon.onemace");
+  assert.ok(!/^Rune/.test(result.base) && result.other_bases.length > 0 && result.other_bases.every((b) => typeof b.base === "string" && typeof b.add_to_sum === "number"), JSON.stringify(result.other_bases));
   assert.ok(result.lines.some((l) => /increased Physical Damage$/.test(l.line)), "physical lines count on a physical weapon");
   // The Strength ring cannot be matched by one ring: the link asks for what exists
   const ring = await call("pob_trade_search", { slot: "Ring 1" });
   const str = ring.result.trade_search && decodeSearch(ring.result.trade_search).stats[1]?.filters.find((f) => f.id.endsWith("strength"));
   if (str) assert.ok(str.value.min < 60, `${str.value.min} strength does not exist on a ring`);
+  // Damage of one use: attack speed is worth nothing in it; an attack's average hit is an objective too
+  const per = (await call("pob_trade_search", { slot: "Weapon 1", objective: "DamagePerUse" })).result;
+  assert.ok(per && !per.lines.some((l) => /Attack Speed/.test(l.line) && l.gain_at_top_roll_pct > 0.5), JSON.stringify(per?.lines ?? per).slice(0, 400));
+  const avg = await call("pob_compare_gear", { objective: "AverageHit", candidates: [{ slot: "Weapon 1", item_text: rare("Morning Star", ["170% increased Physical Damage", "Adds 30 to 50 Physical Damage"]) }] });
+  assert.ok(!avg.error && avg.results[0].objective_gain_pct > 0, avg.error ?? JSON.stringify(avg.results?.[0]).slice(0, 300));
+  // A weapon of set 2, whose skill is on set 1: searched with the main skill moved there, the build left as it was
+  await apply({ equip: [{ slot: "Weapon 1 Swap", item_text: mace }] });
+  const kept2 = (await call("pob_summary")).key_stats;
+  const swap = await call("pob_trade_search", { slot: "Weapon 1 Swap" });
+  assert.ok(!swap.error && swap.result.slot === "Weapon 1 Swap" && /moved to set 2/.test(swap.weapon_set_note), swap.error ?? JSON.stringify(swap).slice(0, 400));
+  assert.ok(swap.result.lines.some((l) => /increased Physical Damage$/.test(l.line)));
+  assert.deepEqual((await call("pob_summary")).key_stats, kept2, "the main skill is back on its set");
 
   assert.ok(!(await call("pob_new_build", { class: "Huntress", level: 90 })).error);
   await apply({ add_skill: "Lightning Spear 20/0  1", main_skill: 1, equip: [{ slot: "Weapon 1", item_text: rare("Hardwood Spear", ["90% increased Physical Damage"]) }, { slot: "Weapon 2", item_text: rare("Ornate Buckler", ["+60 to maximum Life"]) }, { slot: "Ring 1", item_text: rare("Ruby Ring", ["+150 to Dexterity"]) }] });

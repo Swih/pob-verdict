@@ -3,47 +3,21 @@
 -- shows on a listing is close to the gain itself, and the player can raise the minimum by hand.
 -- Nothing here contacts the site: the result is the query, the server turns it into a link the player opens.
 do
-	-- Item category of the trade site for each PoB base type
-	local CATEGORY = { Ring = "accessory.ring", Amulet = "accessory.amulet", Belt = "accessory.belt", ["Body Armour"] = "armour.chest", Helmet = "armour.helmet",
-		Gloves = "armour.gloves", Boots = "armour.boots", Shield = "armour.shield", Buckler = "armour.buckler", Focus = "armour.focus", Quiver = "armour.quiver",
-		Jewel = "jewel", Bow = "weapon.bow", Crossbow = "weapon.crossbow", Talisman = "weapon.talisman", Staff = "weapon.staff", Spear = "weapon.spear",
-		Flail = "weapon.flail", Sceptre = "weapon.sceptre", Wand = "weapon.wand", Claw = "weapon.claw", Dagger = "weapon.dagger",
-		["One Hand Axe"] = "weapon.oneaxe", ["One Hand Mace"] = "weapon.onemace", ["One Hand Sword"] = "weapon.onesword",
-		["Two Hand Axe"] = "weapon.twoaxe", ["Two Hand Mace"] = "weapon.twomace", ["Two Hand Sword"] = "weapon.twosword" }
-	local function categoryOf(item)
-		local b = item.base or {}
-		if item.type == "Shield" and b.tags and b.tags.buckler then return CATEGORY.Buckler end
-		if item.type == "Staff" and b.subType == "Warstaff" then return "weapon.warstaff" end
-		return CATEGORY[item.type]
-	end
 	-- Bases in PoB's data that the game does not have yet: the trade site does not know their names (its own item list,
 	-- December 2026) and refuses a search for them
 	local NOT_IN_GAME = {}
 	for name in ("Golden Hoop,Golden Obi,Golden Blade,Ethereal Blade,Greatbow,Double Limb Bow,Cumbrous Crossbow,Dedalian Crossbow,Esoteric Crossbow,Runeforged Sturdy Crossbow," ..
 		"Runeforged Bombard Crossbow,Lumen Mace,Greatmace,Precise Greathammer,Anima Quarterstaff,Graceful Quarterstaff,Roaring Talisman,Wingbeat Talisman,Condemned Talisman," ..
 		"Crude Claw,Pict Claw,Wolfbone Claw,Forked Claw,Plated Claw,Edged Claw,Arced Claw,Hooked Claw,Razorglass Claw,Sharktooth Claw,Armoured Claw,Piercing Claw,Talon Claw"):gmatch("[^,]+") do NOT_IN_GAME[name] = true end
-	-- Weapons that hit: their damage lines multiply the base's own damage, so a sum only holds for one base
+	-- Weapons that hit: their damage lines multiply the base's own damage, so a sum holds for one base (other_bases)
 	local function martial(item) return item.base ~= nil and item.base.weapon ~= nil end
 
 	-- The site refuses a query above 200 points: 54 for a weighted group, 4 per stat filter, 3 per property filter (PoB's own figures)
 	local BUDGET, PER_STAT, PER_FILTER = 200 - 54 - 8, 4, 3
 	local MAX_WEIGHTS = 28
 
-	-- The stats the site knows, from PoB's copy of its list: an id it does not know makes it refuse the whole search
-	local siteStats
-	local function knownStats()
-		if siteStats == nil then
-			siteStats = false
-			local ok, groups = pcall(LoadModule, "Data/TradeSiteStats")
-			if ok and type(groups) == "table" then
-				siteStats = {}
-				for _, g in ipairs(groups) do for _, e in ipairs(g.entries or {}) do siteStats[e.id] = e.text end end
-				if not next(siteStats) then siteStats = false end
-			end
-		end
-		return siteStats
-	end
-	local function siteKnows(id) local k = knownStats(); return not k or k[id] ~= nil end
+	-- An id the site does not know makes it refuse the whole search
+	local function siteKnows(id) local k = Trade.siteStats(); return not k or k[id] ~= nil end
 
 	-- What the site reads on a line: the number, or the average of the two in "Adds # to #"
 	local function siteValue(line)
@@ -108,7 +82,7 @@ do
 	local function pool(blank, ilvl, oneBase, ignore)
 		local affixes, stats, out, unwanted = {}, {}, {}, {}
 		local groups = affixTiers(blank, ilvl)
-		if not oneBase and not martial(blank) and categoryOf(blank):find("^weapon") then
+		if not oneBase and not martial(blank) and Trade.categoryOf(blank):find("^weapon") then
 			local byGroup, merged = {}, {}
 			local function add(list, item) for _, g in ipairs(list) do
 				local k = g.mod.type .. ":" .. tostring(g.mod.group)
@@ -156,7 +130,7 @@ do
 			local name = id:match("^pseudo%.pseudo_(.+)$")
 			for sid, st in pairs(w.stats) do
 				local sig = modSig(st.line)
-				local ps = PSEUDO[sig]
+				local ps = Trade.PSEUDO[sig]
 				if sid == id or (name and ps and name == (ps:find("^increased") and "" or "total_") .. ps) then if not own or st.top > own.top then own = st end
 				elseif name and ((sig == "+#% to all elemental resistances" and name:find("_resistance$")) or (sig == "+# to all attributes" and not name:find("_resistance$") and not name:find("speed"))) then all = math.max(all, st.top) end
 			end
@@ -199,7 +173,7 @@ do
 			local want = tostring(r.line):lower()
 			local id, label
 			local short = want:gsub("^[+#%%%d ]+", ""):gsub("^to ", "")
-			for sig, ps in pairs(PSEUDO) do
+			for sig, ps in pairs(Trade.PSEUDO) do
 				local s2 = sig:gsub("^[+#%% ]+", ""):gsub("^to ", "")
 				if s2 == short or s2:gsub("^increased ", ""):gsub("^maximum ", "") == short then
 					local rolls = false
@@ -238,7 +212,7 @@ do
 		for _, n in ipairs(need) do
 			local st = w.stats[n.id]
 			for _, s in pairs(w.stats) do
-				local ps = PSEUDO[modSig(s.line)]
+				local ps = Trade.PSEUDO[modSig(s.line)]
 				if not st and ps and n.id == "pseudo.pseudo_" .. (ps:find("^increased") and "" or "total_") .. ps then st = s end
 			end
 			local kind = st and st.kind or "Suffix"
@@ -393,7 +367,7 @@ do
 
 	local function searchQuery(a, w, min, need)
 		local budget = BUDGET - PER_STAT * #need
-		local filters = { type_filters = { filters = { category = not w.baseOnly and { option = w.category } or nil, rarity = { option = "nonunique" } } } }
+		local filters = { type_filters = { filters = { category = { option = w.category }, rarity = { option = "nonunique" } } } }
 		if w.floor then
 			filters.equipment_filters = { filters = w.floor }
 			for _ in pairs(w.floor) do budget = budget - PER_FILTER end
@@ -414,7 +388,7 @@ do
 		if #list == 0 then return nil end
 		local stats2 = { { type = "weight", value = { min = min }, filters = list } }
 		if #need > 0 then stats2[2] = { type = "and", filters = need } end
-		return { status = { option = a.in_person and "available" or "securable" }, type = w.baseOnly, stats = stats2, filters = filters }
+		return { status = { option = a.in_person and "available" or "securable" }, stats = stats2, filters = filters }
 	end
 
 	-- The result for one slot
@@ -553,7 +527,7 @@ do
 		min = math.max(0.1, math.floor(min * 10 + 0.5) / 10)
 		local curName = w.cur and tostring(w.cur.name)
 		local out = {
-			slot = w.slot, radius = w.radius, item_type = w.blank.type == "Jewel" and w.blank.baseName or w.blank.type, base = w.baseOnly, other_bases = w.otherBases,
+			slot = w.slot, radius = w.radius, item_type = w.blank.type == "Jewel" and w.blank.baseName or w.blank.type, base = w.blank.baseName, other_bases = w.otherBases,
 			current = curName or "empty", sum_to_beat = w.cur and num(beat) or nil, min_sum = num(min), perfect_sum = num(perfect), best_sum_by_affix_count = reach,
 			typical_gain_pct = num(typicalGain), perfect_gain_pct = num(perfectGain),
 			must_have = #needTexts > 0 and needTexts or nil, cannot_keep = #w.short > 0 and w.short or nil,
@@ -627,8 +601,8 @@ do
 
 	local NOTE = "Each weight is the % this build gains per point of the line (PoB, this objective, enemy and config, measured on poor to good items with the current runes). So on the page, the Sum of a listing minus sum_to_beat is about its gain in % over the current item. " ..
 		"best_sum_by_affix_count: the highest sum possible with 1, 2, 3… affixes, so a minimum above one of them asks for one more; perfect_sum: every affix at its top roll, nothing is above. min_sum is already in the link; the player can raise it on the page and keep it open as a live search. Listings come cheapest first. " ..
-		"base: the link covers this base only, because a weapon's lines multiply its base damage; call again with one of other_bases for another. base_defences_at_least: the sum does not count the base's own defences, the link asks for this much. check: test items, gain over the current item read from the sum against PoB; largest_gap is the error to expect, in %: wide on weapons, whose lines multiply each other, so there the sum sorts the listings and pob_compare_gear decides. typical_gain_pct: PoB's own result for a good rare a player can find (4 right affixes, 3 on a jewel, of the tiers an item of level 61 can have, at average rolls); perfect_gain_pct: for ideal_item, every affix at its best, which hardly exists: never present it as what the player will get. must_have: what the build would lose with the current item. cannot_keep: what must come from another piece. fades: worth less on a good item than alone (a cap, penetration). only: the condition of the line, counted as the config has it: check with the player that it holds. current_unsure: lines that make the current item's worth doubtful: settle them before advising to replace it. " ..
-		"The sum reads explicit lines only: a fractured, crafted or desecrated line may be missing from it. Give trade_search to the player as a link, never fetch it. Before they buy, pob_compare_gear with the item's Ctrl+C text confirms the gain."
+		"base: the base the weights are measured on. The link covers its whole category (the site finds nothing when a search names a base); a base given for its implicit (a quiver, a ring) is asked by that implicit. A weapon's lines multiply its base damage: a listing on one of other_bases counts its Sum plus add_to_sum; on any other base, pob_compare_gear with its text decides. base_defences_at_least: the sum does not count the base's own defences, the link asks for this much. check: test items, gain over the current item read from the sum against PoB; largest_gap is the error to expect, in %: wide on weapons, whose lines multiply each other, so there the sum sorts the listings and pob_compare_gear decides. typical_gain_pct: PoB's own result for a good rare a player can find (4 right affixes, 3 on a jewel, of the tiers an item of level 61 can have, at average rolls); perfect_gain_pct: for ideal_item, every affix at its best, which hardly exists: never present it as what the player will get. must_have: what the build would lose with the current item. cannot_keep: what must come from another piece. fades: worth less on a good item than alone (a cap, penetration). only: the condition of the line, counted as the config has it: check with the player that it holds. current_unsure: lines that make the current item's worth doubtful: settle them before advising to replace it. " ..
+		"The explicit ids of the sum also match crafted, desecrated and fractured lines: never add those ids, it would count them twice. Give trade_search to the player as a link, never fetch it. Before they buy, pob_compare_gear with the item's Ctrl+C text confirms the gain."
 
 	-- The base a rare would have. A weapon that hits: the best of its kind for this build at its level, among those with
 	-- the damage types of the current one (a runeforged base with fire damage only makes every physical line worth 0).
@@ -678,6 +652,22 @@ do
 	function M.trade_search(a)
 		needBuild()
 		local it = build.itemsTab
+		-- A weapon slot of a set the main skill does not use (Weapon 1 Swap): measured with the main skill moved to that set
+		local main = build.skillsTab.socketGroupList[build.mainSocketGroup]
+		local to, from = a.slot and Sets.ofSlot(a.slot), main and groupWeaponSet(main)
+		if to and from and to ~= from and to <= Sets.count() and it.slots[a.slot] then
+			local saved, restoreSet = { main.set1, main.set2, main.set3 }, Sets.use(to)
+			main.set1, main.set2, main.set3 = nil, nil, nil
+			local ok, res = pcall(function()
+				if groupWeaponSet(main) ~= to then error("PoB cannot put the main skill on weapon set " .. to, 0) end
+				return M.trade_search(a)
+			end)
+			main.set1, main.set2, main.set3 = saved[1], saved[2], saved[3]
+			restoreSet()
+			if not ok then error(res, 0) end
+			res.weapon_set_note = string.format("The main skill is on weapon set %d: %s was measured with the main skill moved to set %d.", from, a.slot, to)
+			return res
+		end
 		return withTemp(gearConfig(a), nil, function()
 			local ctx = gearContext(a)
 			local head = { objective = ctx.objective, ehp_weight = a.ehp_weight, enemy = enemyInfo() }
@@ -685,7 +675,9 @@ do
 				head.crit_only_warning = Crit.warning(ctx.critWhy, "The weights here count it for the part from critical hits only.")
 				return head
 			end
-			-- One slot of the build: the base that stands for the category, then the weights
+			-- One slot of the build: the base that stands for the category, then the weights. The link covers the category:
+			-- a base given for its implicit (a quiver) is asked by that implicit, and a weapon's other bases say what they
+			-- add to the sum (its lines multiply the base's damage)
 			local function one(slotName, baseName, radius, args, context)
 				local a, ctx = args or a, context or ctx
 				local cur = it.slots[slotName].selItemId and it.items[it.slots[slotName].selItemId]
@@ -693,11 +685,28 @@ do
 				if not baseName then baseName, others, anyBase = defaultBase(ctx, slotName, cur) end
 				local blank = baseItem(baseName)
 				if not it:IsItemValidForSlot(blank, slotName) then error("A " .. blank.baseName .. " cannot go in slot '" .. slotName .. "'", 0) end
-				local category = categoryOf(blank)
+				local category = Trade.categoryOf(blank)
 				if not category then error("No weighted search for a " .. tostring(blank.type), 0) end
 				local oneBase = (given or (martial(blank) and not anyBase)) and not NOT_IN_GAME[blank.baseName]
 				local w = weigh(a, ctx, slotName, blank, radius, oneBase)
-				w.category, w.baseOnly, w.otherBases = category, oneBase and blank.baseName or nil, others and #others > 0 and others or nil
+				w.category = category
+				if given and not martial(blank) then
+					local _, implicit = Trade.baseFilters(blank)
+					for _, f in ipairs(implicit) do w.need[#w.need + 1] = f; w.needTexts[#w.needTexts + 1] = "Implicit of " .. blank.baseName end
+				end
+				-- A listing on another base: the ideal item's lines at an average roll on that base, against the same on this one
+				if others and #others > 0 then
+					local function on(raw)
+						for _, x in ipairs(w.best("sumTop")) do raw = withExtraLines(raw, modLines(x.mod, 0.5), x.mod.modTags):BuildRaw() end
+						return w.worth(w.calc(newItem(raw)))
+					end
+					local here = on(w.raw0)
+					w.otherBases = {}
+					for _, name in ipairs(others) do
+						local ok, v = pcall(on, blankRaw(baseItem(name), radius, cur))
+						if ok then w.otherBases[#w.otherBases + 1] = { base = name, add_to_sum = num(v - here) } end
+					end
+				end
 				return w
 			end
 			local mainGroup = build.skillsTab.socketGroupList[build.mainSocketGroup]

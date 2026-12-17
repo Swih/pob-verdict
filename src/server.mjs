@@ -16,7 +16,7 @@ import { readBuild, withPobGems, groupEntries, commonAffixes, buildsPageLink } f
 import { CHANNELS, compareVersions, getChannel, latest, saveSetting, savedSetting, setChannel } from "./pob-source.mjs";
 import { Collector, clipboardBuild } from "./clipboard.mjs";
 import { exactTree } from "./tree-ilp.mjs";
-import { CURRENT_LEAGUE, withTradeLinks } from "./trade.mjs";
+import { CURRENT_LEAGUE, SITES, withTradeLinks } from "./trade.mjs";
 
 const VERSION = "0.40.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
@@ -25,7 +25,7 @@ const engine = new Engine({ log });
 const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by the player's own Path of Building.
 Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, then pob_summary.
 - Every number must come from these tools; PoB is the reference. Never invent or estimate a number.
-- DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config.
+- DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config. For a player who fires one shot and waits, the objective is DamagePerUse (one use, both weapons; speed counts 0).
 - pob_explain shows PoB's own formula and the modifiers behind any stat, with their source; pob_worth what each piece of the build is worth. Use them to explain before recommending.
 - To see what the best players do, pob_meta clipboard=true: it gives the poe.ninja link for this class and skill, the player copies 3 or 4 PoB codes there, and the same call compares them. Offer it after the summary. Never fetch poe.ninja yourself.
 - The player's PoB must be installed and up to date. When pob_advice or an error says it is old or missing, tell the player that first, and offer pob_update: it has their PoB update itself.
@@ -711,10 +711,12 @@ function tradeLeague(league) {
   return saved ? { league: saved } : { league: CURRENT_LEAGUE, league_note: `Links are for ${CURRENT_LEAGUE}. Ask the player which league they play in; pass it once as 'league', it is remembered.` };
 }
 
-// A bridge call whose trade searches become links for that league
-async function withLinks(method, { league, ...a }, opts) {
+const tradeSite = z.enum(Object.keys(SITES)).optional().describe("Remembered");
+// A bridge call whose trade searches become links for that league and site
+async function withLinks(method, { league, site, ...a }, opts) {
   const l = tradeLeague(league), result = await engine.call(method, a, opts);
-  return { ...l, ...withTradeLinks(result, l.league) };
+  if (site) saveSetting("trade_site", site);
+  return { ...l, ...withTradeLinks(result, l.league, site ?? savedSetting("trade_site")) };
 }
 
 tool("pob_gear_score", {
@@ -731,16 +733,17 @@ tool("pob_gear_score", {
 
 tool("pob_trade_search", {
   title: "Trade links weighted for this build",
-  description: "Trade site link for any slot (ring, bow, armour, jewel, Time-Lost jewel…) whose weighted Sum is the item's gain in % for this build: each line weighted by its worth per point in PoB, with the sum to beat, a minimum, the ideal item and a check. No slot: all slots ranked, a link each. Offer these links whenever the player wants an upgrade.",
+  description: "Trade site link for any slot (Time-Lost jewels too) whose weighted Sum is the item's gain in % for this build: each line weighted by its worth per point in PoB, with the sum to beat, a minimum, the ideal item and a check. No slot: all slots ranked, a link each. Offer these links whenever the player wants an upgrade.",
   inputSchema: {
     slot: z.string().optional().describe("'Ring 1', 'Weapon 1', 'Jewel', 'Jewel <node id>'…"),
     jewel: z.enum(["normal", "time_lost"]).optional(),
     radius: z.enum(["small", "medium", "large"]).optional().describe("Time-Lost; default all"),
     base: z.string().optional(),
     league: z.string().max(60).optional().describe("As on the trade site; remembered"),
+    site: tradeSite,
     min_sum: z.number().min(0).max(1000).optional(),
     require: z.array(strict({ line: z.string().max(120), min: z.number().optional() })).max(6).optional().describe("e.g. {line: 'maximum life', min: 100}"),
-    ignore: z.array(z.string().min(3).max(80)).max(6).optional().describe("Lines of no use to the player, e.g. 'attack speed' when they fire one shot and wait"),
+    ignore: z.array(z.string().min(3).max(80)).max(6).optional().describe("Lines of no use to the player, e.g. 'attack speed'"),
     keep: z.boolean().optional().describe("Require the resistances, attributes, Spirit and movement speed the current item brings (default true)"),
     ehp_weight: z.number().min(0).max(5).optional().describe("What 1% EHP counts against 1% of the objective (default 0)"),
     budget: strict({ max: z.number().positive(), currency: z.enum(["exalted", "divine", "chaos"]) }).optional(),

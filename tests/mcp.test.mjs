@@ -369,9 +369,10 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   const gsw = await call("pob_gear_score", { slots: ["Weapon 1"], league: "Some League" });
   assert.ok(!gsw.error && gsw.results[0]?.slot === "Weapon 1" && gsw.results[0].affixes.length > 0 && gsw.results[0].perfect.objective_gain_pct > 0, JSON.stringify(gsw).slice(0, 400));
   // A trade search link for a better copy: the same base, the cast speed affix weighted by its worth per point
-  assert.ok(gsw.results[0].trade_search.startsWith("https://pathofexile2.com/trade/search/poe2/Some%20League/"), gsw.results[0].trade_search);
+  assert.ok(gsw.results[0].trade_search.startsWith("https://www.pathofexile.com/trade2/search/poe2/Some%20League/"), gsw.results[0].trade_search);
   const q = decodeSearch(gsw.results[0].trade_search);
-  assert.equal(q.type, "Withered Wand");
+  assert.equal(q.type, undefined, "the site finds nothing when a search names a base");
+  assert.equal(q.filters.type_filters.filters.category.option, "weapon.wand");
   const wg = q.stats.find((g) => g.type === "weight");
   assert.ok(wg.filters.length > 0 && wg.filters.every((f) => /^(explicit\.stat_\d+|pseudo\.pseudo_\w+)$/.test(f.id) && f.value.weight > 0) && wg.value.min > 0, JSON.stringify(q));
   // The wand's own cast speed mod is replaced by a better tier, not stacked with it
@@ -415,11 +416,17 @@ test("item data: uniques and affixes ranked for the build, crafted items, predic
   assert.ok(!ring.error && ring.prefixes.length === 3, ring.error || JSON.stringify(ring.prefixes));
   // Its trade link: the same base, each affix at least this roll (life as a total)
   const rq = decodeSearch(ring.trade_search);
-  assert.ok(ring.trade_search.startsWith("https://pathofexile2.com/trade/search/poe2/Some%20League/"), "the league given once is remembered");
-  assert.equal(rq.type, "Iron Ring");
+  assert.ok(ring.trade_search.startsWith("https://www.pathofexile.com/trade2/search/poe2/Some%20League/"), "the league given once is remembered");
+  assert.equal(rq.type, undefined);
+  assert.equal(rq.filters.type_filters.filters.category.option, "accessory.ring");
+  // The other site on request, remembered by every tool that gives links
+  const ts2 = await call("pob_trade_search", { slot: "Weapon 1", site: "pathofexile2.com" });
+  assert.ok(ts2.result?.trade_search?.startsWith("https://pathofexile2.com/trade/search/poe2/Some%20League/"), ts2.error ?? ts2.result?.trade_search);
+  assert.ok((await call("pob_craft_item", { base: "Iron Ring", mods: ["to maximum Life"] })).trade_search.startsWith("https://pathofexile2.com/"));
+  await call("pob_trade_search", { slot: "Weapon 1", site: "pathofexile.com" });
   const life = Number(ring.item_text.match(/\+(\d+) to maximum Life/)[1]);
   assert.ok(rq.stats[0].filters.some((f) => f.id === "pseudo.pseudo_total_life" && f.value.min === life), JSON.stringify(rq.stats));
-  assert.equal(rq.stats[0].filters.length, 3);
+  assert.equal(rq.stats[0].filters.filter((f) => !f.id.startsWith("implicit.")).length, 3);
   assert.ok(!(await call("pob_apply", { equip: { item_text: ring.item_text, slot: "Ring 1" } })).error);
   const rr = await call("pob_rank_mods", { slot: "Ring 1", objective: "Life", limit: 40 });
   const full = rr.results.filter((r) => r.no_free_affix);
@@ -662,6 +669,17 @@ test("anoints and runes are ranked on the equipped item; the best anoint matches
   assert.match((await call("pob_rank_mods", { slot: "Body Armour", kind: "runes", socket: 3 })).error ?? "", /2 rune sockets/);
   assert.match((await call("pob_rank_mods", { slot: "Body Armour", kind: "anoints" })).error ?? "", /cannot be anointed/);
   assert.deepEqual((await call("pob_summary")).key_stats, before, "ranking anoints and runes leaves the build as it was");
+  // A soul core "Limited to: 1": two worn are flagged, and one worn is not ranked for the other socket
+  if (await pobSince(24)) {
+    const core = "Atziri's Soul Core of Vitality";
+    const robe = (n) => `Rarity: RARE\nSocket Robe\nRevered Vestments\nSockets: S S\n${`Rune: ${core}\n`.repeat(n)}+20 to maximum Life`;
+    const two = await call("pob_what_if", { scenarios: [{ equip: { item_text: robe(2) } }] });
+    assert.deepEqual(two.results[0].runes_over_limit, [`${core}: 2 worn, limited to 1`], JSON.stringify(two.results?.[0] ?? two).slice(0, 300));
+    await call("pob_apply", { equip: { item_text: robe(1) } });
+    const ru2 = await call("pob_rank_mods", { slot: "Body Armour", kind: "runes", socket: 2, objective: "Life", limit: 40 });
+    assert.ok(ru2.not_ranked_limit_reached?.some((x) => x.startsWith(core)), JSON.stringify(ru2).slice(0, 300));
+    assert.ok(![...ru2.best_that_keep_constraints, ...ru2.stronger_but_break_constraints].some((r) => r.name === core));
+  }
 });
 
 test("weapon set passives: counted as PoB does, each set computed, the plan for free points matches a real allocation", async () => {
