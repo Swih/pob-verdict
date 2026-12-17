@@ -75,6 +75,31 @@ do
 		end
 		return best
 	end
+	-- Affixes PoB gives no spawn weight that a rare still gets: from an essence (its mod for this item type, as PoB's
+	-- crafting list has it), or as its one desecrated line (Ulaman, Amanamu, Kurgal). Best tier per group.
+	function Trade.special(item, ilvl)
+		local groups, list = {}, {}
+		local function add(id, mod, source)
+			if type(mod) == "table" and (mod.type == "Prefix" or mod.type == "Suffix") and (mod.level or 0) <= ilvl then
+				local k = mod.type .. ":" .. tostring(mod.group)
+				if not groups[k] or (mod.level or 0) > (groups[k].mod.level or 0) then groups[k] = { id = id, mod = mod, source = source } end
+			end
+		end
+		local kind = (item.type == "Staff" and item.base.subType) or item.type
+		for _, e in pairs(data.essences or {}) do
+			local id = type(e.mods) == "table" and e.mods[kind]
+			local mod = id and ((item.affixes or {})[id] or (data.itemMods.Exclusive or {})[id])
+			if mod and mod.weightKey and item:GetModSpawnWeight(mod) == 0 then add(id, mod, "essence") end
+		end
+		for id, mod in pairs(data.itemMods.Desecrated or {}) do
+			local tagged = false
+			for _, t in ipairs(mod.modTags or {}) do if t == "ulaman_mod" or t == "amanamu_mod" or t == "kurgal_mod" then tagged = true end end
+			if tagged and mod.weightKey and item:GetModSpawnWeight(mod) > 0 then add(id, mod, "desecrated") end
+		end
+		for _, g in pairs(groups) do list[#list + 1] = g end
+		table.sort(list, function(x, y) return x.id < y.id end)
+		return list
+	end
 	-- The affixes of the base (best tier of each group) and the trade stats they carry. Two affixes can carry the same
 	-- stat (a hybrid and a pure one): the site adds them up, so a stat has one weight, measured on its highest line.
 	-- Wands, staves and sceptres of one kind do not share the same affixes (a Withered Wand has no fire spell line): the
@@ -100,9 +125,16 @@ do
 			table.sort(merged, function(x, y) return x.id < y.id end)
 			groups = merged
 		end
+		-- Lines a rare gets only from an essence, or as its desecrated line: the listings have them, the sum counts them
+		local have = {}
+		for _, g in ipairs(groups) do have[g.mod.type .. ":" .. tostring(g.mod.group)] = true end
+		for _, g in ipairs(Trade.special(blank, ilvl)) do
+			local k = g.mod.type .. ":" .. tostring(g.mod.group)
+			if not have[k] then have[k] = true; groups[#groups + 1] = g end
+		end
 		for _, g in ipairs(groups) do if leftOut(table.concat(g.mod, " ")) then out[#out + 1] = shown(table.concat(g.mod, " / "))
 		elseif ignored(table.concat(g.mod, " "), ignore) then unwanted[#unwanted + 1] = shown(table.concat(g.mod, " / ")) else
-			local aff = { id = g.id, kind = g.mod.type, mod = g.mod, common = commonTier(g.item or blank, g.mod, ilvl), stats = {} }
+			local aff = { id = g.id, kind = g.mod.type, mod = g.mod, source = g.source, common = not g.source and commonTier(g.item or blank, g.mod, ilvl) or nil, stats = {} }
 			for hash, texts in pairs(type(g.mod.tradeHashes) == "table" and g.mod.tradeHashes or {}) do
 				local line = type(texts) == "table" and texts[1]
 				local id = "explicit.stat_" .. tostring(hash)
@@ -230,7 +262,7 @@ do
 	end
 
 	-- One slot: weights, the best item, what the current item is worth, the query. 'radius' is for Time-Lost jewels.
-	local function weigh(a, ctx, slotName, blank, radius, oneBase)
+	local function weigh(a, ctx, slotName, blank, radius, oneBase, bases)
 		local obj, ehpW = ctx.objective, a.ehp_weight or 0
 		local full = ctx.useFull
 		local cur = build.itemsTab.slots[slotName].selItemId and build.itemsTab.items[build.itemsTab.slots[slotName].selItemId]
@@ -255,6 +287,15 @@ do
 		local level = build.characterLevel or 100
 		local ilvl = a.item_level or (level < 80 and math.min(82, math.floor(level / 0.8)) or 82)
 		local affixes, stats, charmLines, unwanted = pool(blank, ilvl, oneBase, a.ignore)
+		-- A jewel search covers Ruby, Emerald and Sapphire: each affix is on the bases that can have it
+		if bases then
+			local items = {}
+			for _, b in ipairs(bases) do items[b] = baseItem(b) end
+			for _, x in ipairs(affixes) do
+				x.on = {}
+				for _, b in ipairs(bases) do x.on[b] = items[b]:GetModSpawnWeight(x.mod) > 0 end
+			end
+		end
 		-- A radius above Small is a prefix of the jewel: it takes one of the prefixes
 		local per = blank.type == "Jewel" and 2 or 3
 		local room = { Prefix = per - ((radius and radius ~= "Small") and 1 or 0), Suffix = per }
@@ -274,41 +315,68 @@ do
 			end
 		end
 		local need, needTexts, taken, short = needs(a, { cur = cur, now = now, outEmpty = outEmpty, stats = stats, room = room, blank = blank }, affixes)
-		-- The best affixes within the room there is, by the value 'key' gives
-		local function best(key)
+		-- The bases a jewel search measures on: those that can have what the build must keep
+		if bases then
+			local fit = {}
+			for _, b in ipairs(bases) do
+				local ok = true
+				for _, x in ipairs(taken.list) do if not x.on[b] then ok = false end end
+				if ok then fit[#fit + 1] = b end
+			end
+			bases = #fit > 0 and fit or nil
+		end
+		-- The best affixes within the room there is, by the value 'key' gives, on 'base' when given. One essence line and
+		-- one desecrated line at most.
+		local function best(key, base)
 			table.sort(useful, function(x, y) if x[key] ~= y[key] then return x[key] > y[key] end return x.id < y.id end)
-			local left, list = { Prefix = room.Prefix - taken.count.Prefix, Suffix = room.Suffix - taken.count.Suffix }, {}
+			local left, list, once = { Prefix = room.Prefix - taken.count.Prefix, Suffix = room.Suffix - taken.count.Suffix }, {}, {}
 			for _, x in ipairs(useful) do
-				local own = false
+				local own = (base and not x.on[base]) or (x.source and once[x.source]) or false
 				for _, st in ipairs(x.stats) do if taken.stats[st.id] then own = true end end
-				if not own and left[x.kind] > 0 and x[key] > 0 then left[x.kind] = left[x.kind] - 1; list[#list + 1] = x end
+				if not own and left[x.kind] > 0 and x[key] > 0 then
+					left[x.kind] = left[x.kind] - 1; list[#list + 1] = x
+					if x.source then once[x.source] = true end
+				end
 			end
 			return list
 		end
-		local ideal = best("alone")
-		for _, x in ipairs(taken.list) do ideal[#ideal + 1] = x end
 		-- 2. Each stat twice: alone on the empty base, and last on (or off) the best item. Gains that multiply each other
 		-- are worth more on a good item and some (penetration, caps) less: the middle of the two keeps the sum honest.
-		local idealRaw = rawWith(ideal, 0.5)
-		local wIdeal = worth(calc(newItem(idealRaw)))
+		-- On a jewel, the best item of the base that can have the line.
+		local ideals = {}
+		local function idealOf(base)
+			local k = base or ""
+			if not ideals[k] then
+				local list = best("alone", base)
+				for _, x in ipairs(taken.list) do list[#list + 1] = x end
+				local raw = rawWith(list, 0.5)
+				ideals[k] = { list = list, raw = raw, w = worth(calc(newItem(raw))) }
+			end
+			return ideals[k]
+		end
 		local weights, byId = {}, {}
-		local onIdeal = {}
-		for _, x in ipairs(ideal) do for _, s in ipairs(x.stats) do onIdeal[s.id] = x end end
 		for id, s in pairs(stats) do
 			local lines = {}
 			for _, l in ipairs(s.lines) do lines[#lines + 1] = itemLib.applyRange(l, 0.5) end
 			local ok1, o1 = pcall(function() return calc(withExtraLines(raw0, lines, {})) end)
 			local g1 = ok1 and worth(o1) - w0 or 0
 			if g1 > 0.02 then
-				local g2
-				if onIdeal[id] then
+				local g2, ideal, carrier
+				for _, b in ipairs(bases or { false }) do
+					local can = not b
+					for _, x in ipairs(affixes) do for _, st in ipairs(x.stats) do if st.id == id and b and x.on[b] then can = true end end end
+					local i = can and idealOf(b or nil)
+					if i and (not ideal or i.w > ideal.w) then ideal = i end
+				end
+				for _, x in ipairs(ideal.list) do for _, st in ipairs(x.stats) do if st.id == id then carrier = x end end end
+				if carrier then
 					local rest = {}
-					for _, x in ipairs(ideal) do if x ~= onIdeal[id] then rest[#rest + 1] = x end end
+					for _, x in ipairs(ideal.list) do if x ~= carrier then rest[#rest + 1] = x end end
 					local base = rawWith(rest, 0.5)
 					local wRest = worth(calc(newItem(base)))
 					g2 = worth(calc(withExtraLines(base, lines, {}))) - wRest
 				else
-					g2 = worth(calc(withExtraLines(idealRaw, lines, {}))) - wIdeal
+					g2 = worth(calc(withExtraLines(ideal.raw, lines, {}))) - ideal.w
 				end
 				local w = (g1 + g2) / 2 / s.mid
 				if w > 0 then
@@ -324,7 +392,7 @@ do
 		table.sort(weights, function(x, y) if x.top ~= y.top then return x.top > y.top end return x.id < y.id end)
 		local w = { cur = cur, now = now, outEmpty = outEmpty, w0 = w0, calc = calc, worth = worth, raw0 = raw0, affixes = affixes, useful = useful,
 			best = best, need = need, needTexts = needTexts, taken = taken, short = short, weights = weights, byId = byId, stats = stats, room = room, ilvl = ilvl,
-			count = function() return evaluated end, radius = radius, blank = blank, slot = slotName, left = charmLines, unwanted = unwanted }
+			count = function() return evaluated end, radius = radius, blank = blank, slot = slotName, left = charmLines, unwanted = unwanted, bases = bases }
 		-- What the current item is worth over the empty one, without the lines the player has no use for
 		w.target = cur and -w0 or 0
 		if cur and a.ignore then
@@ -411,13 +479,18 @@ do
 			return { sum = sum, pob = w.worth(w.calc(newItem(raw))) - w.w0 }
 		end
 		for n = 1, (#w.useful > 0 and 10 or 0) do
-			local left, list, used = { Prefix = w.room.Prefix - w.taken.count.Prefix, Suffix = w.room.Suffix - w.taken.count.Suffix }, {}, {}
+			-- A jewel: Ruby, Emerald and Sapphire in turn, each with its own affixes
+			local base = w.bases and w.bases[1 + (n - 1) % #w.bases]
+			local left, list, used, once = { Prefix = w.room.Prefix - w.taken.count.Prefix, Suffix = w.room.Suffix - w.taken.count.Suffix }, {}, {}, {}
 			for _, x in ipairs(w.taken.list) do list[#list + 1] = x end
 			for _ = 1, 60 do
 				local x = w.useful[1 + math.floor(rnd() * math.min(#w.useful, 14))]
-				local own = #x.stats == 0
+				local own = #x.stats == 0 or (base and not x.on[base]) or (x.source and once[x.source]) or false
 				for _, st in ipairs(x.stats) do if w.taken.stats[st.id] then own = true end end
-				if not own and not used[x] and left[x.kind] > 0 then used[x] = true; left[x.kind] = left[x.kind] - 1; list[#list + 1] = x end
+				if not own and not used[x] and left[x.kind] > 0 then
+					used[x] = true; left[x.kind] = left[x.kind] - 1; list[#list + 1] = x
+					if x.source then once[x.source] = true end
+				end
 				if left.Prefix + left.Suffix <= (n % 5) then break end
 			end
 			seen[n] = sample(list, rnd)
@@ -440,58 +513,14 @@ do
 
 		local function sumOf(list, key) local t = 0; for _, x in ipairs(list) do t = t + x[key] end return t end
 		local target = w.target
-		local scale, beat = 1, math.max(target, 0)
-		if #seen > 0 then
-			-- gain = p * sum + q * sum^2, through the empty item, by least squares
-			-- The best item is on the curve too: the current one can be better than every item drawn
-			local points = { unpack(seen) }
-			local full = { unpack(w.taken.list) }
-			for _, x in ipairs(w.best("sumTop")) do full[#full + 1] = x end
-			for _, roll in ipairs({ 0, 0.5, 1 }) do points[#points + 1] = sample(full, function() return roll end) end
-			local s2, s3, s4, y1, y2, hi = 0, 0, 0, 0, 0, 0
-			for _, t in ipairs(points) do
-				local x, y = t.sum, t.pob
-				s2, s3, s4, y1, y2, hi = s2 + x ^ 2, s3 + x ^ 3, s4 + x ^ 4, y1 + x * y, y2 + x ^ 2 * y, math.max(hi, x)
-			end
-			local det = s2 * s4 - s3 ^ 2
-			local p, q = s2 > 0 and y1 / s2 or 1, 0
-			if det > 1e-6 * s2 * s4 then
-				local p2, q2 = (y1 * s4 - y2 * s3) / det, (s2 * y2 - s3 * y1) / det
-				if p2 > 0 and p2 + 2 * q2 * hi > 0 then p, q = p2, q2 end
-			end
-			if p <= 0 then p, q = 1, 0 end
-			local function gain(x) return p * x + q * x ^ 2 end
-			local function sumFor(y)
-				if y <= 0 then return y / p end
-				local lo, up = 0, hi
-				if gain(up) < y then return up + (y - gain(up)) / (p + 2 * q * up) end
-				for _ = 1, 40 do local m = (lo + up) / 2; if gain(m) < y then lo = m else up = m end end
-				return up
-			end
-			local start = sumFor(target)
-			-- Most listings are halfway between the item to beat and the perfect one
-			local _, top = fixedSums()
-			local best = top + sumOf(w.best("sumTop"), "sumTop")
-			local s0 = math.min(math.max(start, 0), best)
-			local from, to = math.min(s0, best / 2), (s0 + best) / 2
-			scale = to > from and (gain(to) - gain(from)) / (to - from) or p
-			if not (scale > 0.05) then scale = p end
-			beat = start * scale
-			w.sums(scale)
-		end
-		if math.abs(beat) < 0.05 then beat = 0 end
-		local gap = 0
-		table.sort(seen, function(x, y) return x.sum > y.sum end)
-		for i, t in ipairs(seen) do
-			t.read, t.real = t.sum * scale - beat, t.pob - target
-			-- An item worse than the current one on both counts misleads nobody
-			if t.read > 0 or t.real > 0 or i <= 3 then gap = math.max(gap, math.abs(t.read - t.real)) end
-		end
 		local _, fixedTop = fixedSums()
-		local ideal = w.best("sumTop")
+		-- The best item, and a good one, of each base a jewel search covers (one base for any other item). Sums in the
+		-- weights before scaling: the scale is read at the good one
+		local function forBase(base)
+		local ideal = w.best("sumTop", base)
 		local perfect, reach = fixedTop, {}
-		if fixedTop > 0 then reach[1] = num(fixedTop) end
-		for _, x in ipairs(ideal) do perfect = perfect + x.sumTop; reach[#reach + 1] = num(perfect) end
+		if fixedTop > 0 then reach[1] = fixedTop end
+		for _, x in ipairs(ideal) do perfect = perfect + x.sumTop; reach[#reach + 1] = perfect end
 		-- The gain of that item itself in PoB, with its 'count' best affixes
 		local function measured(roll, count)
 			local raw, n = w.raw0, 0
@@ -520,20 +549,93 @@ do
 			return w.worth(w.calc(newItem(raw))) - w.w0 - target, sum
 		end
 		local typicalGain, typicalSum = goodRare()
-		local perfectGain = measured(1, 99)
+		return { base = base, ideal = ideal, perfect = perfect, reach = reach, typicalGain = typicalGain, typicalSum = typicalSum, perfectGain = measured(1, 99) }
+		end
+		local byBase = {}
+		for _, b in ipairs(w.bases or { false }) do byBase[#byBase + 1] = forBase(b or nil) end
+		table.sort(byBase, function(x, y) if x.typicalGain ~= y.typicalGain then return x.typicalGain > y.typicalGain end return x.perfect > y.perfect end)
+		local chosen = byBase[1]
+		local scale, beat = 1, math.max(target, 0)
+		if #seen > 0 then
+			-- gain = p * sum + q * sum^2, through the empty item, by least squares
+			-- The best item is on the curve too: the current one can be better than every item drawn
+			local points = { unpack(seen) }
+			for _, b in ipairs(w.bases or { false }) do
+				local full = { unpack(w.taken.list) }
+				for _, x in ipairs(w.best("sumTop", b or nil)) do full[#full + 1] = x end
+				for _, roll in ipairs({ 0, 0.5, 1 }) do points[#points + 1] = sample(full, function() return roll end) end
+			end
+			local s2, s3, s4, y1, y2, hi = 0, 0, 0, 0, 0, 0
+			for _, t in ipairs(points) do
+				local x, y = t.sum, t.pob
+				s2, s3, s4, y1, y2, hi = s2 + x ^ 2, s3 + x ^ 3, s4 + x ^ 4, y1 + x * y, y2 + x ^ 2 * y, math.max(hi, x)
+			end
+			local det = s2 * s4 - s3 ^ 2
+			local p, q = s2 > 0 and y1 / s2 or 1, 0
+			if det > 1e-6 * s2 * s4 then
+				local p2, q2 = (y1 * s4 - y2 * s3) / det, (s2 * y2 - s3 * y1) / det
+				if p2 > 0 and p2 + 2 * q2 * hi > 0 then p, q = p2, q2 end
+			end
+			if p <= 0 then p, q = 1, 0 end
+			local function gain(x) return p * x + q * x ^ 2 end
+			local function sumFor(y)
+				if y <= 0 then return y / p end
+				local lo, up = 0, hi
+				if gain(up) < y then return up + (y - gain(up)) / (p + 2 * q * up) end
+				for _ = 1, 40 do local m = (lo + up) / 2; if gain(m) < y then lo = m else up = m end end
+				return up
+			end
+			local typical = chosen.typicalSum
+			if chosen.typicalGain > 0 and typical > 0 and p + 2 * q * typical > 0.05 then
+				-- Most listings a search finds are near a good rare: the sum reads its gain exactly, with the slope of the
+				-- curve there (a curve through the empty item and a line through the item to beat were off by 6 to 14
+				-- points on real listings)
+				scale = p + 2 * q * typical
+				beat = scale * typical - chosen.typicalGain
+			else
+				-- No good rare beats the current item: read from it, towards the perfect one
+				local start = sumFor(target)
+				local _, top = fixedSums()
+				local best = 0
+				for _, b in ipairs(w.bases or { false }) do best = math.max(best, top + sumOf(w.best("sumTop", b or nil), "sumTop")) end
+				local s0 = math.min(math.max(start, 0), best)
+				local from, to = math.min(s0, best / 2), (s0 + best) / 2
+				scale = to > from and (gain(to) - gain(from)) / (to - from) or p
+				if not (scale > 0.05) then scale = p end
+				beat = start * scale
+			end
+			w.sums(scale)
+		end
+		for _, r in ipairs(byBase) do
+			r.perfect, r.typicalSum = r.perfect * scale, r.typicalSum * scale
+			for i, v in ipairs(r.reach) do r.reach[i] = num(v * scale) end
+		end
+		if math.abs(beat) < 0.05 then beat = 0 end
+		local gap = 0
+		table.sort(seen, function(x, y) return x.sum > y.sum end)
+		for i, t in ipairs(seen) do
+			t.read, t.real = t.sum * scale - beat, t.pob - target
+			-- An item worse than the current one on both counts misleads nobody
+			if t.read > 0 or t.real > 0 or i <= 3 then gap = math.max(gap, math.abs(t.read - t.real)) end
+		end
+		local ideal, perfect, reach, typicalGain, typicalSum, perfectGain = chosen.ideal, chosen.perfect, chosen.reach, chosen.typicalGain, chosen.typicalSum, chosen.perfectGain
 		-- Default minimum: halfway between the current item and a good rare, so that the search finds listings to choose from
 		local min = a.min_sum or math.max(beat + 0.5, (beat + typicalSum) / 2)
 		if not a.min_sum and min > perfect * 0.9 then min = math.max(perfect * 0.9, beat) end
 		min = math.max(0.1, math.floor(min * 10 + 0.5) / 10)
 		local curName = w.cur and tostring(w.cur.name)
 		local out = {
-			slot = w.slot, radius = w.radius, item_type = w.blank.type == "Jewel" and w.blank.baseName or w.blank.type, base = w.blank.baseName, other_bases = w.otherBases,
+			slot = w.slot, radius = w.radius, item_type = w.blank.type == "Jewel" and (chosen.base or w.blank.baseName) or w.blank.type, base = chosen.base or w.blank.baseName, other_bases = w.otherBases,
 			current = curName or "empty", sum_to_beat = w.cur and num(beat) or nil, min_sum = num(min), perfect_sum = num(perfect), best_sum_by_affix_count = reach,
 			typical_gain_pct = num(typicalGain), perfect_gain_pct = num(perfectGain),
 			must_have = #needTexts > 0 and needTexts or nil, cannot_keep = #w.short > 0 and w.short or nil,
 			base_defences_at_least = w.floor and { armour = w.floor.ar and w.floor.ar.min, evasion = w.floor.ev and w.floor.ev.min, energy_shield = w.floor.es and w.floor.es.min } or nil,
 			trade_search = searchQuery(a, w, min, need),
 		}
+		if #byBase > 1 then
+			out.by_base = {}
+			for i, r in ipairs(byBase) do out.by_base[i] = { base = r.base, perfect_sum = num(r.perfect), typical_gain_pct = num(r.typicalGain), perfect_gain_pct = num(r.perfectGain) } end
+		end
 		if perfect <= 0 then
 			out.verdict = (#w.weights == 0 and "No line this slot can roll raises " .. ctx.objective .. " on this build" or "What the build must keep (must_have) takes the affixes that raise " .. ctx.objective .. " on this slot") .. ": search it for defence (objective \"TotalEHP\")."
 			out.trade_search = nil
@@ -559,7 +661,7 @@ do
 		out[brief and "look_for" or "lines"] = lines
 		if brief then return out end
 		out.ideal_item = {}
-		for i, x in ipairs(ideal) do out.ideal_item[i] = { affix = shown(table.concat(x.mod, " / ")), type = x.kind, sum_at_top_roll = num(x.sumTop) } end
+		for i, x in ipairs(ideal) do out.ideal_item[i] = { affix = shown(table.concat(x.mod, " / ")), type = x.kind, source = x.source, sum_at_top_roll = num(x.sumTop) } end
 		-- Affixes that help but that the site's search has no number for
 		local missing = {}
 		for _, x in ipairs(w.useful) do if #x.stats == 0 then missing[#missing + 1] = shown(table.concat(x.mod, " / ")) .. string.format(" (%+.1f%%)", x.alone) end end
@@ -598,10 +700,20 @@ do
 		if not bestId then error("No allocated jewel socket on this tree", 0) end
 		return "Jewel " .. bestId
 	end
+	-- pob_rank_uniques takes "Jewel" too: the socket a jewel search would take
+	Trade.rankUniques = M.rank_uniques
+	function M.rank_uniques(a)
+		local s = type(a.slot) == "string" and a.slot:lower() or ""
+		if s:match("^jewels?$") or s:match("^time%-?%s?lost") then
+			needBuild()
+			a.slot = withTemp(gearConfig(a), nil, function() return pickSocket(gearContext(a), s:match("^time") ~= nil) end)
+		end
+		return Trade.rankUniques(a)
+	end
 
 	local NOTE = "Each weight is the % this build gains per point of the line (PoB, this objective, enemy and config, measured on poor to good items with the current runes). So on the page, the Sum of a listing minus sum_to_beat is about its gain in % over the current item. " ..
 		"best_sum_by_affix_count: the highest sum possible with 1, 2, 3… affixes, so a minimum above one of them asks for one more; perfect_sum: every affix at its top roll, nothing is above. min_sum is already in the link; the player can raise it on the page and keep it open as a live search. Listings come cheapest first. " ..
-		"base: the base the weights are measured on. The link covers its whole category (the site finds nothing when a search names a base); a base given for its implicit (a quiver, a ring) is asked by that implicit. A weapon's lines multiply its base damage: a listing on one of other_bases counts its Sum plus add_to_sum; on any other base, pob_compare_gear with its text decides. base_defences_at_least: the sum does not count the base's own defences, the link asks for this much. check: test items, gain over the current item read from the sum against PoB; largest_gap is the error to expect, in %: wide on weapons, whose lines multiply each other, so there the sum sorts the listings and pob_compare_gear decides. typical_gain_pct: PoB's own result for a good rare a player can find (4 right affixes, 3 on a jewel, of the tiers an item of level 61 can have, at average rolls); perfect_gain_pct: for ideal_item, every affix at its best, which hardly exists: never present it as what the player will get. must_have: what the build would lose with the current item. cannot_keep: what must come from another piece. fades: worth less on a good item than alone (a cap, penetration). only: the condition of the line, counted as the config has it: check with the player that it holds. current_unsure: lines that make the current item's worth doubtful: settle them before advising to replace it. " ..
+		"base: the base the weights are measured on. The link covers its whole category (the site finds nothing when a search names a base); a base given for its implicit (a quiver, a ring) is asked by that implicit. A weapon's lines multiply its base damage: a listing on another base counts its Sum plus that base's add_to_sum (other_bases has every base the link finds); always tell the player. by_base: a jewel search covers Ruby, Emerald and Sapphire, whose affixes differ; ideal_item, perfect_sum and the gains are for base, the best of them. source on an ideal affix: only an essence gives it, or it is the item's one desecrated line. base_defences_at_least: the sum does not count the base's own defences, the link asks for this much. sum_to_beat: Sum - sum_to_beat is the gain, exact for a good rare (typical_gain_pct) and close around it. check: test items, gain over the current item read from the sum against PoB; largest_gap is the error to expect, in %: wider on weapons, whose lines multiply each other, so there pob_compare_gear decides. typical_gain_pct: PoB's own result for a good rare a player can find (4 right affixes, 3 on a jewel, of the tiers an item of level 61 can have, at average rolls); perfect_gain_pct: for ideal_item, every affix at its best, which hardly exists: never present it as what the player will get. must_have: what the build would lose with the current item. cannot_keep: what must come from another piece. fades: worth less on a good item than alone (a cap, penetration). only: the condition of the line, counted as the config has it: check with the player that it holds. current_unsure: lines that make the current item's worth doubtful: settle them before advising to replace it. " ..
 		"The explicit ids of the sum also match crafted, desecrated and fractured lines: never add those ids, it would count them twice. Give trade_search to the player as a link, never fetch it. Before they buy, pob_compare_gear with the item's Ctrl+C text confirms the gain."
 
 	-- The base a rare would have. A weapon that hits: the best of its kind for this build at its level, among those with
@@ -644,8 +756,13 @@ do
 		-- Runeforged bases are few on the market: first only for a player who already has one
 		local wantRune = cur.baseName:find("^Rune%a+ed ") ~= nil
 		for i, x in ipairs(ranked) do if x.rune == wantRune then table.insert(ranked, 1, table.remove(ranked, i)); break end end
+		-- Every base the link finds gets its offset, whatever its damage types
 		local others = {}
-		for i = 2, math.min(4, #ranked) do others[#others + 1] = ranked[i].name end
+		for key, b in pairs(data.itemBases) do
+			local name = b.name or key
+			if b.type == kind and b.subType == cur.base.subType and not b.hidden and not NOT_IN_GAME[name] and name ~= ranked[1].name and (b.req and b.req.level or 0) <= (build.characterLevel or 100) then others[#others + 1] = name end
+		end
+		table.sort(others)
 		return ranked[1].name, others
 	end
 
@@ -688,16 +805,26 @@ do
 				local category = Trade.categoryOf(blank)
 				if not category then error("No weighted search for a " .. tostring(blank.type), 0) end
 				local oneBase = (given or (martial(blank) and not anyBase)) and not NOT_IN_GAME[blank.baseName]
-				local w = weigh(a, ctx, slotName, blank, radius, oneBase)
+				-- No rare Diamond drops: a jewel search covers the three colours, each with its own affixes
+				local bases
+				if blank.type == "Jewel" and blank.baseName:find("Diamond$") then
+					bases = {}
+					for _, c in ipairs({ "Ruby", "Emerald", "Sapphire" }) do bases[#bases + 1] = blank.baseName:gsub("Diamond$", c) end
+				end
+				local w = weigh(a, ctx, slotName, blank, radius, oneBase, bases)
 				w.category = category
 				if given and not martial(blank) then
 					local _, implicit = Trade.baseFilters(blank)
 					for _, f in ipairs(implicit) do w.need[#w.need + 1] = f; w.needTexts[#w.needTexts + 1] = "Implicit of " .. blank.baseName end
 				end
-				-- A listing on another base: the ideal item's lines at an average roll on that base, against the same on this one
+				-- A listing on another base: the ideal item's lines, of common tiers at an average roll, on that base against
+				-- the same on this one
 				if others and #others > 0 then
 					local function on(raw)
-						for _, x in ipairs(w.best("sumTop")) do raw = withExtraLines(raw, modLines(x.mod, 0.5), x.mod.modTags):BuildRaw() end
+						for _, x in ipairs(w.best("sumTop")) do
+							local m = x.common or x.mod
+							raw = withExtraLines(raw, modLines(m, 0.5), m.modTags):BuildRaw()
+						end
 						return w.worth(w.calc(newItem(raw)))
 					end
 					local here = on(w.raw0)
@@ -706,6 +833,7 @@ do
 						local ok, v = pcall(on, blankRaw(baseItem(name), radius, cur))
 						if ok then w.otherBases[#w.otherBases + 1] = { base = name, add_to_sum = num(v - here) } end
 					end
+					table.sort(w.otherBases, function(x, y) if x.add_to_sum ~= y.add_to_sum then return x.add_to_sum > y.add_to_sum end return x.base < y.base end)
 				end
 				return w
 			end

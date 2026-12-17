@@ -120,6 +120,19 @@ test("Time-Lost jewels: one search per radius", async () => {
     const upgrade = q.stats[1]?.filters.find((f) => f.id.startsWith("explicit.stat_3891355829|"))?.id.split("|")[1];
     assert.equal(upgrade, { Small: undefined, Medium: "1", Large: "2" }[x.radius]);
   }
+  // No rare Diamond exists: Ruby, Emerald and Sapphire are measured apart (their affixes differ), one link covers them
+  for (const objective of [undefined, "TotalEHP"]) {
+    const j = await call("pob_trade_search", { slot: "Jewel", objective });
+    assert.ok(!j.error, j.error);
+    assert.deepEqual(j.result.by_base.map((x) => x.base).sort(), ["Emerald", "Ruby", "Sapphire"]);
+    assert.equal(j.result.base, j.result.by_base[0].base);
+    const ideal = j.result.ideal_item.map((x) => x.affix).join(" | ");
+    assert.ok(!(/maximum Energy Shield/.test(ideal) && /Evasion Rating/.test(ideal)), `no jewel has both: ${ideal}`);
+    assert.equal(check(j.result.trade_search, "Test League").filters.type_filters.filters.category.option, "jewel");
+  }
+  const unique = await call("pob_rank_uniques", { slot: "Jewel", limit: 2, time_budget_s: 30 });
+  assert.ok(!unique.error, unique.error);
+  assert.match(JSON.stringify(unique), /Jewel \d+/);
 });
 
 test("without a slot: every slot ranked, a link for each", async () => {
@@ -202,9 +215,11 @@ test("weapons that hit: the category in one link, the other bases as sum offsets
   assert.ok(!(await call("pob_new_build", { class: "Warrior", level: 90 })).error);
   const mace = rare("Morning Star", ["90% increased Physical Damage", "Adds 10 to 20 Physical Damage"]);
   await apply({ add_skill: "Boneshatter 20/0  1", main_skill: 1, equip: [{ slot: "Weapon 1", item_text: mace }, { slot: "Weapon 2", item_text: mace }, { slot: "Ring 1", item_text: rare("Ruby Ring", ["+150 to Strength"]) }] });
-  const { result } = await call("pob_trade_search", { slot: "Weapon 1" });
+  const { result } = await call("pob_trade_search", { slot: "Weapon 1", limit: 30 });
   const q = check(result.trade_search, "Test League");
   assert.equal(q.type, undefined, "the site finds nothing when a search names a base");
+  // An essence line: PoB gives it no spawn weight, listings have it
+  assert.ok(result.lines.some((l) => /Level of all Attack Skills/.test(l.line)), JSON.stringify(result.lines.map((l) => l.line)));
   assert.equal(q.filters.type_filters.filters.category.option, "weapon.onemace");
   assert.ok(!/^Rune/.test(result.base) && result.other_bases.length > 0 && result.other_bases.every((b) => typeof b.base === "string" && typeof b.add_to_sum === "number"), JSON.stringify(result.other_bases));
   assert.ok(result.lines.some((l) => /increased Physical Damage$/.test(l.line)), "physical lines count on a physical weapon");

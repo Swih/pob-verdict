@@ -1731,6 +1731,8 @@ function M.selfcheck()
 		need(build.calcsTab.mainEnv and type(build.calcsTab.mainEnv.itemWarnings) == "table" and build.mainSocketGroup ~= nil, "mainEnv.itemWarnings (gem group count) / build.mainSocketGroup")
 		need(build.spec and type(build.spec.SwitchAttributeNode) == "function" and type(build.spec.BuildAllDependsAndPaths) == "function", "spec:SwitchAttributeNode / BuildAllDependsAndPaths")
 		need(type(data) == "table" and data.itemMods and data.itemMods.Runes, "data.itemMods.Runes (typed rune lines)")
+		need(type(data) == "table" and type(data.essences) == "table" and (function() for _, e in pairs(data.essences) do return type(e.mods) == "table" end end)(), "data.essences[...].mods (essence lines in trade sums)")
+		need(type(data) == "table" and data.itemMods and type(data.itemMods.Desecrated) == "table" and type(data.itemMods.Exclusive) == "table", "data.itemMods.Desecrated / Exclusive (desecrated and essence lines)")
 		-- PoB 0.24+ data marks the soul cores worn once at most (none in 0.23)
 		local atziri = type(data) == "table" and data.itemMods and data.itemMods.Runes and data.itemMods.Runes["Atziri's Soul Core of Vitality"]
 		if atziri then need((function() for _, m in pairs(atziri) do if type(m) == "table" and tonumber(m.limit) then return true end end end)(), "rune mods' limit (Limited to: N)") end
