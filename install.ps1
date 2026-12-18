@@ -76,11 +76,15 @@ function Install-PobVerdict {
   function Install-Pob {
     $setup = Join-Path $root "pob-setup.exe"
     try {
-      $release = Invoke-RestMethod "https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest" -UseBasicParsing
-      $asset = $release.assets | Where-Object { $_.name -like "*-Setup.exe" } | Select-Object -First 1
-      Write-Host "     Downloading Path of Building $($release.tag_name.TrimStart('v')) ($([int]($asset.size / 1MB)) MB): a few minutes, leave this window open..."
-      (New-Object Net.WebClient).DownloadFile($asset.browser_download_url, $setup)
-      if ("sha256:$((Get-FileHash $setup -Algorithm SHA256).Hash)" -ne $asset.digest) { throw "the download is damaged" }
+      $url = $pobSetup; $digest = $null; $what = ""
+      try {
+        $release = Invoke-RestMethod "https://api.github.com/repos/PathOfBuildingCommunity/PathOfBuilding-PoE2/releases/latest" -UseBasicParsing
+        $asset = $release.assets | Where-Object { $_.name -like "*-Setup.exe" } | Select-Object -First 1
+        if ($asset) { $url = $asset.browser_download_url; $digest = $asset.digest; $what = " $($release.tag_name.TrimStart('v')) ($([int]($asset.size / 1MB)) MB)" }
+      } catch {} # GitHub's API limits calls from one address (403): the direct link gives the same file, without its hash
+      Write-Host "     Downloading Path of Building$($what): a few minutes, leave this window open..."
+      (New-Object Net.WebClient).DownloadFile($url, $setup)
+      if ($digest -and "sha256:$((Get-FileHash $setup -Algorithm SHA256).Hash)" -ne $digest) { throw "the download is damaged" }
       Write-Host "     Installing it..."
       Start-Process $setup -ArgumentList "/S" -Wait
       return $true
