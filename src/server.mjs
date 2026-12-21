@@ -19,7 +19,7 @@ import { parseListings } from "./listings.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 import { CURRENT_LEAGUE, SITES, withTradeLinks } from "./trade.mjs";
 
-const VERSION = "0.41.0";
+const VERSION = "0.42.0";
 const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
