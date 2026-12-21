@@ -47,7 +47,7 @@ test("lists the curated tools and the audit prompt", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["pob_apply", "pob_compare_builds", "pob_compare_gear", "pob_config", "pob_craft_item", "pob_explain", "pob_export", "pob_find_items",
-    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_leveling", "pob_load_build", "pob_mechanics", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_orb_value", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
+    "pob_gear_score", "pob_get_items", "pob_get_skills", "pob_jewel_sockets", "pob_leveling", "pob_load_build", "pob_mechanics", "pob_meta", "pob_new_build", "pob_optimize_tree", "pob_orb_value", "pob_rank_listings", "pob_rank_mods", "pob_rank_uniques", "pob_search_tree", "pob_status",
     "pob_suggest_gems", "pob_suggest_nodes", "pob_summary", "pob_trade_search", "pob_undo", "pob_update", "pob_weapon_sets", "pob_what_if", "pob_worth"]);
   assert.match(client.getInstructions() ?? "", /^Path of Exile 2 build analysis/);
   assert.ok(tools.every((t) => t.annotations && typeof t.annotations.readOnlyHint === "boolean" && t.title), "every tool has a title and annotations");
@@ -994,7 +994,8 @@ test("repair: a minimum missed at the start is met by the plan, checked in PoB",
   await call("pob_load_build", { file: path.join(root, "evals", "fixtures", "fireball-sorceress.txt"), name: "repair" });
   const before = (await call("pob_summary")).key_stats;
   const target = Math.round(before.Life) + 40;
-  const r = await call("pob_optimize_tree", { remove_points: 6, repair: true, constraints: { min: { Life: target } }, time_budget_s: 60 });
+  // PoB 0.27 has no quest reward on this old tree: its resistances are given back, so that Life alone is missing
+  const r = await call("pob_optimize_tree", { remove_points: 6, repair: true, config: { customMods: "+10% to all Elemental Resistances" }, constraints: { min: { Life: target } }, time_budget_s: 60 });
   assert.deepEqual(r.repair.broken_at_start.map((b) => b.stat), ["Life"], JSON.stringify(r.repair));
   assert.equal(r.repair.repaired, true, JSON.stringify(r.compared));
   assert.equal(r.constraints_ok, true);
@@ -1107,6 +1108,18 @@ test("mechanics come from PoB's game data, not from memory", async () => {
   assert.ok(m.facts.some((f) => /maximum elemental resistance/.test(f.fact) && f.value === 75));
   const all = await call("pob_mechanics", {});
   assert.ok(all.quest_rewards.length > 5 && all.resistance_penalty.length > 2);
+  // Quests as the player reads them in game: part of the campaign, area, quest or boss; a query finds them by reward
+  const ws = await call("pob_mechanics", { query: "weapon set" });
+  // Since PoB 0.27 the rewards come from the tree, which gives no list of the quests' passive points
+  assert.ok(ws.facts.some((f) => /Passive points from quests/.test(f.fact) && f.value === 24), JSON.stringify(ws).slice(0, 400));
+  if (ws.quest_rewards) {
+    assert.ok(ws.quest_rewards.length >= 4 && ws.quest_rewards.every((l) => /Weapon Set Passive Skill Points/.test(l)), JSON.stringify(ws).slice(0, 400));
+    assert.ok(ws.quest_rewards.some((l) => /^Act 1, Hunting Grounds(, Crowbell)? /.test(l)), ws.quest_rewards.join("\n"));
+  }
+  assert.ok(all.quest_rewards.some((l) => /^Act 1, Freythorn.*\+30 to Spirit/.test(l)), all.quest_rewards.join("\n"));
+  assert.ok(all.quest_rewards.filter((l) => /Wolvenhold|Kingsmarch/.test(l)).every((l) => /^(Interlude|Epilog)/.test(l)), "interludes keep their own name, not PoB's Act 5");
+  // A 0.5 table (interludes) beside a 1.x tree is announced as outdated
+  if (all.quest_rewards.some((l) => /^Interlude/.test(l)) && /^[1-9]/.test((await call("pob_status")).tree_version ?? "")) assert.match(ws.quest_rewards_outdated ?? "", /Acts 5 and 6/);
   // A query keeps only what names it
   const fr = await call("pob_mechanics", { query: "freeze" });
   assert.ok(fr.constants.length > 0 && fr.constants.every((c) => /freeze/i.test(c.name)));

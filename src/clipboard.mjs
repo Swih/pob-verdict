@@ -25,7 +25,7 @@ async function win() {
   return api;
 }
 
-async function readText() {
+export async function readText() {
   const w = await win();
   // Another program can hold the clipboard for a moment
   for (let i = 0; !w.open(null); i++) {

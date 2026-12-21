@@ -1,4 +1,4 @@
--- Bridge part 3 of 5. Gear: comparisons under constraints, gear score and trade links, uniques, affixes, anoints, runes, crafting.
+-- Bridge. Gear: comparisons under constraints, gear score and trade links, uniques, affixes, anoints, runes, crafting.
 -- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
 -- Decide between gear options under the player's constraints, all evaluated with one combat config.
 -- Several items can be worn at once by pointing slots at temporary items, then restoring everything.
@@ -61,7 +61,7 @@ withEquips = function(equips, fn, info)
 		local slot = it.slots[e.slot]
 		saved[#saved + 1] = { slot = slot, sel = slot.selItemId }
 		it.items[TMP_ID + i] = e.item
-		slot.selItemId = TMP_ID + i
+		slot.selItemId = e.item and TMP_ID + i or 0 -- no item: the slot is emptied
 		set[e.slot] = true
 	end
 	-- Like equipping in PoB: an off-hand that is not allowed next to the new main hand (two-handed weapon) comes off
@@ -317,7 +317,7 @@ end
 local function activeLines(item, lines)
 	local out = {}
 	for _, ml in ipairs(lines or {}) do
-		if not ml.variantList or not item.variant or ml.variantList[item.variant] then out[#out + 1] = strip(ml.line) end
+		if Skill.lineOn(item, ml) then out[#out + 1] = strip(ml.line) end
 	end
 	return out
 end
@@ -1138,10 +1138,13 @@ function M.rank_augments(a)
 		current = cur.enchantModLines[1] and strip(cur.enchantModLines[1].line):match("^Allocates (.+)$")
 		local anyRecipe = false
 		for _, node in pairs(build.spec.tree.nodes) do if node.recipe and #node.recipe >= 1 then anyRecipe = true; break end end
-		if not anyRecipe then error("This PoB's passive tree data (version " .. tostring(build.spec.treeVersion) .. ") lists no anointable notables yet: PoB's own Anoint list is empty too. Rank anoints again after a PoB update.", 0) end
+		-- No recipe in the tree data yet (a new tree): the notables the trade site knows as anoints
+		local bySite = {}
+		if not anyRecipe then for _, x in ipairs(Trade.notables()) do bySite[x.id] = true end end
+		if not anyRecipe and not next(bySite) then error("This PoB's passive tree data (version " .. tostring(build.spec.treeVersion) .. ") lists no anointable notables yet: PoB's own Anoint list is empty too. Rank anoints again after a PoB update.", 0) end
 		for id, node in pairs(build.spec.tree.nodes) do
 			-- A notable the tree already allocates gives nothing more
-			if node.recipe and #node.recipe >= 1 and node.dn and not build.spec.allocNodes[id] then
+			if (bySite[id] or (node.recipe and #node.recipe >= 1)) and node.dn and not build.spec.allocNodes[id] then
 				cands[#cands + 1] = { name = node.dn, node_id = id, effect = strip(table.concat(node.sd or {}, " / ")), make = function() return withAnoint(raw, node) end }
 			end
 		end
@@ -1632,6 +1635,29 @@ function M.craft_item(a)
 			end
 			if #plain >= 1 then matches = plain end
 		end
+		-- "maximum Life" is the flat one unless the request says "increased"; "increased Energy Shield" is not its recharge rate:
+		-- the affix whose text stops where the request does
+		if #matches > 1 and #parts <= 1 then
+			for _, keep in ipairs({ function(t) return t:sub(-#w) == w end, function(t) return w:find("increased", 1, true) or not t:find("increased", 1, true) end }) do
+				local few = {}
+				for _, g in ipairs(matches) do if keep(normText(table.concat(g.mod, " / "))) then few[#few + 1] = g end end
+				if #few >= 1 then matches = few end
+			end
+		end
+		-- "Adds Cold Damage": the words in this order, with numbers or small words between them
+		if #matches == 0 then
+			local words = {}
+			for word in w:gmatch("%a+") do words[#words + 1] = word end
+			for _, g in ipairs(#words >= 2 and tiers or {}) do
+				local text, at = normText(table.concat(g.mod, " / ")), 1
+				for _, word in ipairs(words) do
+					local _, e = text:find("%f[%a]" .. word .. "%f[%A]", at)
+					at = e and e + 1 or nil
+					if not at then break end
+				end
+				if at and #g.mod == 1 and (w:find("minion", 1, true) or not text:find("minion", 1, true)) then matches[#matches + 1] = g end
+			end
+		end
 		if #matches == 0 then
 			-- Suggest affixes that share a word with the request
 			local close, words = {}, {}
@@ -2028,7 +2054,7 @@ function M.meta(a)
 				return pc(metric), pc("TotalEHP")
 			end
 			for id, node in pairs(spec.allocNodes) do
-				if (node.type == "Notable" or node.type == "Keystone") and not node.ascendancyName and not a.node_counts[tostring(id)] and os.clock() - t0 <= budget then
+				if (node.type == "Notable" or node.type == "Keystone") and not node.ascendancyName and not node.isQuestReward and not a.node_counts[tostring(id)] and os.clock() - t0 <= budget then
 					local w, e = worth(function() return ctx.calcFunc({ removeNodes = { [node] = true, [id] = true } }, full) end)
 					onlyYou[#onlyYou + 1] = { kind = node.type:lower(), name = node.dn, node = id, worth_pct = w, ehp_worth_pct = e }
 				end

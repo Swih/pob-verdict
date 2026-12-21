@@ -1,4 +1,4 @@
--- Bridge part 2 of 5. The build: summary, skills, items, tree search, what-if, apply, node suggestions.
+-- Bridge. The build: summary, skills, items, tree search, what-if, apply, node suggestions.
 -- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
 -- Equipped items with their slot name (gear slots, then jewels in allocated sockets)
 local function equippedItems()
@@ -25,8 +25,18 @@ function M.summary()
 	for _, w in pairs(build.controls.warnings.lines or {}) do warnings[#warnings + 1] = strip(w) end
 	local config, enemy = changedConfig(), enemyInfo()
 	local checks = assumptionChecks(o, enemy) or {}
+	local spirit, quests, moved = Skill.spirit(o), Skill.quests(), Quest.check()
+	local aff = Skill.affinities()
+	if aff then table.insert(checks, 1, aff) end
+	if quests then table.insert(checks, 1, quests) end
+	if moved then table.insert(checks, 1, moved) end
+	if spirit then table.insert(checks, 1, spirit) end
 	local old = oldTree()
 	if old then table.insert(checks, 1, old) end
+	-- The first thing to settle: PoB sees no damage in the skill the numbers are about
+	local zero, dealers = Skill.zeroDamage(o)
+	if zero then table.insert(checks, 1, zero) end
+	local off = Skill.conditionsOff(o)
 	-- New skills whose flags PoB does not have yet, filled in by this bridge (1-core)
 	local filled = filledInBuild()
 	if #filled > 0 then
@@ -220,7 +230,7 @@ function M.summary()
 		-- Charms: PoB counts an active charm as always on; in game it lasts seconds after its trigger
 		local okC, charmCheck = pcall(function()
 			local it, active, names, off = build.itemsTab, {}, {}, {}
-			for i = 1, 3 do
+			for i = 1, 6 do -- 3 slots before PoB 0.27
 				local slot = it.slots["Charm " .. i]
 				local item = slot and slot.selItemId and it.items[slot.selItemId]
 				if item and item.type == "Charm" and not slot.active then off[#off + 1] = "Charm " .. i .. ": " .. tostring(item.name):gsub(",.*$", "") end
@@ -292,8 +302,9 @@ function M.summary()
 		name = buildName, class = build.spec.curClassName, ascendancy = build.spec.curAscendClassName,
 		level = build.characterLevel, main_skill = mainSkillInfo(),
 		key_stats = key(o), sidebar = sidebar, warnings = warnings, config = config,
-		unknown_gems = #unknownNames > 0 and unknownNames or nil, main_skill_missing = lostMain,
+		unknown_gems = #unknownNames > 0 and unknownNames or nil, main_skill_missing = lostMain, damage_skills = dealers, conditions_off = off,
 		note = "key_stats are raw PoB outputs for the main skill; 'sidebar' is exactly what PoB shows the player. 'enemy' is what DPS is computed against (conditions: states the config puts on it); 'config' lists only the options changed from PoB's defaults (charges, buffs, enemy state); pob_config changed_only measures what each one is worth. DPS depends heavily on both. 'mana_sustain' says whether the skill that deals the damage (named in it) can be used nonstop. 'checks' lists assumptions to question before trusting the DPS. " ..
+			"conditions_off: situations this build's own bonuses are made for (from: what asks for them) that the config leaves off, with what each one alone would change. Ask the player which ones hold in a real fight, and pass those as config to every comparison: a ranking made without them undervalues what depends on them. " ..
 			"full_dps_skills: the skills Full DPS adds up, with their share, group and active_skill (for pob_explain). passive_points counts every quest point as earned.",
 	}
 end
@@ -666,6 +677,7 @@ local function convertTree()
 	for id, n in pairs(old.allocNodes) do if n.type ~= "ClassStart" and n.type ~= "AscendClassStart" then oldNodes[id] = { name = n.dn, big = n.isNotable or n.isKeystone or n.type == "Socket", asc = n.ascendancyName, text = strip(table.concat(n.sd or {}, " / ")) } end end
 	build.treeTab:ConvertToVersion(latestTreeVersion, false, false)
 	recalc()
+	Quest.restore()
 	local lost, changed, small, kept = {}, {}, 0, 0
 	for id, o in pairs(oldNodes) do
 		local n = build.spec.allocNodes[id]
@@ -852,7 +864,7 @@ suggestNodes = function(a)
 	local t0, budget, cands = os.clock(), a.time_budget_s or 20, {}
 	for _, node in pairs(build.spec.nodes) do
 		if not node.alloc and node.path and #node.path <= maxCost and node.type ~= "ClassStart" and node.type ~= "AscendClassStart"
-			and not node.isAttribute and (a.include_ascendancy or not node.ascendancyName)
+			and not node.isAttribute and not node.isQuestReward and (a.include_ascendancy or not node.ascendancyName)
 			and (not a.notables_only or node.type == "Notable" or node.type == "Keystone") then
 			cands[#cands + 1] = node
 		end
@@ -1058,7 +1070,7 @@ function M.weapon_sets(a)
 							local best, bestG, bestPath
 							for _, node in pairs(spec.nodes) do
 								if os.clock() - t0 >= budget then break end
-								if not node.alloc and not globalOnly(node) and not node.isAttribute and node.type ~= "ClassStart" and node.type ~= "AscendClassStart"
+								if not node.alloc and not globalOnly(node) and not node.isAttribute and not node.isQuestReward and node.type ~= "ClassStart" and node.type ~= "AscendClassStart"
 									and node.type ~= "Mastery" and not node.isMultipleChoiceOption and node.path and #node.path <= left + 2 then
 									local path = spec:GetAllocationPath(node, n)
 									local fits = path and #path > 0 and #path <= left

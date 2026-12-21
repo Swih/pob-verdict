@@ -1,5 +1,5 @@
--- Bridge part 1 of 5. Core: PoB access helpers, config, items, the self-check, loading and new builds.
--- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
+-- Bridge. Core: PoB access helpers, config, items, the self-check, loading and new builds.
+-- The files of this folder run as one Lua chunk in name order (engine-worker.mjs; 200 locals at most), so each sees the locals of the earlier ones.
 -- Bridge between the MCP server and Path of Building's own build object.
 -- Every entry point takes a decoded JSON table and returns a table; PobMcp.call does the JSON and error handling.
 local dkjson = require("dkjson")
@@ -23,6 +23,82 @@ local function num(v)
 	return math.floor(v * 100 + 0.5) / 100
 end
 local function recalc() build.buildFlag = true; runCallback("OnFrame") end
+-- Permanent quest rewards. PoB had them in the Configuration tab up to 0.26 (data.questRewards) and has them on the passive
+-- tree since 0.27 (nodes with isQuestReward, free, one or a choice). A build saved before counts none of them once opened in
+-- the new version: its resistances, Life and Spirit read lower than the character's.
+-- Where each one comes from and the area's level (PoB 0.26's table), by the node's stringId: the tree does not say
+local Quest = { FROM = {
+	CroneDropUsed = { "Act 1", "Clearfell", "Beira", 2 }, SpiritDraught1Used = { "Act 1", "Freythorn", "King In The Mists", 11 }, ManorGargoyleUsed = { "Act 1", "Ogham Manor", "Candlemass", 15 },
+	Medallion = { "Act 2", "Valley of the Titans", "Medallion", 26 }, KinarhaShrineActivated = { "Act 2", "Spires of Deshar", "Sisters of Garukhan Shrine", 30 },
+	SnakeLadyPotion = { "Act 3", "Venom Crypts", "Venom Draught", 35 }, SpiritDraught2Used = { "Act 3", "Azak Bog", "Ignagduk", 36 }, SoulCoreConsumableUsed = { "Act 3", "Jiquani's Machinarium", "Blackjaw", 37 },
+	NavaliCorpseActivated = { "Act 4", "Eye of Hinekora", "Silent Hall", 51 }, Act4Totem = { "Act 4", "Eye of Hinekora", "Tribal Medicine", 51 }, JusticeScaleActive = { "Act 4", "Abandoned Prison", "Goddess of Justice", 51 },
+	Tattoo1 = { "Act 4", "Halls Of The Dead", "Tawhoa's Test", 52 }, Tattoo2 = { "Act 4", "Halls Of The Dead", "Tasalio's Test", 52 }, Tattoo3 = { "Act 4", "Halls Of The Dead", "Ngamahu's Test", 52 },
+	["WaterWheelVial-TitansHeadUsed"] = { "Interlude 2", "Khari Crossing", "Molten Shrine", 61 }, GemcrustSkullUsed = { "Interlude 3", "Kriar Village", "Lythara", 61 },
+} }
+-- Those of a tree (the build's by default): id, name, stats (or the options of a choice), where from
+function Quest.nodes(tree)
+	local out, own = {}, not tree
+	tree = tree or build and build.spec and build.spec.tree
+	for id, n in pairs(tree and tree.nodes or {}) do
+		if n.isQuestReward and (not own or build.spec.nodes[id]) then
+			local from = Quest.FROM[(tostring(n.stringId):gsub("^QuestFlagRewardPassive", ""):gsub("_+$", ""))]
+			local text = {}
+			for _, o in ipairs(n.options or {}) do text[#text + 1] = table.concat(o.stats or o.sd or {}, ", ") end
+			out[#out + 1] = { id = id, name = n.dn or n.name, options = n.options, from = from, level = from and from[4] or 65, key = from and "quest" .. from[1] .. from[2] .. from[3] or nil,
+				reward = #text > 0 and "one of: " .. table.concat(text, " | ") or table.concat(n.sd or n.stats or {}, ", ") }
+		end
+	end
+	table.sort(out, function(x, y) if x.level ~= y.level then return x.level < y.level end return x.id < y.id end)
+	return out
+end
+-- Those of the newest tree, whatever the build uses
+function Quest.latest()
+	local ok, tree = pcall(function() return main:LoadTree(latestTreeVersion) end)
+	return Quest.nodes(ok and type(tree) == "table" and tree or nil)
+end
+-- Puts back what the build's old configuration counted (everything PoB ticked by default); without one, the fixed rewards
+-- of the areas under the character's level. Nothing to do once the tree has one, or once it was done: PoB drops the
+-- unticked rewards of the old configuration when it saves, so a mark goes with the build.
+Quest.MARK = "questRewardsOnTree"
+function Quest.restore()
+	Quest.restored = nil
+	local nodes = Quest.nodes()
+	local input, old, names = build.configTab.input or {}, false, {}
+	if #nodes == 0 or input[Quest.MARK] then return end
+	for _, q in ipairs(nodes) do if build.spec.allocNodes[q.id] then return end end
+	for k in pairs(input) do if type(k) == "string" and k:find("^quest") then old = true end end
+	input[Quest.MARK] = true
+	local function key(s) return (tostring(s):gsub("\n.*$", ""):lower():gsub("global ", ""):gsub("%s+", " ")) end
+	for _, spec in ipairs(build.treeTab and build.treeTab.specList or { build.spec }) do
+		local mode = spec.allocMode
+		spec.allocMode = 0
+		for _, q in ipairs(nodes) do
+			local n, v = spec.nodes[q.id], q.key and input[q.key]
+			if n and not n.alloc and q.key then
+				local take = not q.options and v ~= false and (old or q.level <= (build.characterLevel or 1))
+				for _, o in ipairs(q.options and type(v) == "string" and v ~= "None" and q.options or {}) do
+					for _, line in ipairs(o.stats or o.sd or {}) do
+						if key(line) == key(v) and type(spec.SwitchVariantNode) == "function" then take = spec:SwitchVariantNode(q.id, o.effectId); break end
+					end
+				end
+				if take then
+					if not n.path then spec:BuildAllDependsAndPaths() end
+					if n.path then spec:AllocNode(n) end
+					if n.alloc and spec == build.spec then names[#names + 1] = table.concat(n.sd or {}, ", ") end
+				end
+			end
+		end
+		spec.allocMode = mode
+	end
+	if #names > 0 then Quest.restored = { names = names, old = old }; recalc() end
+end
+function Quest.check()
+	local r = Quest.restored
+	if not r then return nil end
+	return (r.old and "This build was saved before PoB 0.27, which moved the quest rewards from the Configuration tab to the passive tree: opened there, PoB's window counts none of them and shows lower resistances, Life and Spirit. PoB Verdict put back those the build counted: "
+		or "No quest reward is ticked on this build's tree, so PoB's window counts none. PoB Verdict counts the fixed ones a level " .. tostring(build.characterLevel) .. " character has: ") ..
+		table.concat(r.names, "; ") .. ". Tell the player to click them on PoB's tree (or to import the character again)."
+end
 -- PoB's calculator, plus what this server derives from its outputs (usable as an objective or a constraint):
 -- ManaNetPerSecond = mana left per second while the main skill is used nonstop; AverageHit = an attack's main hand one
 -- (PoB keeps it per weapon); DamagePerUse = the hit damage of one use, both weapons included (TotalDPS / speed), so
@@ -84,6 +160,11 @@ local function skillLabel(s)
 end
 -- What the player chooses for a skill in PoB: which part it computes (PoB counts one at a time) and how many stages it holds
 local Skill = { on = true, release = {} } -- one table: a Lua chunk holds 200 locals at most
+-- Whether a line belongs to the version and variant of the unique in use (PoB 0.27 adds versions and groups of variants)
+function Skill.lineOn(item, ml)
+	if type(item.UsesVersionedOrGroupedVariants) == "function" and item:UsesVersionedOrGroupedVariants() then return item:CheckModLineVariant(ml) and true or false end
+	return not ml.variantList or not item.variant or ml.variantList[item.variant] and true or false
+end
 function Skill.choices(s)
 	local eff = s and s.activeEffect
 	local ge, inst = eff and eff.grantedEffect, eff and eff.srcInstance
@@ -236,7 +317,7 @@ local function unsupportedLines(item)
 	local out = {}
 	for _, k in ipairs(MOD_LINE_LISTS) do
 		for _, ml in ipairs(item[k] or {}) do
-			if ml.extra and (not ml.variantList or not item.variant or ml.variantList[item.variant]) and not usageLine(strip(ml.line)) then out[#out + 1] = strip(ml.line) end
+			if ml.extra and Skill.lineOn(item, ml) and not usageLine(strip(ml.line)) then out[#out + 1] = strip(ml.line) end
 		end
 	end
 	return out
@@ -517,6 +598,13 @@ local function override(sc)
 			local item = itemFrom(e)
 			o.equips[i] = { item = item, slot = itemSlot(item, e.slot) }
 		end
+	end
+	for _, name in ipairs(sc.unequip or {}) do
+		local slots = build.itemsTab.slots
+		if not slots[name] and slots[name .. " 1"] then name = name .. " 1" end
+		if not slots[name] then error("Unknown slot '" .. tostring(name) .. "' (pob_get_items names them)", 0) end
+		o.equips = o.equips or {}
+		o.equips[#o.equips + 1] = { slot = name }
 	end
 	return o
 end
@@ -1128,7 +1216,8 @@ local function filledInBuild()
 			local names = {}
 			for k in pairs(flags) do names[#names + 1] = k end
 			table.sort(names)
-			out[#out + 1] = ge.name .. " (" .. table.concat(names, ", ") .. ")"
+			-- Some skills an item triggers have no name in PoB's data
+			if (ge.name or "") ~= "" then out[#out + 1] = ge.name .. " (" .. table.concat(names, ", ") .. ")" end
 		end
 	end
 	return out
@@ -1151,6 +1240,16 @@ end
 -- kind "support" or "active": an active skill and its support can share a name (Unleash); default: the support
 local function findGemData(name, kind)
 	local err, gd = build.skillsTab:FindSkillGem(tostring(name))
+	-- PoB also accepts a part of a name ("Malice" gives "Sevira's Malice"): right for an abbreviation, wrong for a skill
+	-- that only an item grants
+	local asked = tostring(name):lower()
+	if (gd and not tostring(gd.name):lower():find(asked:sub(1, 3), 1, true)) or (gd and gd.name:lower() ~= asked and gd.name:lower():sub(1, #asked) ~= asked) or (err and not err:find("^Ambiguous")) then
+		for _, ge in pairs(build.data.skills or {}) do
+			if type(ge) == "table" and type(ge.name) == "string" and ge.name:lower() == asked and ge.fromItem then
+				if not gd or not tostring(gd.name):lower():find(asked, 1, true) or gd.name:lower() ~= asked then error("'" .. ge.name .. "' is no gem: an item grants it. Equip the item with its \"Grants Skill\" line and the skill comes with it (pob_get_skills shows its group, which takes supports)", 0) end
+			end
+		end
+	end
 	if err and err:find("^Ambiguous") then
 		local want, pick = tostring(name):lower(), nil
 		for _, g in pairs(build.data.gems or {}) do
@@ -1752,7 +1851,14 @@ function M.selfcheck()
 		for _, n in pairs(build.spec and build.spec.nodes or {}) do if n.type == "ClassStart" and type(n.linked) == "table" then classStart = true; break end end
 		need(classStart, "ClassStart nodes and node.linked (tree paths)")
 		need(build.calcsTab.mainOutput and type(build.calcsTab.mainOutput.FireResistTotal) == "number", "output.FireResistTotal (uncapped resistance)")
-		need(type(data) == "table" and type(data.questRewards) == "table" and type(data.goldRespecPrices) == "table", "data.questRewards / goldRespecPrices")
+		need(type(data) == "table" and type(data.goldRespecPrices) == "table", "data.goldRespecPrices")
+		need(type(data) == "table" and type(data.questRewards) == "table" or #Quest.latest() > 0, "quest rewards (data.questRewards, or nodes with isQuestReward on the tree)")
+		for _, q in ipairs(Quest.nodes()) do
+			if q.options then need(type(build.spec.SwitchVariantNode) == "function" and q.options[1].effectId ~= nil, "spec:SwitchVariantNode and node.options (a quest reward to choose)"); break end
+		end
+		need(pcall(LoadModule, "Data/TradeSiteStats"), "Data/TradeSiteStats (lines of the trade site)")
+		local maul = baseByName("Grand Maul") or baseByName("Morning Star")
+		need(maul and type(maul.socketLimit) == "number", "base.socketLimit (rune sockets of a listing)")
 		need(type(data) == "table" and type(data.gameConstants) == "table" and type(data.characterConstants) == "table" and type(data.monsterConstants) == "table" and type(data.misc) == "table", "data.gameConstants / characterConstants / monsterConstants / misc")
 		if build.calcsTab and build.calcsTab.GetMiscCalculator then
 			local calcFunc = miscCalc()
@@ -1776,7 +1882,8 @@ local function oldTree()
 	if not v or type(latestTreeVersion) ~= "string" or v:match("^%d+_%d+") == latestTreeVersion:match("^%d+_%d+") then return nil end
 	local now = latestTreeVersion:gsub("_", ".")
 	return string.format("This build uses the passive tree of game version %s; the game is on %s. Passives have moved or changed since, so the numbers are those of the old tree, and a plan made on it may not exist in the game. Tell the player first, and offer to convert it: pob_apply {\"convert_tree\": true} does what PoB's \"Convert to %s\" button does, lists the passives lost or changed, and pob_undo takes it back.",
-		(v:gsub("_", ".")), now, latestTreeVersion)
+		(v:gsub("_", ".")), now, latestTreeVersion) ..
+		(not data.questRewards and #Quest.nodes() == 0 and " Until then this PoB counts no quest reward for this build (it has them on the new tree only): resistances, Life and Spirit read lower than the character's, and the conversion puts them back." or "")
 end
 
 -- Items of the build that PoB drops while loading, without a word: it does not know their base (renamed or removed since)
@@ -1858,6 +1965,7 @@ function M.load_xml(a)
 	loadBuildFromXML(a.xml, a.name or "build")
 	if not build.spec then error("PoB could not load this build", 0) end
 	buildName = a.name or "build"
+	Quest.restore()
 	local summary = M.summary()
 	summary.checks = summary.checks or {}
 	local ok, with = pcall(Skill.savedNumbers, a.xml, summary)
@@ -1894,6 +2002,7 @@ function M.new_build(a)
 	end
 	if a.level then build.characterLevel = math.max(1, math.min(100, a.level)); build.characterLevelAutoMode = false end
 	recalc()
+	Quest.restore()
 	return M.summary()
 end
 

@@ -61,6 +61,7 @@
     { "name": "pob_gear_score", "description": "Rate each equipped rare out of 100, measure what a better copy would give, and link a trade search for it" },
     { "name": "pob_trade_search", "description": "Trade site links for any slot, weighted line by line for this build: you open them" },
     { "name": "pob_rank_uniques", "description": "Try every unique that fits a slot and rank them for this build" },
+    { "name": "pob_rank_listings", "description": "Rank a trade results page the player copied: what each listing gives this build, with the player's own runes, and what each step up in price buys" },
     { "name": "pob_rank_mods", "description": "What each affix, amulet anoint or rune is worth for this build" },
     { "name": "pob_jewel_sockets", "description": "The best socket for a jewel, radius jewels included" },
     { "name": "pob_weapon_sets", "description": "Weapon set passives: each set computed, free points planned" },

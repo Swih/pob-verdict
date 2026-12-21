@@ -14,7 +14,8 @@ import { updatePlayerPob } from "./pob-app.mjs";
 import { parseSnapshot } from "./meta.mjs";
 import { readBuild, withPobGems, groupEntries, commonAffixes, buildsPageLink } from "./group.mjs";
 import { CHANNELS, compareVersions, getChannel, latest, saveSetting, savedSetting, setChannel } from "./pob-source.mjs";
-import { Collector, clipboardBuild } from "./clipboard.mjs";
+import { Collector, clipboardBuild, readText as clipboardText } from "./clipboard.mjs";
+import { parseListings } from "./listings.mjs";
 import { exactTree } from "./tree-ilp.mjs";
 import { CURRENT_LEAGUE, SITES, withTradeLinks } from "./trade.mjs";
 
@@ -23,17 +24,17 @@ const log = (m) => process.stderr.write(`[pob-mcp] ${m}\n`);
 const engine = new Engine({ log });
 // Loaded up front by clients (tool search keeps only names and these instructions in context): keywords first.
 const INSTRUCTIONS = `Path of Exile 2 build analysis and min-maxing with Path of Building (PoB), computed by the player's own Path of Building.
-Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, then pob_summary.
-- Every number must come from these tools; PoB is the reference. Never invent or estimate a number.
-- DPS depends on the enemy and the config: pob_summary shows both (enemy type and resistances, options the player changed). Compare options under the same objective, enemy and config. For a player who fires one shot and waits, the objective is DamagePerUse (one use, both weapons; speed counts 0).
-- pob_explain shows PoB's own formula and the modifiers behind any stat, with their source; pob_worth what each piece of the build is worth. Use them to explain before recommending.
-- To see what the best players do, pob_meta clipboard=true: it gives the poe.ninja link for this class and skill, the player copies 3 or 4 PoB codes there, and the same call compares them. Offer it after the summary. Never fetch poe.ninja yourself.
-- The player's PoB must be installed and up to date. When pob_advice or an error says it is old or missing, tell the player that first, and offer pob_update: it has their PoB update itself.
-- PoE2 is not PoE1: for a rule or a constant (caps, ailments, stun, quest rewards), use pob_mechanics, not memory.
-- Comparison and search tools never change the build. Only pob_apply and pob_config set do; ask the player first. pob_undo takes a change back.
-- Lead with gains you are sure of: pob_gear_score rates each equipped rare and measures a better copy of it, which changes nothing else in the build. Gem, passive and config changes depend on what the player can change: present them as options with their condition.
-- Gains do not add up: test the final combination in one pob_what_if scenario before quoting it.
-- To buy an upgrade, offer trade links yourself: pob_trade_search gives one for any slot (rings, bow, armour, jewels…), its weighted sum being the gain for this build. The player opens them: never fetch the trade site, never quote a price.`;
+Start with pob_load_build (PoB code, pobb.in link or file) or pob_new_build, then pob_summary, and read all its checks: they say what makes the numbers wrong.
+- Understand the build before ranking anything: which skill kills and what sets it off, what the player presses, what each unique is for, what keeps them alive. Ask when it is not clear.
+- Every number must come from these tools. Never invent or estimate one. PoE2 is not PoE1: for a rule or a constant, pob_mechanics, not memory.
+- Damage depends on the enemy and the config. conditions_off in pob_summary lists the situations the build is made for that PoB leaves off: ask which ones are real, then pass the same config, enemy and objective to every call. A player who fires one shot and waits: objective DamagePerUse.
+- 0 in PoB is not useless: it does not count clear, recovery on kill, leech, freezing as a defence or what a new line does. Say so, and never advise dropping what good players keep because PoB gives it nothing.
+- Lead with gains that change nothing else: pob_gear_score, then pob_trade_search, which gives a link per slot whose weighted sum is the gain for this build. Copy links exactly. When the player copies the results page, pob_rank_listings clipboard=true says which one to buy.
+- Gains do not add up: test the final combination in one pob_what_if scenario before quoting it. pob_explain says why.
+- What the best players do: pob_meta clipboard=true gives the page to open and compares the codes the player copies.
+- Never fetch the trade site or poe.ninja, never quote a price.
+- Only pob_apply and pob_config set change the build: ask first. pob_undo takes a change back.
+- When pob_advice or an error says the player's PoB is old or missing, tell them first and offer pob_update.`;
 const server = new McpServer({ name: "pob-verdict", version: VERSION }, { instructions: INSTRUCTIONS });
 
 const MAX_TEXT = 60_000; // keep tool results small enough for any context window
@@ -144,7 +145,7 @@ const itemFields = {
 };
 const equipItem = strict(itemFields);
 // A list of items; a single item is accepted too (one schema instead of two in the definitions)
-const equipList = z.preprocess((v) => (v && typeof v === "object" && !Array.isArray(v) ? [v] : v), z.array(equipItem).max(10));
+const equipList = z.preprocess((v) => (v && typeof v === "object" && !Array.isArray(v) ? [v] : v), z.array(equipItem).max(20));
 const gearOption = strict({ ...itemFields, label: z.string().optional() });
 const configMap = z.record(z.string(), z.union([z.boolean(), z.number(), z.string()]))
   .describe("PoB config by var (pob_config), e.g. {\"enemyIsBoss\": \"Pinnacle\"}; \"default\" resets one");
@@ -163,16 +164,19 @@ const gemChange = strict({
   part: z.string().optional(),
   stages: z.number().int().optional(),
 });
+// Described in full in pob_what_if and pob_apply; elsewhere a pointer, checked the same way (definitions go with every request)
+const gemsOpt = z.array(z.record(z.string(), z.unknown())).max(10).pipe(z.array(gemChange).max(10)).optional().describe("Planned gem changes, as in pob_what_if");
 const switchAttributes = z.record(z.string(), z.enum(["str", "dex", "int"])).describe("Allocated attribute nodes to switch, free: {\"46554\": \"str\"}");
 const enemy = z.enum(["None", "Boss", "Pinnacle", "Uber"]).optional();
 const objective = z.string().optional().describe("PoB output to raise (default: DPS)");
-const constraints = strict({
+const constraintsFull = strict({
   res_cap: z.boolean().optional(),
   chaos_cap: z.boolean().optional(),
   keep_spirit: z.boolean().optional(),
   requirements: z.boolean().optional(),
   min: z.record(z.string(), z.number()).optional().describe("PoB outputs, e.g. {\"Life\": 3000}"),
 }).optional().describe("Default: elemental resistances capped, Spirit and requirements met");
+const constraints = z.record(z.string(), z.unknown()).pipe(constraintsFull.unwrap()).optional().describe("As in pob_compare_gear");
 const weaponSet = z.number().int().min(1).max(3).optional().describe("Weapon set for these passives");
 const scenario = strict({
   label: z.string().optional(),
@@ -181,6 +185,7 @@ const scenario = strict({
   deallocate: z.array(z.number().int()).optional().describe("Node ids to remove (dependent nodes go too)"),
   switch_attributes: switchAttributes.optional(),
   equip: equipList.optional().describe("One item or several"),
+  unequip: z.array(z.string()).max(20).optional().describe("Slots to empty"),
   tree_plan: z.number().int().min(1).optional().describe("plan_id from pob_optimize_tree"),
   gems: z.array(gemChange).max(10).optional(),
   config: configOpt.describe("This scenario only: its gain includes the config change"),
@@ -374,7 +379,7 @@ tool("pob_new_build", {
 
 tool("pob_summary", {
   title: "Build summary",
-  description: "Class, level, main skill, key stats (DPS, life, ES, EHP, max hits, resistances), PoB's warnings, changed config, passive points, the skills in Full DPS, and the assumptions to question (checks). Start here.",
+  description: "Class, level, main skill, key stats, PoB's warnings, changed config, passive points, the skills in Full DPS, the conditions left off, and what makes these numbers wrong (checks). Start here.",
   annotations: RO,
 }, async () => engine.call("summary"));
 
@@ -388,7 +393,7 @@ tool("pob_explain", {
     limit: z.number().int().min(1).max(100).optional().describe("Max modifiers (default 40), 'more' first"),
     enemy,
     config: configOpt,
-    gems: z.array(gemChange).max(10).optional().describe("e.g. a candidate support, not applied"),
+    gems: gemsOpt,
   },
   annotations: RO,
 }, async (a) => engine.call("explain", a));
@@ -462,7 +467,7 @@ tool("pob_compare_gear", {
     objective,
     enemy,
     config: configOpt,
-    constraints,
+    constraints: constraintsFull,
   },
   annotations: RO,
 }, async (a) => engine.call("compare_gear", a, { timeoutMs: 180_000 }));
@@ -610,7 +615,9 @@ tool("pob_meta", {
     if (!/<PathOfBuilding2\b/.test(xml)) throw new Error(`Not a PoE2 Path of Building build: ${s.slice(0, 60)}`);
     xmls.push(xml);
   }
-  return compareGroup(xmls, rest);
+  const twice = xmls.length - new Set(xmls).size;
+  const out = await compareGroup(xmls, rest);
+  return twice ? { duplicates: `${twice} of the ${xmls.length} builds given ${twice > 1 ? "are copies" : "is a copy"} of another: the shares count it twice`, ...out } : out;
 });
 
 tool("pob_suggest_nodes", {
@@ -621,7 +628,7 @@ tool("pob_suggest_nodes", {
     max_cost: z.number().int().min(1).max(10).optional().describe("Max points per node (default 5)"),
     enemy,
     config: configOpt,
-    gems: z.array(gemChange).max(10).optional().describe("To rank under, e.g. a planned support"),
+    gems: gemsOpt,
     notables_only: z.boolean().optional(),
     include_ascendancy: z.boolean().optional(),
     limit: z.number().int().min(1).max(30).optional(),
@@ -668,21 +675,27 @@ tool("pob_rank_uniques", {
 
 tool("pob_rank_mods", {
   title: "What each affix, anoint or rune is worth",
-  description: "Ranks what each affix that can roll on the base (best tier at the item level) adds to the current item or an empty base: 'what to look for on my next ring?'. kind 'anoints': every amulet anoint; 'runes': every rune or soul core for a socket.",
+  description: "What to look for: ranks what each affix that can roll on the base (best tier) adds to the current item or an empty base. kind 'anoints': on the amulet; 'runes': runes and soul cores for a socket; 'notables': those a Megalomaniac or anoint can give, with a trade link.",
   inputSchema: {
-    slot: z.string().describe("e.g. 'Ring 1', 'Gloves'"),
-    kind: z.enum(["affixes", "anoints", "runes"]).optional().describe("Default 'affixes'"),
+    slot: z.string().optional().describe("e.g. 'Ring 1', 'Gloves' (not for notables)"),
+    kind: z.enum(["affixes", "anoints", "runes", "notables"]).optional().describe("Default 'affixes'"),
     socket: z.number().int().min(1).max(6).optional().describe("For runes: which socket (default 1)"),
     base: z.string().optional().describe("Default: the slot's item base"),
     on: z.enum(["current", "empty"]).optional().describe("Default 'current' item"),
     item_level: z.number().int().min(1).max(100).optional().describe("Default: the item's (82 on an empty base)"),
     roll: z.number().min(0).max(1).optional().describe("Default 0.5"),
     show_tiers: z.boolean().optional().describe("Every tier per group (id, level, range)"),
+    ehp_weight: z.number().min(0).max(5).optional().describe("Notables: what 1% EHP counts against 1% of the objective"),
+    league: z.string().max(60).optional(),
     ...gearGoal,
     limit: z.number().int().min(1).max(60).optional(),
   },
   annotations: RO,
-}, async (a) => engine.call(a.kind === "anoints" || a.kind === "runes" ? "rank_augments" : "rank_mods", a, { timeoutMs: 120_000 }));
+}, async (a) => {
+  if (a.kind === "notables") return withLinks("rank_notables", a, { timeoutMs: 180_000 });
+  if (!a.slot) throw new Error("slot is needed: 'Ring 1', 'Gloves', 'Amulet'…");
+  return engine.call(a.kind === "anoints" || a.kind === "runes" ? "rank_augments" : "rank_mods", a, { timeoutMs: 120_000 });
+});
 
 tool("pob_orb_value", {
   title: "What an orb does to an item",
@@ -733,12 +746,13 @@ tool("pob_gear_score", {
 
 tool("pob_trade_search", {
   title: "Trade links weighted for this build",
-  description: "Trade site link for any slot (Time-Lost jewels too) whose weighted Sum is the item's gain in % for this build: each line weighted by its worth per point in PoB, with the sum to beat, a minimum, the ideal item and a check. No slot: all slots ranked, a link each. Offer these links whenever the player wants an upgrade.",
+  description: "Trade site link for any slot (Time-Lost jewels too) whose weighted Sum is the item's gain in % for this build, with the sum to beat, a minimum and the ideal item. No slot: all slots ranked, a link each. Offer these links whenever the player wants an upgrade.",
   inputSchema: {
     slot: z.string().optional().describe("'Ring 1', 'Weapon 1', 'Jewel', 'Jewel <node id>'…"),
     jewel: z.enum(["normal", "time_lost"]).optional(),
     radius: z.enum(["small", "medium", "large"]).optional().describe("Time-Lost; default all"),
     base: z.string().optional(),
+    unique: z.string().max(60).optional().describe("Copies of this unique, weighted by its rolls"),
     league: z.string().max(60).optional().describe("As on the trade site; remembered"),
     site: tradeSite,
     min_sum: z.number().min(0).max(1000).optional(),
@@ -754,6 +768,34 @@ tool("pob_trade_search", {
   },
   annotations: RO,
 }, async (a) => withLinks("trade_search", a, { timeoutMs: 330_000 }));
+
+function listingFile(file) {
+  const p = path.resolve(file);
+  if (fs.statSync(p).size > 4_000_000) throw new Error("File too large.");
+  return fs.readFileSync(p, "utf8");
+}
+
+tool("pob_rank_listings", {
+  title: "Rank a copied trade page",
+  description: "Which listing to buy: ranks a trade results page (or several Ctrl+C items) by what each gives this build in PoB, with the player's runes, not the seller's, and what each step up in price buys. The player copies the page (Ctrl+A, Ctrl+C), then clipboard=true: never retype it.",
+  inputSchema: {
+    clipboard: z.boolean().optional().describe("Read the page the player just copied"),
+    file: z.string().optional().describe("Or a text file holding it"),
+    text: z.string().max(400_000).optional().describe("Or the text, when short"),
+    slot: z.string().optional().describe("Default: the best slot the item fits"),
+    ehp_weight: z.number().min(0).max(5).optional().describe("What 1% EHP counts against 1% of the objective (default 0)"),
+    constraints,
+    ...gearGoal,
+    limit: z.number().int().min(1).max(20).optional().describe("Default 8"),
+  },
+  annotations: RO,
+}, async ({ clipboard, file, text, ...a }) => {
+  if ([clipboard, file, text].filter(Boolean).length !== 1) throw new Error("Give exactly one of: clipboard, file, text.");
+  const source = clipboard ? await clipboardText() : file ? listingFile(file) : text;
+  const listings = parseListings(source).slice(0, 200);
+  if (!listings.length) throw new Error(`No listing found in ${clipboard ? "the clipboard: ask the player to press Ctrl+A then Ctrl+C on the results page, then call again" : "this text: it must be a trade results page copied whole, or items copied with Ctrl+C"}.`);
+  return engine.call("rank_listings", { ...a, listings }, { timeoutMs: 200_000 });
+});
 
 tool("pob_craft_item", {
   title: "Make a realistic rare item",
@@ -782,7 +824,7 @@ tool("pob_optimize_tree", {
     keep: z.array(z.number().int()).optional().describe("Node ids to keep"),
     allocate: z.array(z.number().int()).max(10).optional().describe("Node ids to take with their path, paid by freed points"),
     avoid: z.array(z.number().int()).optional().describe("Node ids never to take"),
-    gems: z.array(gemChange).max(10).optional().describe("To plan under, e.g. a planned support"),
+    gems: gemsOpt,
     protect: z.string().optional().describe("Output kept high between equal choices (default for a defensive objective: DPS)"),
     protect_tolerance_pct: z.number().min(0).max(100).optional().describe("Max % drop of it (default: tie-break only)"),
     allow_keystone_removal: z.boolean().optional().describe("PoB often values keystones at 0"),

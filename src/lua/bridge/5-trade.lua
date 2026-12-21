@@ -46,9 +46,45 @@ do
 		end
 	end
 
+	-- Rune sockets an ordinary rare of this base can have: PoB's limit counts the one a corruption adds and the one of
+	-- an exceptional base (one-handed weapons and small armour 1, body armour and two-handed weapons 2)
+	function Trade.sockets(base) return base and base.socketLimit and math.max(0, base.socketLimit - 2) or nil end
+	function Trade.setRunes(item, names)
+		item.sockets, item.itemSocketCount, item.runes = {}, #names, {}
+		for k, name in ipairs(names) do item.sockets[k] = { group = 0 }; item.runes[k] = name end
+		if type(item.UpdateRunes) == "function" then item:UpdateRunes() end
+		item:BuildAndParseRaw()
+		return item
+	end
+	-- The runes of the current item that go on one with n sockets: those that give the most when it cannot take them all
+	function Trade.runesFor(ctx, slotName, cur, n)
+		local all = {}
+		for k = 1, (cur and cur.itemSocketCount or 0) do
+			local r = cur.runes and cur.runes[k]
+			if r and r ~= "None" then all[#all + 1] = { name = r, k = k } end
+		end
+		if n and #all > n then
+			local raw = cur:BuildRaw()
+			for _, r in ipairs(all) do
+				local ok, v = pcall(ctx.evaluate, { { item = withRune(raw, r.k, "None"), slot = slotName } })
+				r.left, r.needed = ok and v.objective_value or 0, ok and not v.ok
+			end
+			-- First the runes a constraint rests on (a resistance at its cap), then the ones the objective loses most without
+			table.sort(all, function(x, y)
+				if x.needed ~= y.needed then return x.needed end
+				if x.left ~= y.left then return x.left < y.left end
+				return x.k < y.k
+			end)
+			while #all > n do table.remove(all) end
+		end
+		local names = {}
+		for i, r in ipairs(all) do names[i] = r.name end
+		return names
+	end
+
 	-- A base with nothing on it but its implicit, as the reference every line is measured on. The runes and the anoint
 	-- of the current item go on it: the player puts them on the new item too.
-	local function blankRaw(blank, radius, cur)
+	local function blankRaw(blank, radius, cur, ctx, slotName)
 		local lines = { "Rarity: RARE", "Test Item", blank.baseName }
 		local imp = {}
 		if cur and cur.type == blank.type and cur.type ~= "Jewel" then
@@ -63,7 +99,15 @@ do
 		lines[#lines + 1] = "Implicits: " .. #imp
 		for _, l in ipairs(imp) do lines[#lines + 1] = l end
 		if radius and radius ~= "Small" then lines[#lines + 1] = "Upgrades Radius to " .. radius end
-		return newItem(table.concat(lines, "\n"), "RARE"):BuildRaw()
+		local item, room = newItem(table.concat(lines, "\n"), "RARE"), Trade.sockets(blank.base)
+		-- An ordinary rare has fewer sockets than a unique, a corrupted or an exceptional item
+		if room and (item.itemSocketCount or 0) > room then
+			local key = slotName .. ":" .. room
+			ctx.kept = ctx.kept or {}
+			ctx.kept[key] = ctx.kept[key] or Trade.runesFor(ctx, slotName, cur, room)
+			Trade.setRunes(item, ctx.kept[key])
+		end
+		return item:BuildRaw()
 	end
 
 	-- The tier of an affix on a rare one can find and pay: the best one an item of three quarters of the level can have
@@ -280,7 +324,7 @@ do
 			if ehpW ~= 0 and e0 ~= 0 then v = v + ehpW * ((out.TotalEHP or 0) - e0) / e0 * 100 end
 			return v
 		end
-		local raw0 = blankRaw(blank, radius, cur)
+		local raw0 = blankRaw(blank, radius, cur, ctx, slotName)
 		local outEmpty = calc(newItem(raw0))
 		local w0 = worth(outEmpty)
 		-- Under level 80 the search asks for items the character can wear: an affix needs 80% of its level
@@ -700,6 +744,7 @@ do
 		if not bestId then error("No allocated jewel socket on this tree", 0) end
 		return "Jewel " .. bestId
 	end
+	Trade.pickSocket = pickSocket
 	-- pob_rank_uniques takes "Jewel" too: the socket a jewel search would take
 	Trade.rankUniques = M.rank_uniques
 	function M.rank_uniques(a)
@@ -744,7 +789,7 @@ do
 		local ranked = {}
 		for i = 1, math.min(#list, 24) do
 			local ok, v = pcall(function()
-				local item = newItem(blankRaw(baseItem(list[i].name), nil, cur))
+				local item = newItem(blankRaw(baseItem(list[i].name), nil, cur, ctx, slotName))
 				if not it:IsItemValidForSlot(item, slotName) then return nil end
 				return withEquips({ { item = item, slot = slotName } }, function() return ctx.calcFunc({}, ctx.useFull) end)[ctx.objective]
 			end)
@@ -766,7 +811,9 @@ do
 		return ranked[1].name, others
 	end
 
+	Trade.siteValue = siteValue
 	function M.trade_search(a)
+		if a.unique then return Trade.uniqueSearch(a) end
 		needBuild()
 		local it = build.itemsTab
 		-- A weapon slot of a set the main skill does not use (Weapon 1 Swap): measured with the main skill moved to that set
@@ -830,7 +877,7 @@ do
 					local here = on(w.raw0)
 					w.otherBases = {}
 					for _, name in ipairs(others) do
-						local ok, v = pcall(on, blankRaw(baseItem(name), radius, cur))
+						local ok, v = pcall(on, blankRaw(baseItem(name), radius, cur, ctx, slotName))
 						if ok then w.otherBases[#w.otherBases + 1] = { base = name, add_to_sum = num(v - here) } end
 					end
 					table.sort(w.otherBases, function(x, y) if x.add_to_sum ~= y.add_to_sum then return x.add_to_sum > y.add_to_sum end return x.base < y.base end)

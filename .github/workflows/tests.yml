@@ -13,6 +13,6 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci
-      - name: Tests against PoB v0.26.0
+      - name: Tests against PoB v0.27.0
         shell: bash
-        run: node scripts/pob-canary.mjs --ref v0.26.0 --force
+        run: node scripts/pob-canary.mjs --ref v0.27.0 --force

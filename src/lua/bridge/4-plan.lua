@@ -1,4 +1,4 @@
--- Bridge part 4 of 5. Plans: tree respec, explain, config, support gems, build comparison, export, the JSON entry point.
+-- Bridge. Plans: tree respec, explain, config, support gems, build comparison, export, the JSON entry point.
 -- The parts run as one Lua chunk in file order (engine-worker.mjs), so each sees the locals of the earlier ones.
 -- Passive tree respec: free the points that are worth least, then spend them (and any extra points) where they are
 -- worth most, step by step on the real tree, each step computed in PoB. Greedy with lazy re-evaluation, so it is
@@ -270,7 +270,7 @@ function M.optimize_tree(a)
 		local gains, sgains = {}, {}
 		local function addable(node)
 			if node.alloc or not node.path or #node.path == 0 or node.type == "ClassStart" or node.type == "AscendClassStart"
-				or node.isAttribute or node.isMultipleChoiceOption or (not a.include_ascendancy and node.ascendancyName) then return false end
+				or node.isAttribute or node.isQuestReward or node.isMultipleChoiceOption or (not a.include_ascendancy and node.ascendancyName) then return false end
 			for _, p in ipairs(node.path) do if avoid[p.id] then return false end end
 			return true
 		end
@@ -696,6 +696,28 @@ local function levelForPoint(n)
 	for lvl = 1, 100 do if lvl - 1 + questPointsAt(lvl) >= n then return lvl end end
 	return 100
 end
+-- PoB's quest table as the player reads it in game: part of the campaign ("Interlude 1", not PoB's Act 5), area, quest or boss, reward.
+-- A choice lists its options. PoB before 0.24 has no Description nor Info.
+local function questRewards()
+	local out = {}
+	for _, q in ipairs(not data.questRewards and Quest.latest() or {}) do
+		-- The tree gives the reward, not the place: known from the older table, whose interludes 1.0 replaced with Acts 5 and 6
+		local known = q.from and not q.from[1]:find("^Interlude")
+		out[#out + 1] = { part = known and q.from[1] or "After act 4", area = known and q.from[2] or "area not in PoB's data", quest = q.name, area_level = known and q.level or nil, reward = q.reward }
+	end
+	for _, q in ipairs(data.questRewards or {}) do
+		local reward = q.Stat
+		if not reward and type(q.Options) == "table" then
+			local opts = {}
+			for _, o in ipairs(q.Options) do opts[#opts + 1] = (tostring(o):gsub("\n\t", ", ")) end
+			reward = "one of: " .. table.concat(opts, " | ")
+		end
+		if reward then
+			out[#out + 1] = { part = q.Description or ("Act " .. tostring(q.Act)), area = q.Area, quest = q.Info, area_level = q.AreaLevel, reward = reward }
+		end
+	end
+	return out
+end
 
 -- Leveling plan: the order to take this build's passives in, from the class start, best value per point first and
 -- always connected; then the ascendancy in pairs (one trial each), gems and uniques by level requirement, and the
@@ -709,7 +731,7 @@ function M.leveling(a)
 	for id, n in pairs(spec.allocNodes) do
 		if n.ascendancyName then
 			if n.type ~= "AscendClassStart" and not n.isFreeAllocate then ascTargets[id] = n end
-		elseif n.type ~= "ClassStart" then
+		elseif n.type ~= "ClassStart" and not n.isQuestReward then
 			if (n.allocMode or 0) ~= 0 then setNodes = setNodes + 1; setList[#setList + 1] = { n, n.allocMode } else targets[id] = n end
 		end
 	end
@@ -722,7 +744,7 @@ function M.leveling(a)
 		local fObj, fEhp = finalOut[objective] or 0, finalOut.TotalEHP or 0
 		-- Everything but the class starts goes; attribute choices stay in hashOverrides and come back with their node
 		for id, n in pairs(spec.allocNodes) do
-			if n.type ~= "ClassStart" and n.type ~= "AscendClassStart" then n.alloc, n.allocMode = false, 0; spec.allocNodes[id] = nil end
+			if n.type ~= "ClassStart" and n.type ~= "AscendClassStart" and not n.isQuestReward then n.alloc, n.allocMode = false, 0; spec.allocNodes[id] = nil end
 		end
 		spec:BuildAllDependsAndPaths()
 		local t0, budget = os.clock(), a.time_budget_s or 60
@@ -839,10 +861,7 @@ function M.leveling(a)
 			end
 		end
 		table.sort(uniques, function(x, y) return x.required_level < y.required_level end)
-		local rewards = {}
-		for _, q in ipairs(data.questRewards or {}) do
-			if q.Stat then rewards[#rewards + 1] = { act = q.Act, area = q.Area, area_level = q.AreaLevel, reward = q.Stat } end
-		end
+		local rewards = questRewards()
 		local limit = a.limit or 80
 		local cut = #passives > limit
 		while #passives > limit do table.remove(passives) end
@@ -906,6 +925,8 @@ function M.mechanics(a)
 	add("stun", "Light stun minimum chance (%)", g.LightStunMinimumChance, "gameConstants")
 	add("enemy", "Enemy base maximum resistance (%)", mo["base_maximum_all_resistances_%"], "monsterConstants")
 	add("enemy", "Enemy base critical hit damage bonus (%)", mo["base_critical_hit_damage_bonus"], "monsterConstants")
+	local last = build and build.acts and build.maxActs and build.acts[build.maxActs]
+	if last then add("progression", "Passive points from quests once the campaign is done (a weapon set passive uses one of them)", last.questPoints, "build.acts") end
 	add("enemy", "Highest enemy level PoB computes", mi.MaxEnemyLevel, "misc.MaxEnemyLevel")
 	local level = build and build.characterLevel
 	if data.goldRespecPrices and level then add("respec", "Gold to refund one passive at level " .. level .. " (ascendancy: x" .. (g.AscendancyRespecCost or 5) .. ")", data.goldRespecPrices[level], "goldRespecPrices") end
@@ -925,21 +946,30 @@ function M.mechanics(a)
 		facts = kept
 	end
 	local out = { facts = #facts > 0 and facts or nil }
-	if (not a.topic or a.topic == "progression") and hit("progression resistance penalty quest reward act") then
-		local penalty
-		for _, v in ipairs(configVars()) do
-			if v.var == "resistancePenalty" and v.list then
-				penalty = {}
-				for _, o in ipairs(v.list) do penalty[#penalty + 1] = strip(o.label) end
+	if not a.topic or a.topic == "progression" then
+		if hit("progression resistance penalty act") then
+			for _, v in ipairs(configVars()) do
+				if v.var == "resistancePenalty" and v.list then
+					out.resistance_penalty = {}
+					for _, o in ipairs(v.list) do out.resistance_penalty[#out.resistance_penalty + 1] = strip(o.label) end
+				end
 			end
 		end
-		if hit("progression resistance penalty act") then out.resistance_penalty = penalty end
+		-- A query keeps the quests that name one of its words ("weapon set", "spirit", an area or a boss)
 		local rewards = {}
-		for _, q in ipairs(data.questRewards or {}) do
-			local line = q.Stat and string.format("Act %s, %s (area level %s): %s", tostring(q.Act), tostring(q.Area), tostring(q.AreaLevel), q.Stat)
-			if line and (hit("progression quest reward") or hit(line)) then rewards[#rewards + 1] = line end
+		for _, q in ipairs(questRewards()) do
+			local line = string.format("%s, %s%s (area level %s): %s", q.part, tostring(q.area), q.quest and (", " .. q.quest) or "", tostring(q.area_level or "?"), q.reward)
+			if hit("progression quest reward") or hit(line) then rewards[#rewards + 1] = line end
 		end
 		out.quest_rewards = #rewards > 0 and rewards or nil
+		-- PoB 0.26 still carries the 0.5 table (interludes) while the game's 1.0 has Acts 5 and 6 in their place
+		local interludes = false
+		for _, q in ipairs(questRewards()) do if tostring(q.part):find("^Interlude") then interludes = true end end
+		local tree = tonumber((tostring(latestTreeVersion or ""):match("^(%d+)_")))
+		if out.quest_rewards and interludes and tree and tree >= 1 then
+			out.quest_rewards_outdated = "This PoB's quest table predates the game's tree " .. tostring(latestTreeVersion) .. ": it still lists the 0.5 interludes, which version 1.0 replaced with Acts 5 and 6 (other quests and rewards). " ..
+				"Acts 1 to 4 may differ too. Tell the player the list is PoB's, not the current game's, and let them check in game."
+		end
 	end
 	-- Any constant by name, as the game data names it
 	if a.query and a.query ~= "" then
@@ -1089,6 +1119,11 @@ explain = function(a)
 			if type(v) == "number" and k:lower():find(q, 1, true) then close[#close + 1] = k end
 		end
 		table.sort(close)
+		-- Outputs PoB gives to some skills only
+		if stat:find("^Cooldown") or stat:find("^AreaOfEffect") or stat:find("^Duration") or stat:find("^Projectile") then
+			error("PoB gives no '" .. stat .. "' for the skill it computes here (" .. skillLabel(actor.mainSkill) .. "): only a skill that has a cooldown, an area, a duration or projectiles has one. For another skill of the build, pass its group (and active_skill)" ..
+				(#close > 0 and (". Close names: " .. table.concat(close, ", ", 1, math.min(#close, 15))) or "") .. ".", 0)
+		end
 		error("Unknown PoB output '" .. stat .. "'" .. (#close > 0 and (". Close names: " .. table.concat(close, ", ", 1, math.min(#close, 15))) or ". Use names from pob_summary key_stats, e.g. TotalDPS, AverageHit, Speed, CritChance, Life, FireResist"), 0)
 	end
 	local rows = modOnly and {} or statRows(stat)
@@ -1448,7 +1483,7 @@ function M.worth(a)
 			local main = list[build.mainSocketGroup]
 			local mainSet = main and groupWeaponSet(main) or 1
 			local slots = {}
-			for _, n in ipairs({ "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt", "Charm 1", "Charm 2", "Charm 3", "Flask 1", "Flask 2" }) do
+			for _, n in ipairs({ "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Ring 3", "Belt", "Charm 1", "Charm 2", "Charm 3", "Charm 4", "Charm 5", "Charm 6", "Flask 1", "Flask 2", "Arm 1", "Arm 2", "Leg 1", "Leg 2" }) do
 				if (Sets.ofSlot(n) or mainSet) == mainSet and it.slots[n] then slots[#slots + 1] = { n, it.slots[n] } end
 			end
 			for id, sock in pairs(it.sockets or {}) do
@@ -1507,7 +1542,7 @@ function M.worth(a)
 		end
 		if want.passives then
 			for id, node in pairs(spec.allocNodes) do
-				if (node.type == "Notable" or node.type == "Keystone") and not timeUp("passives") then
+				if (node.type == "Notable" or node.type == "Keystone") and not node.isQuestReward and not timeUp("passives") then
 					local okR, out = pcall(calc, { removeNodes = { [node] = true, [id] = true } }, full)
 					add(node.type == "Keystone" and "keystone" or "passive", node.dn, node.ascendancyName and ("ascendancy " .. node.ascendancyName) or ("node " .. id), okR and out or nil)
 				end
@@ -1894,6 +1929,7 @@ function M.group_players(a)
 	for i, xml in ipairs(a.xmls) do
 		local ok, row = pcall(function()
 			loadBuildFromXML(xml, "player " .. i)
+			Quest.restore()
 			if not build.spec then error("PoB could not load this build", 0) end
 			local s = snapshot()
 			local shared = 0
@@ -1935,6 +1971,7 @@ function M.compare_builds(a)
 	local ok, B = pcall(function()
 		loadBuildFromXML(a.xml, a.name or "other build")
 		if not build.spec then error("PoB could not load the other build", 0) end
+		Quest.restore()
 		buildName = a.name or "other build"
 		return snapshot()
 	end)
@@ -1944,7 +1981,7 @@ function M.compare_builds(a)
 	local function nodeList(from, other, worth, ascWorth)
 		local notable, asc, small, smallNames, smallIds = {}, {}, 0, {}, {}
 		for id, node in pairs(from.nodes) do
-			if not other.nodes[id] then
+			if not other.nodes[id] and not node.isQuestReward then
 				if node.ascendancyName then asc[#asc + 1] = { name = node.dn, id = id, ascendancy = node.ascendancyName }
 				elseif node.type == "Notable" or node.type == "Keystone" then notable[#notable + 1] = { name = node.dn, id = id, type = node.type }
 				else small = small + 1; smallNames[node.dn] = (smallNames[node.dn] or 0) + 1; smallIds[#smallIds + 1] = id end
